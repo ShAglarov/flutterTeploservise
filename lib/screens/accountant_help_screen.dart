@@ -235,11 +235,6 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
     );
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _placeholderTextColor(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
@@ -270,7 +265,7 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
       if (match != null) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final accent = _readableAccent(context);
-        final secondary = _secondaryTextColor(context);
+        final secondary = AppTheme.secondaryText(context);
         return Text.rich(
           TextSpan(
             children: [
@@ -310,7 +305,7 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
     double height,
   ) {
     final colors = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final placeholderColor = _placeholderTextColor(context);
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final searching = _search.isNotEmpty;
@@ -504,7 +499,7 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
 
   Widget _header(BuildContext context, bool wide) {
     final accent = _readableAccent(context);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final textTheme = Theme.of(context).textTheme;
     final chapter =
         'Раздел ${_topic.index + 1} из ${AccountantTopic.values.length}';
@@ -590,7 +585,7 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
   }) {
     final style = Theme.of(context).textTheme;
     final accent = _readableAccent(context);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final step = article.step;
     final problem = article.fix != null;
     final paragraphs = article.text.split('\n\n');

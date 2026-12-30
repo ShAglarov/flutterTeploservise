@@ -317,7 +317,7 @@ class _AnnouncementEditorScreenState
           builder: (ctx, setSt) {
             final theme = Theme.of(ctx);
             final isDark = theme.brightness == Brightness.dark;
-            final secondary = _secondaryTextColor(ctx);
+            final secondary = AppTheme.secondaryText(ctx);
             final hintColor =
                 isDark ? const Color(0xFFA8A8B2) : const Color(0xFF52525C);
             final media = MediaQuery.of(ctx);
@@ -532,7 +532,7 @@ class _AnnouncementEditorScreenState
           final theme = Theme.of(ctx);
           final isDark = theme.brightness == Brightness.dark;
           final cs = theme.colorScheme;
-          final secondary = _secondaryTextColor(ctx);
+          final secondary = AppTheme.secondaryText(ctx);
           final hintColor =
               isDark ? const Color(0xFFA8A8B2) : const Color(0xFF52525C);
           final media = MediaQuery.of(ctx);
@@ -1025,18 +1025,13 @@ class _AnnouncementEditorScreenState
     );
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF42424C);
-  }
-
   Widget _sectionHeader(BuildContext context, String text) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
       child: Text(
         text.toUpperCase(),
         style: TextStyle(
-          color: _secondaryTextColor(context),
+          color: AppTheme.secondaryText(context),
           fontSize: 12,
           fontWeight: FontWeight.w700,
           letterSpacing: 0.6,
@@ -1156,7 +1151,7 @@ class _AnnouncementEditorScreenState
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5);
     final useExternal = !_fieldLabelFits(
       context,
@@ -1220,7 +1215,7 @@ class _AnnouncementEditorScreenState
     required VoidCallback onPick,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final formatted = _fmtDt(value);
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final useCompact = availableWidth < 360 || textScale >= 1.2;
@@ -1326,7 +1321,7 @@ class _AnnouncementEditorScreenState
 
   Widget _buildFormBody() {
     final theme = Theme.of(context);
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final resolvedContentPad = theme.inputDecorationTheme.contentPadding
         ?.resolve(Directionality.of(context));
     final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
@@ -1591,7 +1586,7 @@ class _AnnouncementEditorScreenState
   Widget _buildPhonePreview() {
     final accent = announcementPriorityColor(_priority);
     final icon = announcementPriorityIcon(_priority);
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final title = _titleCtrl.text.trim().isEmpty
         ? 'Заголовок объявления'
         : _titleCtrl.text.trim();

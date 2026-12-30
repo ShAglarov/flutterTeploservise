@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../services/secure_storage_service.dart';
 
@@ -65,6 +64,15 @@ ThemeMode themeMode(Ref ref) {
   }
 }
 
+class _BrightnessObserver with WidgetsBindingObserver {
+  _BrightnessObserver(this.onChange);
+
+  final VoidCallback onChange;
+
+  @override
+  void didChangePlatformBrightness() => onChange();
+}
+
 /// Convenience provider: true when the effective theme is dark.
 /// Takes system brightness into account when preference is 'system'.
 @riverpod
@@ -76,8 +84,12 @@ bool isDarkMode(Ref ref) {
     case ThemePreference.light:
       return false;
     case ThemePreference.system:
-      final brightness =
-          SchedulerBinding.instance.platformDispatcher.platformBrightness;
-      return brightness == Brightness.dark;
+      final binding = WidgetsBinding.instance;
+      final observer = _BrightnessObserver(() {
+        if (ref.mounted) ref.invalidateSelf();
+      });
+      binding.addObserver(observer);
+      ref.onDispose(() => binding.removeObserver(observer));
+      return binding.platformDispatcher.platformBrightness == Brightness.dark;
   }
 }

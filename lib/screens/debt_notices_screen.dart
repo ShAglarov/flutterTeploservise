@@ -275,29 +275,24 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     'returned': 'Возвращено',
   };
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   Color _typeColor(BuildContext context, String? type) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return switch (type) {
       'warning' => dark ? AppTheme.orange(context) : const Color(0xFFB25000),
       'pretrial' => dark ? const Color(0xFFFF6961) : const Color(0xFFC81E1E),
       'court' => dark ? AppTheme.systemPurple : const Color(0xFF6B3FA0),
-      _ => _secondaryTextColor(context),
+      _ => AppTheme.secondaryText(context),
     };
   }
 
   Color _statusColor(BuildContext context, String? status) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return switch (status) {
-      'draft' => _secondaryTextColor(context),
+      'draft' => AppTheme.secondaryText(context),
       'sent' => dark ? const Color(0xFF5CAEFF) : const Color(0xFF005EC4),
       'delivered' => dark ? AppTheme.green(context) : const Color(0xFF116D30),
       'returned' => dark ? const Color(0xFFFF6961) : const Color(0xFFC81E1E),
-      _ => _secondaryTextColor(context),
+      _ => AppTheme.secondaryText(context),
     };
   }
 
@@ -920,7 +915,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                     style: TextStyle(
                       fontSize: 12.5,
                       height: 1.35,
-                      color: _secondaryTextColor(context),
+                      color: AppTheme.secondaryText(context),
                     ),
                   ),
                 ],
@@ -1025,7 +1020,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   }
 
   Widget _buildBody(ThemeData theme) {
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     if (_isLoading) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
       return Center(

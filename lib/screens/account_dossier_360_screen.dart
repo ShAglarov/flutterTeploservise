@@ -230,11 +230,6 @@ class _AccountDossier360ScreenState
     return '${two(l.day)}.${two(l.month)}.${l.year}';
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _readableGreen(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFF4CD964) : const Color(0xFF1B7A34);
@@ -266,7 +261,7 @@ class _AccountDossier360ScreenState
       child: Text(
         text.toUpperCase(),
         style: TextStyle(
-          color: _secondaryTextColor(context),
+          color: AppTheme.secondaryText(context),
           fontSize: 12,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.6,
@@ -307,7 +302,7 @@ class _AccountDossier360ScreenState
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 440;
     final canPop = Navigator.of(context).canPop();
@@ -455,7 +450,7 @@ class _AccountDossier360ScreenState
     bool canDossier,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final acc = data.account;
     final pay = data.paymentDiscipline;
     final ap = data.appealsSummary;
@@ -638,7 +633,7 @@ class _AccountDossier360ScreenState
     List<PossibleOtherResidentItem> items, {
     required bool canUpdate,
   }) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final orange = _readableOrange(context);
 
     return IosGlassCard(
@@ -764,7 +759,7 @@ class _AccountDossier360ScreenState
     Color color,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
       decoration: BoxDecoration(
@@ -811,7 +806,7 @@ class _AccountDossier360ScreenState
     required bool canUpdate,
     required bool canDossier,
   }) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final acc = data.account;
     final prof = data.residentProfile;
     final pay = data.paymentDiscipline;
@@ -1203,7 +1198,7 @@ class _AccountDossier360ScreenState
           title: 'Жалоб из ГИС ЖКХ не найдено',
           subtitle:
               'Когда вы загрузите выгрузку обращений с портала ГИС ЖКХ, жалобы этого жильца, его телефон, почта и полные тексты появятся здесь автоматически.',
-          subtitleColor: _secondaryTextColor(context),
+          subtitleColor: AppTheme.secondaryText(context),
         )
       else
         for (final item in data.appeals)
@@ -1216,7 +1211,7 @@ class _AccountDossier360ScreenState
     Account360AppealItem item,
     ColorScheme cs,
   ) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final isResolved = item.status == 'resolved' ||
         item.status == 'closed' ||
         (item.gisAppealStatus ?? '').toLowerCase() == 'исполнено';
@@ -1602,7 +1597,7 @@ class _AccountDossier360ScreenState
                                 wc['last_message_text'].toString(),
                                 style: TextStyle(
                                   fontSize: 12,
-                                  color: _secondaryTextColor(context),
+                                  color: AppTheme.secondaryText(context),
                                 ),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
@@ -1623,11 +1618,11 @@ class _AccountDossier360ScreenState
       if (act.timeline.isEmpty)
         IosEmptyState(
           icon: Icons.history_rounded,
-          iconColor: _secondaryTextColor(context),
+          iconColor: AppTheme.secondaryText(context),
           title: 'Событий пока нет',
           subtitle:
               'Здесь собираются жалобы ГИС ЖКХ, оплаты, перерасчёты, обещания оплаты и WhatsApp-диалоги.',
-          subtitleColor: _secondaryTextColor(context),
+          subtitleColor: AppTheme.secondaryText(context),
         )
       else
         IosGlassCard(
@@ -1696,7 +1691,7 @@ class _AccountDossier360ScreenState
                     item.subtitle,
                     style: TextStyle(
                       fontSize: 12,
-                      color: _secondaryTextColor(context),
+                      color: AppTheme.secondaryText(context),
                     ),
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
@@ -1710,7 +1705,7 @@ class _AccountDossier360ScreenState
           _fmtDate(item.date),
           style: TextStyle(
             fontSize: 11.5,
-            color: _secondaryTextColor(context),
+            color: AppTheme.secondaryText(context),
           ),
         ),
       ],
@@ -1718,7 +1713,7 @@ class _AccountDossier360ScreenState
   }
 
   Widget _kvRow(BuildContext context, String label, String value) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
     final stackRow =
         MediaQuery.sizeOf(context).width < 380 && textScale >= 1.35;

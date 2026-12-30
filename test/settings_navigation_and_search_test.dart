@@ -13,6 +13,7 @@ import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/app_update_provider.dart';
+import 'package:teploservice_flutter/providers/map_tile_provider.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
@@ -565,6 +566,41 @@ void main() {
       await tester.pumpAndSettle();
       expect(option.hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Внешний вид синхронизирует оболочку и карту только в режиме Система', (t) async {
+      final system = t.platformDispatcher;
+      system.platformBrightnessTestValue = Brightness.light;
+      addTearDown(system.clearPlatformBrightnessTestValue);
+      await t.pumpWidget(buildSettingsApp(standaloneCategoryId: 'appearance'));
+      await t.pumpAndSettle();
+      final settings = t.element(find.byType(SettingsScreen));
+      final container = ProviderScope.containerOf(settings, listen: false);
+      final source = container.listen(resolvedMapTileSourceProvider, (_, _) {});
+
+      Future<void> check(String label, Brightness brightness, bool dark) async {
+        await t.tap(find.text(label));
+        await t.pumpAndSettle();
+        system.platformBrightnessTestValue = brightness;
+        await t.pumpAndSettle();
+        expect(Theme.of(settings).brightness, dark ? Brightness.dark : Brightness.light);
+        expect(source.read().needsDarkFilter, dark);
+      }
+
+      await check('Система', Brightness.dark, true);
+      await check('Светлая', Brightness.light, false);
+      await check('Светлая', Brightness.dark, false);
+      await check('Тёмная', Brightness.light, true);
+      await check('Система', Brightness.light, false);
+      system.platformBrightnessTestValue = Brightness.dark;
+      await t.pumpAndSettle();
+      expect(source.read().needsDarkFilter, isTrue);
+      source.close();
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      system.platformBrightnessTestValue = Brightness.light;
+      await t.pump();
+      expect(t.takeException(), isNull);
     });
 
     testWidgets('S22 — стрелки перемещают выбор и фокус, включая край списка карт', (tester) async {

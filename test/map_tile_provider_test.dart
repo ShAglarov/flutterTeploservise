@@ -1,7 +1,43 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/providers/map_tile_provider.dart';
+import 'package:teploservice_flutter/providers/theme_provider.dart';
 
 void main() {
+  for (final source in MapTileSource.values) {
+    testWidgets('Системная тема обновляет подложку ${source.name} без пересоздания', (t) async {
+      final system = t.platformDispatcher;
+      system.platformBrightnessTestValue = Brightness.light;
+      addTearDown(system.clearPlatformBrightnessTestValue);
+      final container = ProviderContainer(overrides: [
+        themeControllerProvider.overrideWithValue(ThemePreference.system),
+        mapTileSourceProvider.overrideWithValue(source),
+      ]);
+      addTearDown(container.dispose);
+      final subscription = container.listen(resolvedMapTileSourceProvider, (_, _) {});
+      final light = subscription.read();
+      expect(light.needsDarkFilter, isFalse);
+      expect(light.needsLightFilter, source != MapTileSource.esriSatellite);
+      system.platformBrightnessTestValue = Brightness.dark;
+      await t.pump(Duration.zero);
+      final dark = subscription.read();
+      expect(dark.needsLightFilter, isFalse);
+      if (source == MapTileSource.cartoPositron) {
+        expect(light.urlTemplate, contains('World_Light_Gray_Base'));
+        expect(dark.urlTemplate, contains('World_Dark_Gray_Base'));
+        expect(dark.needsDarkFilter, isFalse);
+      } else {
+        expect(dark.urlTemplate, light.urlTemplate);
+        expect(dark.needsDarkFilter, source != MapTileSource.esriSatellite);
+      }
+      system.platformBrightnessTestValue = Brightness.light;
+      await t.pump(Duration.zero);
+      expect(subscription.read().urlTemplate, light.urlTemplate);
+      expect(subscription.read().needsDarkFilter, isFalse);
+    });
+  }
+
   test('all 5 map tile options resolve to distinct, key-free tile URLs in light & dark mode', () {
     expect(mapTileDisplayOptions.length, equals(5));
     expect(

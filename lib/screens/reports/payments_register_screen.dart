@@ -998,11 +998,6 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     );
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   Color _readableTone(BuildContext context, Color color) {
     if (Theme.of(context).brightness == Brightness.dark) {
       return color == AppTheme.primaryBlue
@@ -1016,7 +1011,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final size = MediaQuery.sizeOf(context);
     final compact = size.width < 700 || size.height < 500;
     final narrowBar = size.width < 460;
@@ -1423,7 +1418,6 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               final searchBar = IosSearchBar(
                 controller: _searchCtrl,
                 hintText: 'ФИО, Л/С, адрес, дом, примечание...',
-                hintColor: _secondaryTextColor(context),
                 height: textScale > 1.2 ? 44 : 40,
                 onChanged: (_) {
                   ++_reqSeq;
@@ -1596,7 +1590,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   }
 
   Widget _buildKpiSummary(BuildContext context, bool isDark) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final green = AppTheme.green(context);
     final readableGreen = _readableTone(context, green);
     final readableBlue = _readableTone(context, AppTheme.accent(context));

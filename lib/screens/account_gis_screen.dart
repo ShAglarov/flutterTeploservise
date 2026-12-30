@@ -441,7 +441,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
         },
         decoration: InputDecoration(
           labelText: label,
-          labelStyle: TextStyle(color: _secondaryTextColor(context)),
+          labelStyle: TextStyle(color: AppTheme.secondaryText(context)),
           hintText: 'ДД.ММ.ГГГГ',
           hintStyle: TextStyle(color: _placeholderTextColor(context)),
           isDense: true,
@@ -594,11 +594,6 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
     return e.toString();
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _placeholderTextColor(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
@@ -608,7 +603,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final canEdit =
         ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate);
 
@@ -1005,7 +1000,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
         child: Text(
           text.toUpperCase(),
           style: TextStyle(
-            color: _secondaryTextColor(context),
+            color: AppTheme.secondaryText(context),
             fontSize: 12,
             fontWeight: FontWeight.w600,
             letterSpacing: 0.6,
@@ -1035,7 +1030,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
             labelText: label,
-            labelStyle: TextStyle(color: _secondaryTextColor(context)),
+            labelStyle: TextStyle(color: AppTheme.secondaryText(context)),
             hintText: hint,
             hintStyle: TextStyle(color: _placeholderTextColor(context)),
             isDense: true,
@@ -1074,11 +1069,11 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
           isExpanded: true,
           decoration: InputDecoration(
             labelText: label,
-            labelStyle: TextStyle(color: _secondaryTextColor(context)),
+            labelStyle: TextStyle(color: AppTheme.secondaryText(context)),
             helperText: emptyHint,
             helperStyle: TextStyle(
               fontSize: 12.5,
-              color: _secondaryTextColor(context),
+              color: AppTheme.secondaryText(context),
             ),
             isDense: true,
           ),

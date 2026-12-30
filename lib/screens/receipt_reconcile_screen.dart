@@ -608,11 +608,6 @@ class _ReceiptReconcileScreenState
     }).toList();
   }
 
-  static Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   Widget _scrollableState(Widget child) => LayoutBuilder(
         builder: (context, constraints) => SingleChildScrollView(
           child: ConstrainedBox(
@@ -631,7 +626,7 @@ class _ReceiptReconcileScreenState
     final canUndo = perms.hasPermission(PermissionKey.receiptReconcileUndo);
     final narrowBar = MediaQuery.sizeOf(context).width < 460;
     final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -726,7 +721,7 @@ class _ReceiptReconcileScreenState
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
     final canDrop = isRouteCurrent &&
         _tabController.index == 0 &&
@@ -1122,7 +1117,7 @@ class _ReceiptReconcileScreenState
     required bool canRead,
     required bool canUndo,
   }) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     if (!canRead) {
       return _scrollableState(
         IosEmptyState(

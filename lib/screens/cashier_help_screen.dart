@@ -7,11 +7,6 @@ import '../widgets/ios_ui.dart';
 class CashierHelpScreen extends StatelessWidget {
   const CashierHelpScreen({super.key});
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _readableAccent(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
@@ -39,7 +34,7 @@ class CashierHelpScreen extends StatelessWidget {
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final isNarrow = MediaQuery.sizeOf(context).width < 360;
 
     return Scaffold(
@@ -210,7 +205,7 @@ class CashierHelpScreen extends StatelessWidget {
   ) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 10),
       child: Theme(

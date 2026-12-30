@@ -79,6 +79,34 @@ class AppTheme {
           ? errorRed
           : errorRedLight;
 
+  /// Небольшие подписи на фоне экрана, карточек, полей и тонированных
+  /// секций. Самая контрастная пара из прежних локальных вариантов:
+  /// onSurfaceVariant на светлых тонированных карточках может дать < 4,5:1.
+  static Color secondaryText(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF3A3A44);
+
+  /// Подсказка на непрозрачном фоне IosSearchBar.
+  static Color searchHint(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFB4B4BC)
+          : const Color(0xFF52525B);
+
+  /// Заливка предупреждения полупрозрачная, текст и значок непрозрачны.
+  static const Color boilerStopTint = Color(0xFFDC2626);
+  static const Color powerLossTint = Color(0xFFD97706);
+
+  static Color boilerStopText(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFFFAAA4)
+          : const Color(0xFFA71D16);
+
+  static Color powerLossText(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFFFC46B)
+          : const Color(0xFF884200);
+
   static Color glassBorder(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
           ? Colors.white.withAlpha(isDesktopPlatform ? 32 : 24)

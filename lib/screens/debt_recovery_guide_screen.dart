@@ -91,11 +91,6 @@ class _DebtRecoveryGuideScreenState
   static final _currencySpaceRe = RegExp(r'(?<=\d) (?=₽|%)');
   static final _legalAbbrRe = RegExp(r'\b(ст\.|ч\.|п\.|пп\.|подп\.|№) ');
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _readableAccent(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
@@ -124,7 +119,7 @@ class _DebtRecoveryGuideScreenState
       child: Text(
         text.toUpperCase(),
         style: TextStyle(
-          color: _secondaryTextColor(context),
+          color: AppTheme.secondaryText(context),
           fontSize: 12,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.6,
@@ -647,7 +642,7 @@ class _DebtRecoveryGuideScreenState
   }) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 10),
       child: Theme(
@@ -858,7 +853,7 @@ class _DebtRecoveryGuideScreenState
     final (title, hint, fromApp) = item;
     final checked = _checkedDocs.contains(index);
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final tagColor = fromApp ? AppTheme.green(context) : AppTheme.orange(context);
     final tagInk = _inkColor(context, tagColor);
 
@@ -950,7 +945,7 @@ class _DebtRecoveryGuideScreenState
     required VoidCallback? onOpen,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final accent = _readableAccent(context);
     final width = MediaQuery.sizeOf(context).width;
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;

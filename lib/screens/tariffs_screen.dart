@@ -43,11 +43,6 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
 
   Map<String, String> _extraServices = {};
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   static const serviceLabels = basicBillingServices;
 
   static const Map<String, IconData> serviceIcons = {
@@ -343,7 +338,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
   }
 
   Widget _buildBody(BuildContext context) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     if (_isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -495,14 +490,14 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                   Row(
                     children: [
                       Icon(Icons.home_outlined,
-                          size: 14, color: _secondaryTextColor(context)),
+                          size: 14, color: AppTheme.secondaryText(context)),
                       const SizedBox(width: 5),
                       Flexible(
                         child: Text(
                           locationName,
                           style: TextStyle(
                             fontSize: 12.5,
-                            color: _secondaryTextColor(context),
+                            color: AppTheme.secondaryText(context),
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -515,7 +510,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                       Icon(
                         Icons.calendar_today_rounded,
                         size: 13,
-                        color: _secondaryTextColor(context),
+                        color: AppTheme.secondaryText(context),
                       ),
                       const SizedBox(width: 5),
                       Flexible(
@@ -525,7 +520,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                               : 'с $effectiveFrom',
                           style: TextStyle(
                             fontSize: 12,
-                            color: _secondaryTextColor(context),
+                            color: AppTheme.secondaryText(context),
                           ),
                         ),
                       ),

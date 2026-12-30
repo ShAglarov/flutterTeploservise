@@ -319,11 +319,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return 'Устройство';
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   Color _readableTone(BuildContext context, Color color) {
     if (Theme.of(context).brightness == Brightness.dark) {
       if (color == AppTheme.primaryBlue) {
@@ -343,7 +338,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       child: Text(
         text.toUpperCase(),
         style: TextStyle(
-          color: _secondaryTextColor(context),
+          color: AppTheme.secondaryText(context),
           fontSize: 12,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.6,
@@ -367,7 +362,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           Text(
             label,
             style: TextStyle(
-              color: _secondaryTextColor(context),
+              color: AppTheme.secondaryText(context),
               fontSize: 14.5,
             ),
           ),
@@ -390,7 +385,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
@@ -444,7 +439,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final role = user.role;
     final fio = _buildFIO(user);
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final accent = AppTheme.accent(context);
     final readableAccent = _readableTone(context, accent);
 
@@ -712,7 +707,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           '${displayId.substring(0, 12)}…${displayId.substring(displayId.length - 12)}';
     }
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final readableAccent = _readableTone(context, AppTheme.accent(context));
 
     return InkWell(

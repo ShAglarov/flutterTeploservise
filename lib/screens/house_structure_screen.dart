@@ -142,15 +142,10 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
     return '${used.length + 1}';
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
-  }
-
   @override
   Widget build(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).width < 480;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final canAnnounce = ref.watch(permissionStateProvider)
         .hasPermission(PermissionKey.announcementCreate);
     void openAnnouncement() {
@@ -328,7 +323,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
     final accent = AppTheme.accent(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final pillColor = isDark ? const Color(0xFF54A8FF) : accent;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -448,7 +443,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
 
   Widget _liftsSection() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final indigoPill =
         isDark ? const Color(0xFF9391FF) : const Color(0xFF4745C8);
     return Column(
@@ -547,7 +542,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
     required VoidCallback onAdd,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 2, 2, 10),
       child: Row(

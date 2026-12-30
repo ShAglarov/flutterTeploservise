@@ -36,12 +36,14 @@ class MapTileConfig {
   final String urlTemplate;
   final List<String> subdomains;
   final bool needsDarkFilter;
+  final bool needsLightFilter;
   final int maxNativeZoom;
 
   const MapTileConfig({
     required this.urlTemplate,
     this.subdomains = const [],
     this.needsDarkFilter = false,
+    this.needsLightFilter = false,
     this.maxNativeZoom = 19,
   });
 }
@@ -83,6 +85,7 @@ MapTileConfig _configFor(_ResolvedTile tile, {required bool isDark}) {
       return MapTileConfig(
         urlTemplate: 'https://standart.teploservis05.ru/tiles/osm/{z}/{x}/{y}.png',
         needsDarkFilter: isDark,
+        needsLightFilter: !isDark,
         maxNativeZoom: 19,
       );
     case _ResolvedTile.twoGis:
@@ -90,10 +93,12 @@ MapTileConfig _configFor(_ResolvedTile tile, {required bool isDark}) {
         urlTemplate: 'https://tile{s}.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1',
         subdomains: const ['0', '1', '2', '3'],
         needsDarkFilter: isDark,
+        needsLightFilter: !isDark,
         maxNativeZoom: 18,
       );
     case _ResolvedTile.esriLightGray:
       return const MapTileConfig(
+        needsLightFilter: true,
         urlTemplate:
             'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
         maxNativeZoom: 16,
@@ -115,6 +120,7 @@ MapTileConfig _configFor(_ResolvedTile tile, {required bool isDark}) {
         urlTemplate:
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
         needsDarkFilter: isDark,
+        needsLightFilter: !isDark,
         maxNativeZoom: 19,
       );
   }

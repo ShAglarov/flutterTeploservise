@@ -283,11 +283,6 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   // BUILD
   // ═══════════════════════════════════════════════════════════════════════
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -695,7 +690,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                         title: const Text('Только просроченный долг', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
                         subtitle: Text(
                           'В открытом месяце исключать текущее начисление без просрочки',
-                          style: TextStyle(fontSize: 12, height: 1.32, color: _secondaryTextColor(context)),
+                          style: TextStyle(fontSize: 12, height: 1.32, color: AppTheme.secondaryText(context)),
                         ),
                       ),
                     ],
@@ -784,7 +779,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   Widget _sectionCheckbox(ThemeData theme, bool isDark, SectionDef s) {
     final isChecked = _sections[s.key] ?? false;
     final compact = MediaQuery.sizeOf(context).width < 520;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final iconWidget = IosSquircleIcon(
       icon: s.icon,
       color: s.color,
@@ -864,7 +859,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
       padding: const EdgeInsets.only(left: 4, top: 6, bottom: 4),
       child: Text(title, style: TextStyle(
         fontSize: 12.5, fontWeight: FontWeight.w700,
-        color: _secondaryTextColor(context),
+        color: AppTheme.secondaryText(context),
         letterSpacing: 0.4,
       )),
     );
@@ -898,7 +893,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                     children: [
                       Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 2),
-                      Text(subtitle, style: TextStyle(fontSize: 12.5, color: _secondaryTextColor(context))),
+                      Text(subtitle, style: TextStyle(fontSize: 12.5, color: AppTheme.secondaryText(context))),
                     ],
                   ),
                 ),

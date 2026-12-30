@@ -3632,11 +3632,6 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   }
 
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _readableGreen(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? AppTheme.green(context) : const Color(0xFF1B7A34);
@@ -3651,7 +3646,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   Widget build(BuildContext context) {
     // Watch the provider — rebuilds on any presence/user change
     final usersState = ref.watch(usersWithPresenceProvider);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -3697,7 +3692,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   }
 
   Widget _buildUserList(UsersState usersState) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final filtered = _applySearch(usersState.users);
     final activeUsers = filtered.where((u) => u.isActive && u.isBlocked != true).toList();
     final deactivatedUsers = filtered.where((u) => !u.isActive && u.isBlocked != true).toList();
@@ -3726,7 +3721,6 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
               IosSearchBar(
                 controller: _searchController,
                 hintText: 'Поиск пользователей...',
-                hintColor: secondaryColor,
               ),
               const SizedBox(height: 14),
 
@@ -3821,7 +3815,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   }
 
   Widget _buildUserTile(APIUserResponse user, UsersState usersState, {bool isBlocked = false, bool isDeactivated = false}) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final readableGreen = _readableGreen(context);
     final readableOrange = _readableOrange(context);
     final fullName = _getFullName(user);

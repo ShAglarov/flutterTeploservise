@@ -408,11 +408,6 @@ class _EntranceAssignmentScreenState
     return '$error';
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
-  }
-
   Color _warningTextColor(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFFFFB340) : const Color(0xFF9A3412);
@@ -469,7 +464,7 @@ class _EntranceAssignmentScreenState
     final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
     final accent = AppTheme.accent(context);
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final media = MediaQuery.of(context);
     final textScale = media.textScaler.scale(1.0);
     final clampedScale = textScale.clamp(1.0, 1.5);
@@ -795,7 +790,7 @@ class _EntranceAssignmentScreenState
 
   Widget _rowEditor(int index) {
     final row = _rows[index];
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final warningColor = _warningTextColor(context);
     final media = MediaQuery.of(context);
     final textScale = media.textScaler.scale(1.0);
@@ -971,7 +966,7 @@ class _EntranceAssignmentScreenState
     final without = result['without_entrance'] ?? 0;
     final blocked = (result['blocked_by_filled'] as num?)?.toInt() ?? 0;
     final same = (result['already_same'] as num?)?.toInt() ?? 0;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final warningColor = _warningTextColor(context);
 
     return IosGlassCard(

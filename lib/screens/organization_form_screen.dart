@@ -394,11 +394,6 @@ class _OrganizationFormScreenState
     }
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF42424A);
-  }
-
   Color _hintTextColor(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFFAEAEB2) : const Color(0xFF5A5A63);
@@ -665,7 +660,7 @@ class _OrganizationFormScreenState
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final readableGreen = _readableGreen(context);
     final readableOrange = _readableOrange(context);
     final fnPillColor = _readableFunctionColor(context, _organizationFunction);
@@ -912,7 +907,7 @@ class _OrganizationFormScreenState
   }
 
   Widget _buildFunctionSection(BuildContext context) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -979,7 +974,7 @@ class _OrganizationFormScreenState
                         fontSize: 13,
                         height: 1.32,
                         color: _isActive
-                            ? _secondaryTextColor(context)
+                            ? AppTheme.secondaryText(context)
                             : _readableOrange(context),
                       ),
                     ),
@@ -1208,7 +1203,7 @@ class _OrganizationFormScreenState
             'остальных сотрудников. Логин уникален для всей системы — '
             'по нему определяется организация при входе.',
             style: TextStyle(
-              color: _secondaryTextColor(context),
+              color: AppTheme.secondaryText(context),
               fontSize: 13,
               height: 1.38,
             ),

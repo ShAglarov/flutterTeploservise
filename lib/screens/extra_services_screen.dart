@@ -132,14 +132,9 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     ));
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   @override
   Widget build(BuildContext context) {
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -226,7 +221,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     final dark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final stepColor = cs.onSurface.withAlpha(dark ? 235 : 225);
-    final noteColor = _secondaryTextColor(context);
+    final noteColor = AppTheme.secondaryText(context);
     const steps = <String>[
       'Завести услугу',
       'Подключить лицевым счетам',
@@ -345,7 +340,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                   'ГИС ЖКХ: ${service['gis_service_name']} (${service['gis_service_kind']})',
                   style: TextStyle(
                     fontSize: 12.5,
-                    color: _secondaryTextColor(context),
+                    color: AppTheme.secondaryText(context),
                   ),
                 ),
                 const SizedBox(height: 8),

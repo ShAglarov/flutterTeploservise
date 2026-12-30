@@ -970,11 +970,6 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
     }
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFC7C7CC)
-          : const Color(0xFF42424C);
-
   bool _formLabelFits(
     BuildContext context,
     String text,
@@ -1035,7 +1030,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
         style: TextStyle(
           fontSize: 12,
           height: 1.38,
-          color: _secondaryTextColor(context),
+          color: AppTheme.secondaryText(context),
         ),
       ),
     );
@@ -1208,7 +1203,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final green = isDark ? const Color(0xFF4CD964) : const Color(0xFF147A38);
     final orange = isDark ? const Color(0xFFFFB340) : const Color(0xFF9A3412);
     final red = AppTheme.red(context);
@@ -2708,7 +2703,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
     required VoidCallback onTap,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final useExternal = !_formLabelFits(
       context,
       label,

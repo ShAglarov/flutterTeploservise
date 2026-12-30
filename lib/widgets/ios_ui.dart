@@ -474,7 +474,7 @@ class IosSearchBar extends StatelessWidget {
         decoration: InputDecoration(
           filled: false,
           hintText: hintText,
-          hintStyle: TextStyle(color: hintColor ?? onSurface.withAlpha(110), fontSize: fontSize),
+          hintStyle: TextStyle(color: hintColor ?? AppTheme.searchHint(context), fontSize: fontSize),
           prefixIcon: Icon(
             Icons.search_rounded,
             color: onSurface.withAlpha(125),

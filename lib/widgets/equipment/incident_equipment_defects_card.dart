@@ -198,6 +198,30 @@ class _IncidentEquipmentDefectsCardState
     }
   }
 
+  // На узком экране длинный статус переносится под название целиком.
+  Widget _unitHeading({
+    required Widget icon,
+    required Widget title,
+    required Color color,
+    required double gap,
+    String? status,
+  }) {
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 6,
+      runSpacing: 4,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [icon, SizedBox(width: gap), Flexible(child: title)],
+        ),
+        if (status != null)
+          IosStatusPill(label: status, color: color, maxLines: null),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final inc = widget.incident;
@@ -209,7 +233,8 @@ class _IncidentEquipmentDefectsCardState
         (inc.powerLossGcalH != null && inc.powerLossGcalH! > 0);
     final hasMode = (inc.boilerOperatingMode ?? '').trim().isNotEmpty;
     final hasRootCause = (inc.rootCauseSummary ?? '').trim().isNotEmpty;
-    if (unit == null &&
+    if (!inc.boilerStopped &&
+        unit == null &&
         impacts.isEmpty &&
         defects.isEmpty &&
         !hasPowerLoss &&
@@ -218,6 +243,9 @@ class _IncidentEquipmentDefectsCardState
       return const SizedBox.shrink();
     }
     final cs = Theme.of(context).colorScheme;
+    final stopText = AppTheme.boilerStopText(context);
+    final lossText = inc.boilerStopped ? stopText : AppTheme.powerLossText(context);
+    final lossTint = inc.boilerStopped ? AppTheme.boilerStopTint : AppTheme.powerLossTint;
     final unitStatusColor = unit != null
         ? EquipmentCatalogs.unitStatusColor(unit.status)
         : const Color(0xFFD97706);
@@ -255,37 +283,31 @@ class _IncidentEquipmentDefectsCardState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              IosSquircleIcon(
-                icon: EquipmentCatalogs.unitTypeIcon(unit?.unitType ?? 'boiler'),
-                color: inc.boilerStopped ? const Color(0xFFDC2626) : unitStatusColor,
-                size: 32,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Повреждённый котёл и узлы',
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
-                    ),
-                    if (unit != null)
-                      Text(
-                        '${unit.name}${unit.model != null && unit.model!.isNotEmpty ? ' • ${unit.model}' : ''}',
-                        style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
-                      ),
-                  ],
+          _unitHeading(
+            icon: IosSquircleIcon(
+              icon: EquipmentCatalogs.unitTypeIcon(unit?.unitType ?? 'boiler'),
+              color: inc.boilerStopped ? AppTheme.boilerStopTint : unitStatusColor,
+              size: 32,
+            ),
+            gap: 10,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Повреждённый котёл и узлы',
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
                 ),
-              ),
-              if (unit != null)
-                IosStatusPill(
-                  label: EquipmentCatalogs.unitStatusLabels[unit.status] ??
-                      unit.status,
-                  color: unitStatusColor,
-                ),
-            ],
+                if (unit != null)
+                  Text(
+                    '${unit.name}${unit.model != null && unit.model!.isNotEmpty ? ' • ${unit.model}' : ''}',
+                    style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+                  ),
+              ],
+            ),
+            status: unit == null
+                ? null
+                : EquipmentCatalogs.unitStatusLabels[unit.status] ?? unit.status,
+            color: unit?.status == 'faulty' ? stopText : unitStatusColor,
           ),
 
           if (inc.boilerStopped) ...[
@@ -293,27 +315,27 @@ class _IncidentEquipmentDefectsCardState
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
-                color: const Color(0xFFDC2626).withValues(alpha: 0.10),
+                color: AppTheme.boilerStopTint.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                  color: const Color(0xFFDC2626).withValues(alpha: 0.4),
+                  color: AppTheme.boilerStopTint.withValues(alpha: 0.4),
                 ),
               ),
-              child: const Row(
+              child: Row(
                 children: [
                   Icon(
                     Icons.report_problem_rounded,
                     size: 16,
-                    color: Color(0xFFDC2626),
+                    color: stopText,
                   ),
-                  SizedBox(width: 6),
+                  const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       'Котёл остановлен — располагаемая мощность котельной снижена',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: Color(0xFFDC2626),
+                        color: stopText,
                       ),
                     ),
                   ),
@@ -328,16 +350,10 @@ class _IncidentEquipmentDefectsCardState
               key: const ValueKey('incident_detail_power_loss_banner'),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               decoration: BoxDecoration(
-                color: (inc.boilerStopped
-                        ? const Color(0xFFDC2626)
-                        : const Color(0xFFD97706))
-                    .withValues(alpha: 0.10),
+                color: lossTint.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                  color: (inc.boilerStopped
-                          ? const Color(0xFFDC2626)
-                          : const Color(0xFFD97706))
-                      .withValues(alpha: 0.35),
+                  color: lossTint.withValues(alpha: 0.35),
                 ),
               ),
               child: Row(
@@ -345,9 +361,7 @@ class _IncidentEquipmentDefectsCardState
                   Icon(
                     Icons.trending_down_rounded,
                     size: 16,
-                    color: inc.boilerStopped
-                        ? const Color(0xFFDC2626)
-                        : const Color(0xFFD97706),
+                    color: lossText,
                   ),
                   const SizedBox(width: 6),
                   Expanded(
@@ -367,9 +381,7 @@ class _IncidentEquipmentDefectsCardState
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: inc.boilerStopped
-                            ? const Color(0xFFDC2626)
-                            : const Color(0xFFB45309),
+                        color: lossText,
                       ),
                     ),
                   ),
@@ -496,8 +508,8 @@ class _IncidentEquipmentDefectsCardState
                   shownDefectIds.add(d.id);
                 }
                 final modeTone = switch (imp.operatingMode) {
-                  'stopped' => const Color(0xFFDC2626),
-                  'reduced_power' => const Color(0xFFD97706),
+                  'stopped' => stopText,
+                  'reduced_power' => AppTheme.powerLossText(context),
                   'standby_switched' => const Color(0xFF0D9488),
                   _ => const Color(0xFFEA580C),
                 };
@@ -514,31 +526,25 @@ class _IncidentEquipmentDefectsCardState
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Icon(
-                              EquipmentCatalogs.unitTypeIcon(imp.unitType),
-                              size: 16,
-                              color: modeTone,
+                        _unitHeading(
+                          icon: Icon(
+                            EquipmentCatalogs.unitTypeIcon(imp.unitType),
+                            size: 16,
+                            color: modeTone,
+                          ),
+                          gap: 6,
+                          title: Text(
+                            imp.displayName,
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
                             ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                imp.displayName,
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                            if ((imp.operatingMode ?? '').isNotEmpty)
-                              IosStatusPill(
-                                label: EquipmentCatalogs
-                                        .boilerOperatingModeLabels[imp.operatingMode] ??
-                                    imp.operatingMode!,
-                                color: modeTone,
-                              ),
-                          ],
+                          ),
+                          status: (imp.operatingMode ?? '').isEmpty
+                              ? null
+                              : EquipmentCatalogs.boilerOperatingModeLabels[imp.operatingMode] ??
+                                  imp.operatingMode,
+                          color: modeTone,
                         ),
                         if ((imp.powerLossPercent != null && imp.powerLossPercent! > 0) ||
                             (imp.powerLossMw != null && imp.powerLossMw! > 0)) ...[
