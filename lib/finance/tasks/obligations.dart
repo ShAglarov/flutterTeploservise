@@ -12,6 +12,7 @@ import '../../widgets/ios_ui.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
+import '../finance_widgets.dart';
 
 part 'obligation_form.dart';
 
@@ -546,15 +547,10 @@ class _Panel extends StatelessWidget {
   final List<Widget> children;
   final VoidCallback? onTap;
   @override
-  Widget build(BuildContext context) => IosGlassCard(
-    padding: const EdgeInsets.all(14),
-    margin: const EdgeInsets.only(bottom: 12),
+  Widget build(BuildContext context) => FinancePanel(
     onTap: onTap,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 8,
-      children: children,
-    ),
+    spacing: 8,
+    children: children,
   );
 }
 

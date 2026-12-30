@@ -35,23 +35,14 @@ class _Section extends StatelessWidget {
   final IconData? icon;
 
   @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          spacing: 12,
-          children: [
-            PurchaseHeading(title, icon: icon),
-            ...children,
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => FinancePanel(
+    mainAxisSize: MainAxisSize.min,
+    spacing: 12,
+    children: [
+      PurchaseHeading(title, icon: icon),
+      ...children,
+    ],
+  );
 }
 
 typedef _Hint = PurchaseNote;

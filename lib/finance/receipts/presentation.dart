@@ -13,21 +13,7 @@ Widget _pageTitle(BuildContext context, String title) => Text(
   ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600, height: 1.15),
 );
 
-class _ButtonLabel extends StatelessWidget {
-  const _ButtonLabel(this.icon, this.text);
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(icon, size: 20),
-      const SizedBox(width: 8),
-      Flexible(child: Text(text, textAlign: TextAlign.center)),
-    ],
-  );
-}
+typedef _ButtonLabel = FinanceButtonLabel;
 
 class _Panel extends StatelessWidget {
   const _Panel({
@@ -42,35 +28,13 @@ class _Panel extends StatelessWidget {
   final double spacing;
 
   @override
-  Widget build(BuildContext context) {
-    final ink = tone?.ink(context);
-    final theme = Theme.of(context);
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
-        side: BorderSide(
-          color: ink?.withAlpha(55) ?? AppTheme.glassBorder(context),
-        ),
-      ),
-      elevation: 0,
-      color: ink == null
-          ? theme.colorScheme.surface
-          : Color.alphaBlend(ink.withAlpha(14), theme.colorScheme.surface),
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(AppTheme.cardPadding),
-          child: Column(
-            spacing: spacing,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: children,
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => FinancePanel(
+    margin: const EdgeInsets.only(bottom: 10),
+    tintColor: tone?.ink(context),
+    onTap: onTap,
+    spacing: spacing,
+    children: children,
+  );
 }
 
 class _Fields extends StatelessWidget {

@@ -8,7 +8,9 @@ import 'package:teploservice_flutter/finance/payroll/screens.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/widgets/ios_ui.dart';
 
+import 'cohesion_finance_assertions.dart';
 import 'offline/fake_adapter.dart';
 
 class _Access extends PermissionStateNotifier {
@@ -87,11 +89,13 @@ Future<FakeAdapter> _show(
   Widget home, {
   String role = 'payroll.manage',
   bool narrow = false,
+  double narrowWidth = 340,
+  double narrowScale = 1.65,
   bool dark = false,
   bool newEmployee = false,
 }) async {
   tester.view.physicalSize = narrow
-      ? const Size(340, 750)
+      ? Size(narrowWidth, 750)
       : const Size(810, 1100);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -143,7 +147,7 @@ Future<FakeAdapter> _show(
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
-          ).copyWith(textScaler: TextScaler.linear(narrow ? 1.65 : 1)),
+          ).copyWith(textScaler: TextScaler.linear(narrow ? narrowScale : 1)),
           child: child!,
         ),
         onGenerateRoute: (settings) {
@@ -171,6 +175,43 @@ Future<void> _tap(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets('3.05 · ведомость на 320 px при 150%', (tester) async {
+    await _show(
+      tester,
+      const PayrollPaymentsScreen(contractId: 8),
+      narrow: true,
+      narrowWidth: 320,
+      narrowScale: 1.5,
+      dark: true,
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('Основание ведомости')),
+      'Табель № 12',
+    );
+    await tester.pumpAndSettle();
+    await expectWrappedAction(tester, 'Проверить распределение');
+  });
+
+  testWidgets('3.05 · отступы карточки сотрудника на 320 px при 150%', (
+    tester,
+  ) async {
+    await _show(
+      tester,
+      const PayrollScreen(userId: 9),
+      narrow: true,
+      narrowWidth: 320,
+      narrowScale: 1.5,
+    );
+    final panel = find.ancestor(
+      of: find.text('Осталось выплатить').first,
+      matching: find.byType(IosGlassCard),
+    );
+    final card = tester.widget<IosGlassCard>(panel);
+    expect(card.padding, const EdgeInsets.all(16));
+    expect(card.margin, const EdgeInsets.only(bottom: 12));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'Справка и Pulse AI открываются в разделе расчётов по праву чтения',
     (tester) async {

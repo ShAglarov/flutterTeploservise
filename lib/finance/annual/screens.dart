@@ -15,6 +15,7 @@ import '../../utils/web_download.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
+import '../finance_widgets.dart';
 
 part 'conflicts.dart';
 part 'bundles.dart';
@@ -26,7 +27,15 @@ part 'pages.dart';
 part 'presentation.dart';
 
 typedef _Json = Map<String, dynamic>;
-typedef _Session = ({FinanceApi api, bool read, bool manage, bool export});
+typedef _Session = ({
+  FinanceApi api,
+  int? organization,
+  int generation,
+  bool hasUk,
+  bool read,
+  bool manage,
+  bool export,
+});
 
 _Session _session(WidgetRef ref, {bool watch = true}) {
   final rights = watch
@@ -34,6 +43,15 @@ _Session _session(WidgetRef ref, {bool watch = true}) {
       : ref.read(permissionStateProvider);
   return (
     api: watch ? ref.watch(financeApiProvider) : ref.read(financeApiProvider),
+    organization: watch
+        ? ref.watch(currentOrganizationProvider)
+        : ref.read(currentOrganizationProvider),
+    generation: watch
+        ? ref.watch(tenantSessionProvider)
+        : ref.read(tenantSessionProvider),
+    hasUk: watch
+        ? ref.watch(currentOrganizationFunctionProvider).hasUk
+        : ref.read(currentOrganizationFunctionProvider).hasUk,
     read: rights.hasPermission('finance.read'),
     manage: rights.hasPermission('finance.manage'),
     export: rights.hasPermission('finance.export'),
@@ -47,7 +65,7 @@ class AnnualReportScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final session = _session(ref);
-    if (!session.read) {
+    if (!session.read || !session.hasUk || (session.organization ?? 0) <= 0) {
       return Scaffold(
         appBar: AppBar(title: const Text('Годовая отчётность')),
         body: SafeArea(
@@ -60,7 +78,7 @@ class AnnualReportScreen extends ConsumerWidget {
                     CupertinoIcons.lock,
                     'Нет доступа к годовой отчётности.',
                     subtitle:
-                        'Обратитесь к администратору УК за правом просмотра финансов.',
+                        'Для просмотра нужна действующая УК и право чтения финансов.',
                   ),
                 ],
               ),
@@ -121,6 +139,62 @@ class _Scoped extends ConsumerWidget {
   }
 }
 
+// The editor decides whether a draft needs saving. Only the decision and
+// the session checks are shared, including dialogs opened above a nested route.
+mixin _AnnualConfirmation<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+  _Session get session;
+  bool get _active;
+  bool _confirming = false;
+
+  Future<bool> _confirmUnsaved(String message) =>
+      _confirm('Черновик не сохранён', message, 'Выйти без сохранения');
+
+  Future<bool> _confirm(String title, String message, String action) async {
+    if (!_active || _confirming) return false;
+    final owner = ModalRoute.of(context);
+    if (owner == null || !owner.isCurrent) return false;
+    final opened = session;
+    _confirming = true;
+    try {
+      final answer = await showDialog<bool>(
+        context: context,
+        builder: (dialog) {
+          final route = ModalRoute.of(dialog);
+          void finish(bool confirmed) {
+            if (!dialog.mounted || route == null || !route.isCurrent) return;
+            route.navigator?.pop(confirmed && _active);
+          }
+
+          return _Scoped(
+            opened,
+            AlertDialog(
+              scrollable: true,
+              insetPadding: const EdgeInsets.all(16),
+              actionsOverflowButtonSpacing: 10,
+              icon: const Icon(CupertinoIcons.exclamationmark_circle),
+              title: Text(title),
+              content: Text(message),
+              actions: [
+                TextButton(
+                  onPressed: () => finish(false),
+                  child: const Text('Отмена'),
+                ),
+                FilledButton(
+                  onPressed: () => finish(true),
+                  child: Text(action, textAlign: TextAlign.center),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+      return answer == true && _active && owner.isCurrent;
+    } finally {
+      _confirming = false;
+    }
+  }
+}
+
 class _Notice extends StatelessWidget {
   const _Notice(this.text, {this.error = false});
   final String text;
@@ -173,8 +247,13 @@ class _Archive extends ConsumerStatefulWidget {
 }
 
 class _ArchiveState extends ConsumerState<_Archive>
-    with TickerProviderStateMixin, FinanceLiveState<_Archive> {
+    with
+        TickerProviderStateMixin,
+        FinanceLiveState<_Archive>,
+        _AnnualConfirmation<_Archive> {
+  @override
   _Session get session => widget.session;
+  @override
   bool get _active =>
       mounted &&
       session == _session(ref, watch: false) &&
@@ -463,7 +542,11 @@ class _ArchiveState extends ConsumerState<_Archive>
   final _reads = Expando<List<String>>();
 
   Future<_Json> _readTemplate(_Json params) async {
+    final org = session.organization;
     final data = await session.api.get('/annual', query: params) as _Json;
+    if (data['organization_id'] != org) {
+      throw const FormatException();
+    }
     _reads[data] = [financeReadKey('/annual', query: params)];
     return data;
   }
@@ -569,43 +652,13 @@ class _ArchiveState extends ConsumerState<_Archive>
     });
   }
 
-  Future<bool> _confirm(String title, String body, String action) async {
-    final answer = await showDialog<bool>(
-      context: context,
-      builder: (context) => _Scoped(
-        session,
-        AlertDialog(
-          scrollable: true,
-          insetPadding: const EdgeInsets.all(16),
-          actionsOverflowButtonSpacing: 10,
-          icon: const Icon(CupertinoIcons.exclamationmark_circle),
-          title: Text(title),
-          content: Text(body),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(action),
-            ),
-          ],
-        ),
-      ),
-    );
-    return _active && answer == true;
-  }
-
   Future<bool> _discard() async {
     if (_report?.dirty != true) return true;
     if (_slot != null) {
       if (_localSaved || await _persist()) return true;
       if (!_active) return false;
-      return _confirm(
-        'Черновик не сохранён',
+      return _confirmUnsaved(
         'Не удалось сохранить последние правки на устройстве. При выходе они будут потеряны. Можно вернуться в форму и повторить сохранение.',
-        'Выйти без сохранения',
       );
     }
     return _confirm(
@@ -939,7 +992,11 @@ class _ArchiveState extends ConsumerState<_Archive>
     return PopScope(
       canPop: report?.dirty != true && !_busy,
       onPopInvokedWithResult: (popped, _) async {
-        if (!popped && !_busy && await _discard() && context.mounted) {
+        if (popped || _busy || !_active) return;
+        if (await _discard() &&
+            context.mounted &&
+            _active &&
+            ModalRoute.of(context)?.isCurrent == true) {
           Navigator.of(context).pop();
         }
       },

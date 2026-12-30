@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../utils/app_theme.dart';
+import '../finance_widgets.dart';
 
 /// Small, stretchable section headers shared by private cards and payments.
 class PayrollHeading extends StatelessWidget {
@@ -187,21 +188,8 @@ class PayrollAction extends StatelessWidget {
   }
 }
 
-class PayrollButtonLabel extends StatelessWidget {
-  const PayrollButtonLabel(this.icon, this.label, {super.key});
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      Icon(icon, size: 19),
-      const SizedBox(width: 8),
-      Flexible(child: Text(label, textAlign: TextAlign.center)),
-    ],
-  );
+class PayrollButtonLabel extends FinanceButtonLabel {
+  const PayrollButtonLabel(super.icon, super.label, {super.key});
 }
 
 InputDecoration payrollField(

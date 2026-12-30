@@ -9,6 +9,8 @@ import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
+import 'cohesion_finance_assertions.dart';
+
 const _office = 'Касса центрального отделения на Набережной';
 const _account = {
   'id': 42,
@@ -114,6 +116,7 @@ Future<void> _show(
   Widget home = const CashShiftsScreen(),
   bool dark = false,
   bool cashier = true,
+  double scale = 1.8,
 }) async {
   t.view.physicalSize = const Size(320, 640);
   t.view.devicePixelRatio = 1;
@@ -150,7 +153,7 @@ Future<void> _show(
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
-          ).copyWith(textScaler: TextScaler.linear(1.8)),
+          ).copyWith(textScaler: TextScaler.linear(scale)),
           child: child!,
         ),
       ),
@@ -182,6 +185,24 @@ Future<void> _tap(WidgetTester t, String label) async {
 }
 
 void main() {
+  testWidgets('3.05 · сверка чека на 320 px при 150%', (tester) async {
+    final api = _Api()
+      ..cash = {
+        ..._cash,
+        'status': 'pending',
+        'needs_review': true,
+        'can_review': true,
+      };
+    await _show(
+      tester,
+      api,
+      home: const CashReceiptScreen(paymentId: 22),
+      scale: 1.5,
+    );
+    await expectWrappedAction(tester, 'Разобрать расхождение');
+    expect(api.writes, isEmpty);
+  });
+
   for (final dark in [false, true]) {
     testWidgets(
       '320 px, шрифт 180%, ${dark ? "тёмная" : "светлая"} тема. Смена и пересчёт',

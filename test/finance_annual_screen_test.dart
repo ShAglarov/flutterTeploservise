@@ -10,6 +10,7 @@ import 'package:teploservice_flutter/finance/annual/screens.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 
 typedef _Json = Map<String, dynamic>;
 
@@ -267,6 +268,9 @@ Future<void> _mount(
     ProviderScope(
       overrides: [
         financeApiProvider.overrideWithValue(api),
+        currentOrganizationProvider.overrideWithBuild(
+          (_, _) => api.organizationId,
+        ),
         permissionStateProvider.overrideWithBuild(
           (_, _) => PermissionSnapshot(
             isLoaded: true,
@@ -369,6 +373,68 @@ Future<_Api> _previous() async {
 }
 
 void main() {
+  testWidgets('3.05 · выход из УК во время подтверждения смены года', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(AnnualReportScreen)),
+      listen: false,
+    );
+    await _enter(tester, 'name', 'Местные правки');
+    await tester.tap(find.byTooltip('Отчётный год'));
+    await tester.pumpAndSettle();
+    await _tap(tester, '2026');
+    final confirm = find.widgetWithText(FilledButton, 'Сбросить правки');
+    // Right after pop, before showDialog's future is handled.
+    tester.widget<FilledButton>(confirm).onPressed!();
+    scope.read(currentOrganizationProvider.notifier).set(null);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('Местные правки'), findsNothing);
+    expect(find.textContaining('Нет доступа'), findsOneWidget);
+    expect(api.queries, hasLength(1));
+    expect(api.posts, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('3.05 · отмена и смена УК в отчёте при том же API', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = _FakeSync(api)
+      ..offline = true
+      ..failWrites = true;
+    await _mount(tester, api, width: 320, scale: 1.5);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(AnnualReportScreen)),
+      listen: false,
+    );
+    await _enter(tester, 'name', 'Местные правки');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final exit = find.widgetWithText(FilledButton, 'Выйти без сохранения');
+    expect(exit.hitTestable(), findsOneWidget);
+    expect(sync.writes, contains(_draftKey));
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(find.text('Местные правки'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final stale = tester.widget<FilledButton>(exit).onPressed!;
+    scope.read(currentOrganizationProvider.notifier).set(8);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('Местные правки'), findsNothing);
+    stale();
+    await tester.pumpAndSettle();
+    expect(find.byType(AnnualReportScreen), findsOneWidget);
+    expect(sync.persisted, isEmpty);
+    expect(api.posts, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Права read, manage и export независимы от роли', (tester) async {
     final api = _Api();
     await _mount(tester, api, read: false);

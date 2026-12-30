@@ -13,6 +13,8 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
+import 'cohesion_finance_assertions.dart';
+
 typedef _Json = Map<String, dynamic>;
 const _today = '2026-03-19';
 
@@ -169,6 +171,20 @@ Future<void> _tap(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets('3.05 · согласование закупки на 320 px при 150%', (tester) async {
+    final api = _Api();
+    api.order.addAll({
+      'status': 'submitted',
+      'status_label': 'На согласовании',
+      'actions': ['approve', 'return', 'reject'],
+      'decision': <String, dynamic>{},
+    });
+    await _show(tester, api, scale: 1.5);
+    await _tap(tester, 'К действиям');
+    await expectWrappedAction(tester, 'Согласовать и поручить');
+    expect(api.writes, 0);
+  });
+
   testWidgets('Справка и Pulse AI открываются в очереди без потери поиска', (
     tester,
   ) async {

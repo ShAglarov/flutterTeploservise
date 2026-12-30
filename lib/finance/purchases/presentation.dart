@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../finance_widgets.dart';
+
 /// Shared by the purchase workspace, the incident card and private documents.
 class PurchaseHeading extends StatelessWidget {
   const PurchaseHeading(this.title, {super.key, this.icon, this.trailing});
@@ -123,19 +125,6 @@ class PurchaseEmpty extends StatelessWidget {
 }
 
 /// Allow action names to wrap at accessibility text sizes.
-class PurchaseButtonLabel extends StatelessWidget {
-  const PurchaseButtonLabel(this.icon, this.label, {super.key});
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    mainAxisAlignment: MainAxisAlignment.center,
-    spacing: 8,
-    children: [
-      Icon(icon, size: 19),
-      Flexible(child: Text(label, textAlign: TextAlign.center)),
-    ],
-  );
+class PurchaseButtonLabel extends FinanceButtonLabel {
+  const PurchaseButtonLabel(super.icon, super.label, {super.key});
 }

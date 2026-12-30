@@ -15,12 +15,12 @@ import '../../screens/payment_documents_screen.dart';
 import '../../screens/qr_payments/review_screen.dart';
 import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
-import '../../utils/app_theme.dart';
 import '../../widgets/private_document_viewer.dart';
 import '../advances/assist_links.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
+import '../finance_widgets.dart';
 import 'payment_sources.dart';
 import 'receipt_ui.dart';
 

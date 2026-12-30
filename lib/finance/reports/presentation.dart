@@ -41,47 +41,34 @@ class _Panel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      elevation: 0,
-      color: theme.cardColor,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
-        side: BorderSide(color: AppTheme.glassBorder(context), width: .75),
-      ),
+    return FinancePanel(
       margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      child: Padding(
-        padding: const EdgeInsets.all(AppTheme.cardPadding),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (title case final heading?)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Row(
-                  children: [
-                    if (icon case final glyph?) ...[
-                      _Badge(glyph),
-                      const SizedBox(width: 10),
-                    ],
-                    Expanded(
-                      child: Semantics(
-                        header: true,
-                        child: Text(
-                          heading,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+      children: [
+        if (title case final heading?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              children: [
+                if (icon case final glyph?) ...[
+                  _Badge(glyph),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      heading,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ...children,
-          ],
-        ),
-      ),
+              ],
+            ),
+          ),
+        ...children,
+      ],
     );
   }
 }

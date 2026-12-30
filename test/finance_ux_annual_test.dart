@@ -9,6 +9,7 @@ import 'package:teploservice_flutter/finance/annual/screens.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_guide.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
 typedef _Json = Map<String, dynamic>;
@@ -134,6 +135,7 @@ Future<_AnnualApi> _open(
     ProviderScope(
       overrides: [
         financeApiProvider.overrideWithValue(api),
+        currentOrganizationProvider.overrideWithBuild((_, _) => 3),
         permissionStateProvider.overrideWithBuild(
           (_, _) => PermissionSnapshot(
             isLoaded: true,

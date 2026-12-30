@@ -12,6 +12,7 @@ import '../destinations.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
+import '../finance_widgets.dart';
 
 part 'live.dart';
 part 'widgets.dart';

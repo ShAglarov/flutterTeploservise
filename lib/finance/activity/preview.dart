@@ -348,33 +348,28 @@ class _Panel extends StatelessWidget {
   final IconData icon;
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => FinancePanel(
+    padding: const EdgeInsets.all(16),
     margin: const EdgeInsets.symmetric(vertical: 6),
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Row(
         children: [
-          Row(
-            children: [
-              Icon(icon, size: 20, color: AppTheme.accent(context)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Semantics(
-                  header: true,
-                  child: Text(
-                    title,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
+          Icon(icon, size: 20, color: AppTheme.accent(context)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 10),
-          ...children,
         ],
       ),
-    ),
+      const SizedBox(height: 10),
+      ...children,
+    ],
   );
 }
 

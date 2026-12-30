@@ -16,21 +16,7 @@ String _input(int cents) =>
     formatMoney(cents.abs()).split('\u00a0₽').first.replaceAll('\u00a0', '');
 
 /// Keeps a button's label readable even when the action wraps on iPhone.
-class _Label extends StatelessWidget {
-  const _Label(this.icon, this.text);
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    spacing: 7,
-    children: [
-      Icon(icon, size: 19),
-      Flexible(child: Text(text)),
-    ],
-  );
-}
+typedef _Label = FinanceButtonLabel;
 
 class _Cue extends StatelessWidget {
   const _Cue(
@@ -80,36 +66,31 @@ class _Section extends StatelessWidget {
   final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => IosGlassCard(
+  Widget build(BuildContext context) => FinancePanel(
     tintColor: tint,
-    padding: const EdgeInsets.all(14),
-    margin: const EdgeInsets.only(bottom: 12),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 10,
-      children: [
-        Row(
-          spacing: 8,
-          children: [
-            if (icon != null)
-              Icon(
-                icon,
-                size: 21,
-                color: tint ?? Theme.of(context).colorScheme.primary,
-              ),
-            Expanded(
-              child: Text(
-                title,
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-              ),
+    spacing: 10,
+    children: [
+      Row(
+        spacing: 8,
+        children: [
+          if (icon != null)
+            Icon(
+              icon,
+              size: 21,
+              color: tint ?? Theme.of(context).colorScheme.primary,
             ),
-          ],
-        ),
-        ...children,
-      ],
-    ),
+          Expanded(
+            child: Text(
+              title,
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+      ...children,
+    ],
   );
 }
 
