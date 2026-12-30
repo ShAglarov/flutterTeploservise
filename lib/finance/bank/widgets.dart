@@ -419,7 +419,9 @@ class _RowCard extends StatelessWidget {
           Text(
             [
               _accountName(accounts, row['account_id']),
-              if (_present(details['reference']) &&
+              if (_qrPayment(row) && _present(details['bank_reference']))
+                'QR № ${details['bank_reference']}'
+              else if (_present(details['reference']) &&
                   (row['source'] != 'cashier' ||
                       details.containsKey('cashier_note')))
                 '№ ${details['reference']}',

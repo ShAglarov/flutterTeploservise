@@ -16,6 +16,7 @@ import '../finance_sync.dart';
 part 'live.dart';
 part 'widgets.dart';
 part 'statement.dart';
+part 'coverage.dart';
 part 'detail.dart';
 part 'confirmation.dart';
 part 'holds.dart';
@@ -569,6 +570,11 @@ class _BankHomeState extends State<_BankHome>
           ExpansionTile(
             key: ValueKey(only['id']),
             title: const Text('Остаток и сверка'),
+            subtitle: only['coverage']?['complete'] == false
+                ? const Text('Выписка неполная')
+                : _rows(only['incoming_sync']?['gaps']).isNotEmpty
+                ? const Text('Пропуски в поступлениях QR')
+                : null,
             leading: const Icon(Icons.account_balance_wallet_outlined),
             tilePadding: EdgeInsets.zero,
             children: [_balance(only)],
@@ -576,7 +582,12 @@ class _BankHomeState extends State<_BankHome>
         else
           ExpansionTile(
             title: Text('Состояние счетов (${accounts.length})'),
-            subtitle: accounts.any((a) => a['reconciled_on'] == null)
+            subtitle:
+                accounts.any(
+                  (a) =>
+                      a['coverage']?['complete'] != true ||
+                      _rows(a['incoming_sync']?['gaps']).isNotEmpty,
+                )
                 ? const Text('Неполные данные банка')
                 : null,
             tilePadding: EdgeInsets.zero,
@@ -687,10 +698,30 @@ class _BankHomeState extends State<_BankHome>
       _Fact('По журналу', formatMoney(a['balance_cents'])),
     if (a['opening_date'] != null && a['available_cents'] is int)
       _Fact('Доступно к расходованию', formatMoney(a['available_cents'])),
-    if (a['reconciled_on'] != null)
-      Text('Сверено по выписке за ${_date(a['reconciled_on'])}'),
-    if (a['reconciled_on'] == null)
+    if (a['coverage'] is _Json)
+      _Coverage(a, (start) {
+        setState(() => day = start);
+        _tabs.animateTo(3);
+        if (accountId != a['id']) {
+          _apply({...query, 'account_id': a['id']}..remove('version_id'));
+        }
+      })
+    else ...[
+      if (a['reconciled_on'] != null)
+        Text('Последняя сверка за ${_date(a['reconciled_on'])}'),
       const _Label(Icons.schedule_rounded, 'Неполные данные банка'),
+    ],
+    if (session.canOpenAccounts &&
+        a['active'] == true &&
+        (a['coverage']?['complete'] == false ||
+            _rows(a['incoming_sync']?['gaps']).isNotEmpty))
+      TextButton(
+        onPressed: () async {
+          await Navigator.of(context).pushNamed('/finance/accounts');
+          if (mounted) await _refresh();
+        },
+        child: const _Label(Icons.group_outlined, 'Счета и ответственные'),
+      ),
     if (a['active'] != true) const Text('Счёт в архиве'),
   ], icon: Icons.account_balance_wallet_outlined);
 

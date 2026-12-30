@@ -92,9 +92,10 @@ class _ConfirmState extends State<_Confirm> {
   String? amountText, feeText;
   final allocationTexts = <int, String?>{};
   late String day = row['occurred_on'] ?? widget.today;
-  late String reference = row['source'] == 'cashier'
-      ? ''
+  String get _originalReference => row['source'] == 'cashier'
+      ? (_qrPayment(row) ? details['bank_reference'] ?? '' : '')
       : details['reference'] ?? '';
+  late String reference = _originalReference;
   String category = '', reason = '';
   late bool reserve =
       !link && !widget.refund && left > 0 && !_present(details['payer']);
@@ -114,8 +115,7 @@ class _ConfirmState extends State<_Confirm> {
       left > 0 &&
       !widget.refund &&
       widget.session.post;
-  bool get _canChangeReference =>
-      row['source'] == 'cashier' || !_present(details['reference']);
+  bool get _canChangeReference => !_present(_originalReference);
   String get _mode => link
       ? 'link'
       : widget.refund
@@ -198,7 +198,7 @@ class _ConfirmState extends State<_Confirm> {
         _iso(parsed) != savedDay ||
         parsed.year < 1900 ||
         savedDay.compareTo(widget.today) > 0 ||
-        statement && savedDay != row['occurred_on']) {
+        (statement || _qrPayment(row)) && savedDay != row['occurred_on']) {
       throw const FormatException('Дата черновика не соответствует операции.');
     }
     final savedAmount = _draftAmount(data);
@@ -222,7 +222,8 @@ class _ConfirmState extends State<_Confirm> {
                     savedFee != (previousFee!['amount_cents'] as int).abs())) {
       throw const FormatException('Условия списания комиссии изменились.');
     }
-    if (!_canChangeReference && savedReference != details['reference'] ||
+    if (_qrPayment(row) && savedAmount != left.abs() ||
+        !_canChangeReference && savedReference != _originalReference ||
         savedReserve is! bool ||
         savedReserve && (left < 0 || widget.entry != null) ||
         savedCategory.isNotEmpty &&
@@ -394,7 +395,7 @@ class _ConfirmState extends State<_Confirm> {
               'После подтверждения отменить разделение квитанции будет нельзя.',
             ),
         ]),
-        if (statement)
+        if (statement || _qrPayment(row))
           Text('Исполнено ${_date(day)}')
         else
           _Day(
@@ -420,16 +421,19 @@ class _ConfirmState extends State<_Confirm> {
           )
         else
           Text('Номер банка — $reference'),
-        _Money(
-          left > 0 ? 'Сумма зачисления' : 'Сумма списания',
-          (v) => setState(() => amount = v),
-          initial: amount,
-          initialText: amountText,
-          help: _canChangeFee
-              ? 'Укажите фактически зачисленную сумму после удержания комиссии.'
-              : 'Можно сверить только часть. Остаток будет ждать сверки.',
-          onRawChanged: (text) => amountText = _unfinishedMoney(text),
-        ),
+        if (_qrPayment(row))
+          _Fact('Подтверждённое поступление QR', formatMoney(left))
+        else
+          _Money(
+            left > 0 ? 'Сумма зачисления' : 'Сумма списания',
+            (v) => setState(() => amount = v),
+            initial: amount,
+            initialText: amountText,
+            help: _canChangeFee
+                ? 'Укажите фактически зачисленную сумму после удержания комиссии.'
+                : 'Можно сверить только часть. Остаток будет ждать сверки.',
+            onRawChanged: (text) => amountText = _unfinishedMoney(text),
+          ),
         if (tiedFee)
           Text(
             'Комиссия ${formatMoney(fee)} уже списана. Восстановится связь с движением № ${entry!['fee_entry_id']} без повторного списания.',

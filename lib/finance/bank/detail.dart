@@ -1,5 +1,8 @@
 part of 'screens.dart';
 
+bool _qrPayment(_Json row) =>
+    row['source'] == 'cashier' && row['details']['channel'] == 'bank_qr';
+
 bool _salary(_Json row) =>
     row['details']['purpose'] == 'Расчёты с сотрудниками';
 
@@ -264,6 +267,13 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
     final d = row['details'] as _Json;
     final services = d['services'];
     return _Section('Основание', [
+      if (_qrPayment(row))
+        _Cue(
+          row['entry_id'] == null
+              ? 'Оплата по QR уже учтена в лицевом счёте. Осталось сверить поступление с банком. Наличные не меняются.'
+              : 'Оплата по QR связана с журналом. Полноту выписки проверьте в «Сверке дня».',
+          icon: Icons.qr_code_rounded,
+        ),
       if (_present(d['warning'])) _Cue(d['warning'], warning: true),
       if (d['channel'] == 'csv') const Text('Загружено из CSV'),
       if (d['channel'] == 'manual') const Text('Введено по выписке вручную'),
@@ -289,10 +299,13 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
         'payer': 'Контрагент',
         'recipient': 'Получатель',
         'purpose': 'Назначение',
-        'reference':
-            row['source'] == 'cashier' && !d.containsKey('cashier_note')
-            ? 'Комментарий кассира'
-            : 'Номер банка',
+        if (_qrPayment(row) && _present(d['bank_reference']))
+          'bank_reference': 'Номер перевода QR',
+        if (d['reference'] != d['bank_reference'])
+          'reference':
+              row['source'] == 'cashier' && !d.containsKey('cashier_note')
+              ? 'Комментарий кассира'
+              : 'Номер банка',
         'cashier_note': 'Комментарий кассира',
         'account_number': 'Лицевой счёт',
         'period': 'Период',
@@ -328,6 +341,21 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
             context,
           ).pushNamed('/finance/payment', arguments: d['payment_id']),
           child: Text('Чек № ${d['payment_id']}'),
+        ),
+      if (_rows(row['related_candidates']).isNotEmpty)
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('Связанные строки'),
+          children: [
+            for (final related in _rows(row['related_candidates']))
+              TextButton(
+                onPressed: () => _openPart(related['id']),
+                child: _Label(
+                  Icons.link_rounded,
+                  '${_sources[related['source']] ?? 'Операция'} № ${related['id']} · журнал № ${related['entry_id']}',
+                ),
+              ),
+          ],
         ),
       if (session.read && d['corrections'] is List)
         for (final id in (d['corrections'] as List).whereType<int>())
@@ -592,6 +620,10 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
     final canLink =
         canUse &&
         available.sign == remaining.sign &&
+        (!_qrPayment(row) ||
+            (delta == remaining &&
+                available == remaining &&
+                item['occurred_on'] == row['occurred_on'])) &&
         (!includesFee || session.post && comparable > 0);
     final source = const {
       'bank': 'Банк',
@@ -661,6 +693,7 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                 child: const _Label(Icons.link_rounded, 'Связать с движением'),
               ),
             if (canUse &&
+                !_qrPayment(row) &&
                 item['source'] == 'bank' &&
                 item['can_reverse'] != false &&
                 session.correct &&
@@ -985,6 +1018,7 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
               ],
             ],
             if (session.reconcile &&
+                !_qrPayment(row) &&
                 !_hasSplit(row) &&
                 pending &&
                 (_canSplit(row) ||
@@ -1001,6 +1035,7 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
               ),
             const SizedBox(height: 8),
             if (session.reconcile &&
+                !_qrPayment(row) &&
                 !_hasSplit(row) &&
                 pending &&
                 row['entry_id'] == null &&
