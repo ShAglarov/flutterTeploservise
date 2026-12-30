@@ -10,6 +10,7 @@ import '../screens/sync_queue_screen.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/sync_worker.dart';
 import '../utils/app_theme.dart';
+import 'cashier_outbox_dialog.dart' show confirmCashierDiscard;
 import 'ios_ui.dart';
 import 'pending_conflict_dialog.dart';
 
@@ -145,86 +146,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
       return;
     }
 
-    var acknowledged = false;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final danger = AppTheme.red(ctx);
-          return AlertDialog(
-            scrollable: true,
-            title: Row(
-              children: [
-                IosSquircleIcon(
-                  icon: Icons.warning_amber_rounded,
-                  color: danger,
-                  size: 34,
-                ),
-                const SizedBox(width: 10),
-                const Expanded(child: Text('Отменить платёж из очереди?')),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Consumer(builder: (_, dialogRef, _) => Text(
-                  dialogRef.outboxPreview(item),
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                )),
-                if (item.amount != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Сумма: ${item.amount!.toStringAsFixed(2)} ₽',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-                  ),
-                ],
-                if (item.accountNumber?.trim().isNotEmpty == true) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    'Лицевой счёт ${item.accountNumber}',
-                    style: const TextStyle(fontSize: 12.5),
-                  ),
-                ],
-                const SizedBox(height: 8),
-                const Text(
-                  'Приложение перестанет отправлять эту операцию. '
-                  'Если вы уже приняли деньги от плательщика, удаление создаст расхождение в кассе.',
-                  style: TextStyle(fontSize: 13, height: 1.4),
-                ),
-                const SizedBox(height: 12),
-                CheckboxListTile(
-                  value: acknowledged,
-                  onChanged: (v) =>
-                      setDialogState(() => acknowledged = v == true),
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  dense: true,
-                  title: const Text(
-                    'Подтверждаю: платёж сверен с кассой и не должен уйти на сервер',
-                    style: TextStyle(fontSize: 12.5),
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Назад'),
-              ),
-              FilledButton(
-                key: const Key('confirm_delete_outbox_item_btn'),
-                style: FilledButton.styleFrom(backgroundColor: danger),
-                onPressed: acknowledged ? () => Navigator.pop(ctx, true) : null,
-                child: const Text('Удалить навсегда'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    await discardConfirmedOutboxItem(context, ref, repo, item);
+    await confirmCashierDiscard(context, ref, item);
   }
 
   Future<void> _deletePendingChange(PendingChangeDb change) async {

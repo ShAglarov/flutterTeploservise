@@ -470,6 +470,23 @@ void main() {
       final accepted = cap ? 100000 : 150000;
       expect(queued!.single.amount, accepted / 100);
       expect(_details.withPendingOutbox(queued).totals.paid, accepted / 100);
+      // Документ уже обновился, ответ на POST ещё не получен.
+      final updated = CashierDocumentDetails.fromJson({
+        ..._details.raw,
+        'totals': {'paid': accepted / 100, 'debt_end': 1000 - accepted / 100},
+        'ledger': [
+          {
+            'doc_id': _details.id,
+            'client_tx_id': first.data['client_tx_id'],
+            'kind': 'payment',
+            'amount': -accepted / 100,
+          },
+        ],
+      });
+      final beforeReplay = updated.withPendingOutbox(queued);
+      expect(beforeReplay.totals.paid, accepted / 100);
+      expect(beforeReplay.totals.debtEnd, 1000 - accepted / 100);
+      expect(beforeReplay.ledger, hasLength(1));
       expect(first.data['shift_id'], 12);
       expect(first.data['total_amount'], 1500);
       expect(first.data['offline_accepted_cents'], accepted);

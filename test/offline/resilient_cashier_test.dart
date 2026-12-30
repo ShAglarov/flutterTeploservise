@@ -16,6 +16,7 @@ import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
@@ -634,6 +635,7 @@ void main() {
             overrides: [
               databaseProvider.overrideWithValue(db),
               dioProvider.overrideWithValue(dio),
+              offlineCacheStoreProvider.overrideWithValue(OfflineCacheStore(db, organizationId: 10)),
               canEditOfflineProvider.overrideWithValue(allowed),
               outboxActorScopeProvider.overrideWithValue(
                 const OutboxActorScope(organizationId: 10, userId: 7),

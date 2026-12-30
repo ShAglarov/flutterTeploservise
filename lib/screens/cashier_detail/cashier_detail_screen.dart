@@ -8,11 +8,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../database/database.dart';
 import '../../finance/receipts/payment_sources.dart';
 import '../../models/cashier_detail_models.dart';
+import '../../models/cashier_outbox.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
 import '../../services/resource_billing_service.dart';
+import '../../widgets/cashier_outbox_dialog.dart';
 import '../../widgets/charge_breakdown.dart';
 import '../charge_preview_screen.dart';
+import '../../providers/cashier_outbox_provider.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../services/cashier_service.dart';
@@ -412,10 +415,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     }
     setState(() => _downloadingPdf = true);
     try {
-      final pending = (ref.read(outboxDocItemsProvider(widget.docId)).value ??
-              const <OfflineOutboxDb>[])
-          .where((r) => r.status == OutboxStatus.pending || r.status == OutboxStatus.syncing)
-          .toList();
+      final outbox = projectCashierDetails(ref, details, watch: false);
+      if (outbox.needsCheck) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Проверьте результат платежа перед печатью.'),
+        ));
+        return;
+      }
+      final pending = outbox.pending;
       Uint8List? bytes;
       if (!ref.read(isOfflineProvider) && pending.isEmpty && !_servedFromCache) {
         try {
@@ -431,7 +438,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         bytes = await ReceiptPdfGenerator.generateLocalInvoice(
           details.withPendingOutbox(pending),
           orgRequisites: org,
-          hasPendingPayment: _pendingPaymentSum(pending) > 0.004,
+          hasPendingPayment: outbox.paid > 0.004,
         );
       }
       if (!mounted || !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead)) {
@@ -664,10 +671,15 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     if (d == null) return;
     _receiptDialogOpen = true;
     try {
-      final pendingOps =
-          ref.read(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
-      final effective = d.withPendingOutbox(pendingOps);
-      final hasPendingPay = _pendingPaymentSum(pendingOps) > 0.004;
+      final outbox = projectCashierDetails(ref, d, watch: false);
+      if (outbox.needsCheck) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Проверьте результат платежа перед печатью.'),
+        ));
+        return;
+      }
+      final effective = d.withPendingOutbox(outbox.pending);
+      final hasPendingPay = outbox.paid > 0.004;
 
       // Если чек открывается из шапки документа (без явной операции из журнала),
       // находим последнюю активную оплату этого документа, чтобы кассир мог
@@ -677,7 +689,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       if (txGroupId == null && operationId == null) {
         final ops = _operationsPage?.operations ?? const <CashierOperationItem>[];
         for (final op in ops) {
-          if (op.operationType == 'payment' && !op.isUndone) {
+          if (op.operationType == 'payment' && !op.isUndone && !op.isPendingLocal) {
             latestPayTx = op.txGroupId;
             latestPayOpId = op.id;
             break;
@@ -773,10 +785,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                         builder: (_, revision, child) => Consumer(
                           builder: (context, ref, _) {
                             final perms = ref.watch(permissionStateProvider);
-                            final pending = ref.watch(outboxDocItemsProvider(widget.docId)).value ??
-                                const <OfflineOutboxDb>[];
+                            final outbox = projectCashierDetails(ref, _details!);
                             return CashierOperationPanel(
-                              details: _details!.withPendingOutbox(pending),
+                              details: _details!.withPendingOutbox(outbox.pending),
                               initialMode: mode,
                               initialPaySubMode: paySubMode,
                               selectedServiceKey: serviceKey ?? _selectedServiceKey,
@@ -784,8 +795,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                               canUpdate: perms.hasPermission(PermissionKey.accountUpdate),
                               inBottomSheet: true,
                               isDocumentDeleted: _deletedRemotely,
-                              refreshRequired: _refreshRequired,
-                              retryRefresh: _refreshFailed ? _refreshAfterOperation : null,
+                              refreshRequired: _refreshRequired || outbox.needsCheck,
+                              retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
                               onOperationSuccess: _refreshAfterSuccess,
                               onConflictReload: _refreshAfterOperation,
                               onOpenReceipt: _openReceiptDialog,
@@ -841,17 +852,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     );
   }
 
-  double _pendingPaymentSum(List<OfflineOutboxDb> ops) {
-    var sum = 0.0;
-    for (final op in ops) {
-      if (op.operationType == OutboxOperationType.cashierPayment ||
-          op.operationType == OutboxOperationType.cashierPayAuto) {
-        sum += (op.amount ?? 0.0);
-      }
-    }
-    return sum;
-  }
-
   @override
   Widget build(BuildContext context) {
     if (ref.watch(cashierSessionProvider) != _session) {
@@ -882,14 +882,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         perms.hasPermission(PermissionKey.meterReadings);
     final isOffline = ref.watch(isOfflineProvider);
 
-    final pendingOps =
-        ref.watch(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
+    final outbox = _details == null ? const CashierOutbox() : projectCashierDetails(ref, _details!);
     // A failed manual refresh may leave cached details in memory. Do not
     // offer payment or a PDF for data the cashier can no longer see.
     final effectiveDetails = _isLoading || _error != null || _deletedRemotely
         ? null
-        : _details?.withPendingOutbox(pendingOps);
-    final pendingPaidSum = _pendingPaymentSum(pendingOps);
+        : _details?.withPendingOutbox(outbox.pending);
     final offlineMutedColor = Theme.of(context).colorScheme.onSurface.withAlpha(90);
 
     return LayoutBuilder(builder: (context, constraints) {
@@ -956,8 +954,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                 : _buildLoadedBody(
                     context,
                     effectiveDetails!,
-                    pendingOps,
-                    pendingPaidSum,
+                    outbox,
                     isSplit: isSplit,
                     isWideHeader: isWideHeader,
                     viewportWidth: constraints.maxWidth,
@@ -1439,8 +1436,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   Widget _buildLoadedBody(
     BuildContext context,
     CashierDocumentDetails effectiveDetails,
-    List<OfflineOutboxDb> pendingOps,
-    double pendingPaidSum, {
+    CashierOutbox outbox, {
     required bool isSplit,
     required bool isWideHeader,
     required double viewportWidth,
@@ -1456,8 +1452,19 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     final freshnessCard = _servedFromCache
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
         : null;
-    final pendingCard =
-        pendingOps.isNotEmpty ? _buildPendingOutboxCard(context, pendingOps) : null;
+    final pendingOps = outbox.visible;
+    final pendingCard = pendingOps.isNotEmpty || outbox.waitingForBalance
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (outbox.waitingForBalance)
+                Text('Остаток требует сверки. Обновите документ.',
+                    style: TextStyle(color: AppTheme.red(context), fontWeight: FontWeight.w600)),
+              if (pendingOps.isNotEmpty)
+                _buildPendingOutboxCard(context, pendingOps, outbox.checking),
+            ],
+          )
+        : null;
 
     final stored = effectiveDetails.raw['charge_breakdown'];
     // В формуле сохранён только автоматический зачёт. В кассе нужен итог
@@ -1485,7 +1492,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           resource == null || !MeterUiHelper.resourceCodes.contains(resource) ||
           month == null || docMonth == null || month.year != docMonth.year ||
           month.month != docMonth.month || accountId == null ||
-          _refreshRequired || ref.read(isOfflineProvider) ||
+          _refreshRequired || outbox.needsCheck || ref.read(isOfflineProvider) ||
           !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) {
         return;
       }
@@ -1517,7 +1524,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           details: effectiveDetails,
           isWide: isWideHeader,
           compact: compact,
-          pendingPaidSum: pendingPaidSum,
+          pendingPaidSum: outbox.paid,
           onOpenLatestPeriod: effectiveDetails.isLatestPeriod
               ? null
               : () => _openPeriodDoc(effectiveDetails.latestDocId),
@@ -1590,7 +1597,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     }) =>
         CashierUnifiedHistory(
           details: effectiveDetails,
-          operationsPage: _operationsPage,
+          operationsPage: _operationsPage?.withCurrentOutbox(outbox.pending),
           operationsLoading: _operationsLoading,
           operationsError: _operationsError,
           xlsDetails: _xlsDetails,
@@ -1829,8 +1836,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   canCreate: canCreate,
                   canUpdate: canUpdate,
                   isDocumentDeleted: _deletedRemotely,
-                  refreshRequired: _refreshRequired,
-                  retryRefresh: _refreshFailed ? _refreshAfterOperation : null,
+                  refreshRequired: _refreshRequired || outbox.needsCheck,
+                  retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
                   onOperationSuccess: _refreshAfterSuccess,
                   onConflictReload: _refreshAfterOperation,
                   onOpenReceipt: _openReceiptDialog,
@@ -2046,9 +2053,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     );
   }
 
-  Widget _buildPendingOutboxCard(BuildContext context, List<OfflineOutboxDb> ops) {
+  Widget _buildPendingOutboxCard(
+    BuildContext context, List<OfflineOutboxDb> ops, List<OfflineOutboxDb> checking,
+  ) {
     final cs = Theme.of(context).colorScheme;
-    final hasError = ops.any((o) => o.status == OutboxStatus.failedNeedsReview);
+    final hasError = checking.isNotEmpty || ops.any((o) => o.status == OutboxStatus.failedNeedsReview);
     final accentColor = hasError ? AppTheme.red(context) : AppTheme.orange(context);
 
     return InkWell(
@@ -2082,7 +2091,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   ),
                 ),
                 IosStatusPill(
-                  label: hasError ? 'Ошибка отправки' : 'Ожидает отправки',
+                  label: hasError ? 'На сверке' : 'Ожидает отправки',
                   color: accentColor,
                 ),
               ],
@@ -2119,6 +2128,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                               color: cs.onSurface.withAlpha(220),
                             ),
                           ),
+                          if (CashierOutbox.isPayment(op) &&
+                              (op.status == OutboxStatus.failedNeedsReview || checking.contains(op)))
+                            Text(
+                              'На сверке · ${formatRubForUi(CashierOutbox.paymentCents(op) / 100)} · не учтено в остатке',
+                              style: TextStyle(fontSize: 12, color: AppTheme.red(context)),
+                            ),
                           Text(
                             op.status == OutboxStatus.syncing
                                 ? 'Отправляется · ${formatDateTimeRu(op.clientCreatedAt.toLocal().toIso8601String())}'
@@ -2133,7 +2148,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                     ),
                     TextButton(
                       key: Key('cancel_pending_outbox_${op.id}'),
-                      onPressed: () => _confirmCancelLocalOutboxOp(op),
+                      onPressed: op.status == OutboxStatus.syncing
+                          ? null
+                          : () => _confirmCancelLocalOutboxOp(op),
                       style: TextButton.styleFrom(
                         foregroundColor: AppTheme.red(context),
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -2155,41 +2172,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   Future<void> _confirmCancelLocalOutboxOp(OfflineOutboxDb op) async {
-    final isSyncing = op.status == OutboxStatus.syncing;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Отменить платёж в очереди?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(op.title, style: const TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            Text(
-              isSyncing
-                  ? 'Запись сейчас отправляется на сервер. Локальное удаление уберёт её из очереди.'
-                  : 'Запись ещё не подтверждена сервером и будет удалена локально из очереди отправки.',
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Назад'),
-          ),
-          FilledButton(
-            key: const Key('confirm_cancel_local_outbox_btn'),
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить из очереди'),
-          ),
-        ],
-      ),
+    final removed = await confirmCashierDiscard(
+      context, ref, op,
+      confirmKey: const Key('confirm_cancel_local_outbox_btn'),
     );
-    if (confirmed != true || !mounted) return;
-    await ref.read(offlineOutboxRepositoryProvider).deleteItem(op.id);
-    if (!mounted) return;
+    if (!removed || !mounted || ref.read(cashierSessionProvider) != _session) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: const Text('Платёж удалён из локальной очереди'),

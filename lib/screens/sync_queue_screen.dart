@@ -15,8 +15,11 @@ import '../services/sync_worker.dart';
 import '../services/reconnect_sync.dart';
 import '../utils/app_theme.dart';
 import '../utils/money_format.dart';
+import '../widgets/cashier_outbox_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/pending_conflict_dialog.dart';
+
+export '../widgets/cashier_outbox_dialog.dart' show discardConfirmedOutboxItem;
 
 final _unsyncedChangesProvider = StreamProvider.autoDispose<List<PendingChangeDb>>((ref) {
   return ref.watch(syncRepositoryProvider).watchUnsyncedChanges();
@@ -79,33 +82,6 @@ Future<void> discardConfirmedChange(
           // The local cancellation is complete. Refresh on next sync.
         }
       }
-      return;
-    }
-  } on StateError catch (error) {
-    message = error.message;
-  } catch (_) {
-    message = 'Не удалось удалить запись. Проверьте очередь и повторите попытку.';
-  }
-  if (context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-  }
-}
-
-Future<void> discardConfirmedOutboxItem(
-  BuildContext context,
-  WidgetRef ref,
-  OfflineOutboxRepository repo,
-  OfflineOutboxDb item,
-) async {
-  var message = 'Состояние операции изменилось. Запись не удалена.';
-  try {
-    final actor = ref.read(outboxActorScopeProvider);
-    final current = ref.read(outboxActiveItemsProvider).asData?.value;
-    if (identical(repo, ref.read(offlineOutboxRepositoryProvider)) &&
-        actor.organizationId == item.organizationId && actor.userId == item.userId &&
-        current != null && current.contains(item) &&
-        item.status != OutboxStatus.syncing && item.status != OutboxStatus.synced &&
-        await repo.deleteItem(item.id) > 0) {
       return;
     }
   } on StateError catch (error) {
@@ -409,52 +385,42 @@ class SyncQueueScreen extends ConsumerWidget {
     WidgetRef ref,
     OfflineOutboxDb item,
   ) async {
-    final cashier = OutboxOperationType.isCashierOperation(item.operationType);
+    if (OutboxOperationType.isCashierOperation(item.operationType)) {
+      await confirmCashierDiscard(context, ref, item);
+      return;
+    }
     final chat = OutboxOperationType.isChatOperation(item.operationType);
     final repo = ref.read(offlineOutboxRepositoryProvider);
-    var checked = false;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          scrollable: true,
-          title: Text(chat ? 'Удалить сообщение из очереди?' : 'Удалить операцию из очереди?'),
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Consumer(builder: (_, dialogRef, _) => Text(
-                dialogRef.outboxPreview(item),
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              )),
-              if (item.amount != null) Text('Сумма: ${formatRub(item.amount!)}'),
-              if (item.accountNumber?.isNotEmpty == true) Text('ЛС: ${item.accountNumber}'),
-              const SizedBox(height: 12),
-              Text(item.operationType == OutboxOperationType.foreground
-                  ? stopCheckingConfirmation
-                  : cashier
-                  ? 'Очередь больше не отправит операцию. Если деньги уже приняты, проверьте кассу и баланс.'
-                  : 'Очередь больше не отправит эту запись. Локальные вложения будут удалены.'),
-              if (cashier)
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  value: checked,
-                  title: const Text('Операция сверена с кассой и не должна отправляться'),
-                  onChanged: (v) => update(() => checked = v == true),
-                ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-            FilledButton(
-              key: const Key('confirm_delete_outbox_item_btn'),
-              style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-              onPressed: cashier && !checked ? null : () => Navigator.pop(ctx, true),
-              child: const Text('Удалить'),
-            ),
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(chat ? 'Удалить сообщение из очереди?' : 'Удалить операцию из очереди?'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Consumer(builder: (_, dialogRef, _) => Text(
+              dialogRef.outboxPreview(item),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            )),
+            if (item.amount != null) Text('Сумма: ${formatRub(item.amount!)}'),
+            if (item.accountNumber?.isNotEmpty == true) Text('ЛС: ${item.accountNumber}'),
+            const SizedBox(height: 12),
+            Text(item.operationType == OutboxOperationType.foreground
+                ? stopCheckingConfirmation
+                : 'Очередь больше не отправит эту запись. Локальные вложения будут удалены.'),
           ],
         ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(
+            key: const Key('confirm_delete_outbox_item_btn'),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
       ),
     );
     if (!context.mounted || confirmed != true) return;

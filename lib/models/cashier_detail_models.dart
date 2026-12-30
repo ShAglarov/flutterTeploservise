@@ -1,11 +1,10 @@
-import 'dart:convert';
-
 import '../database/database.dart';
 import '../utils/api_json.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../utils/gost_qr_builder.dart';
 import '../utils/meter_number.dart';
 import '../utils/money_format.dart';
+import 'cashier_outbox.dart';
 import 'legal_case_models.dart';
 
 double _toDouble(dynamic v) => asDoubleOrNull(v) ?? 0.0;
@@ -360,6 +359,7 @@ class CashierOperationItem {
   final String? createdAt;
   final String? clientCreatedAt;
   final String? clientTxId;
+  final bool isPendingLocal;
   final int? reconcileItemId;
   final bool hasReceiptScan;
 
@@ -388,6 +388,7 @@ class CashierOperationItem {
     this.createdAt,
     this.clientCreatedAt,
     this.clientTxId,
+    this.isPendingLocal = false,
     this.reconcileItemId,
     this.hasReceiptScan = false,
   });
@@ -420,6 +421,7 @@ class CashierOperationItem {
       createdAt: j['created_at']?.toString(),
       clientCreatedAt: j['client_created_at']?.toString(),
       clientTxId: j['client_tx_id']?.toString(),
+      isPendingLocal: j['_local_pending'] == true || _toInt(j['id']) < 0,
       reconcileItemId: recId,
       hasReceiptScan: j['has_receipt_scan'] == true || recId != null,
     );
@@ -444,6 +446,20 @@ class CashierOperationsPage {
     required this.truncated,
     required this.operations,
   });
+
+  /// An open offline journal can outlive a cancellation or a 422 response.
+  CashierOperationsPage withCurrentOutbox(List<OfflineOutboxDb> pending) {
+    if (!operations.any((op) => op.isPendingLocal)) return this;
+    final keys = {for (final op in pending) op.idempotencyKey};
+    final rows = operations.where((op) =>
+        !op.isPendingLocal || keys.contains(op.clientTxId)).toList();
+    if (rows.length == operations.length) return this;
+    return CashierOperationsPage(
+      docId: docId, count: rows.length, offset: offset, limit: limit,
+      total: total - (operations.length - rows.length),
+      truncated: truncated, operations: rows,
+    );
+  }
 
   factory CashierOperationsPage.fromJson(Map<String, dynamic> j) {
     final ops = ((j['operations'] as List?) ?? const [])
@@ -697,6 +713,10 @@ class CashierDocumentDetails {
   /// для `pay`, `pay_auto`, `recalc`, `charge` и `correct`.
   CashierDocumentDetails withPendingOutbox(List<OfflineOutboxDb> pendingOps) {
     if (pendingOps.isEmpty) return this;
+    final eligible = CashierOutbox.forDocument(
+      pendingOps, docId: id, confirmed: CashierOutbox.confirmedKeys(raw, id),
+    ).pending;
+    if (eligible.isEmpty) return this;
 
     final updatedServices = List<CashierServiceRow>.from(services);
     var tDebtStart = totals.debtStart;
@@ -708,39 +728,23 @@ class CashierDocumentDetails {
 
     int findSvcIdx(String key) => updatedServices.indexWhere((s) => s.key == key);
 
-    for (final op in pendingOps) {
-      Map<String, dynamic> payload = const {};
-      try {
-        final decoded = jsonDecode(op.payloadJson);
-        if (decoded is Map) {
-          payload = Map<String, dynamic>.from(decoded);
-        }
-      } catch (_) {}
-
+    for (final op in eligible) {
+      final payload = OfflineOutboxRepository.decodePayload(op);
       final opDateIso =
           payload['payment_date']?.toString() ?? op.clientCreatedAt.toLocal().toIso8601String();
 
       if (op.operationType == OutboxOperationType.cashierPayment) {
-        var opSum = 0.0;
-        payload.forEach((k, v) {
-          if (k.startsWith('paid_')) {
-            final amt = _toDouble(v);
-            if (amt > 0.004) {
-              opSum += amt;
-              final svcKey = k.substring('paid_'.length);
-              final idx = findSvcIdx(svcKey);
-              if (idx >= 0) {
-                final s = updatedServices[idx];
-                updatedServices[idx] = s.copyWith(
-                  paid: _round2(s.paid + amt),
-                  debtEnd: _round2(s.debtEnd - amt),
-                );
-              }
-            }
-          }
-        });
-        if (opSum <= 0.004 && (op.amount ?? 0) > 0) {
-          opSum = op.amount!;
+        final opSum = CashierOutbox.paymentCents(op, payload) / 100;
+        if (opSum <= 0) continue;
+        for (final line in CashierOutbox.manualLines(payload).entries) {
+          final idx = findSvcIdx(line.key);
+          if (idx < 0) continue;
+          final s = updatedServices[idx];
+          final amt = line.value / 100;
+          updatedServices[idx] = s.copyWith(
+            paid: _round2(s.paid + amt),
+            debtEnd: _round2(s.debtEnd - amt),
+          );
         }
         tPaid = _round2(tPaid + opSum);
         tDebtEnd = _round2(tDebtEnd - opSum);
@@ -758,10 +762,7 @@ class CashierDocumentDetails {
         ));
       } else if (op.operationType == OutboxOperationType.cashierPayAuto) {
         // Сдача не погашает долг и не становится авансом в локальной кассе.
-        final accepted = payload['offline_accepted_cents'];
-        final amt = accepted is int
-            ? accepted / 100
-            : _toDouble(payload['total_amount'] ?? op.amount);
+        final amt = CashierOutbox.paymentCents(op, payload) / 100;
         if (amt > 0.004) {
           // Пропорционально раскладываем по положительным долгам строк
           final positiveDebt = updatedServices

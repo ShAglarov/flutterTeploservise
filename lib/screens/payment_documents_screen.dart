@@ -9,9 +9,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import '../models/cashier_outbox.dart';
 import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
 import '../widgets/charge_breakdown.dart';
+import '../providers/cashier_outbox_provider.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../repositories/offline_outbox_repository.dart';
@@ -3848,25 +3850,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final orange = AppTheme.orange(context);
     final accent = AppTheme.accent(context);
     final docId = doc['id'] as int?;
-    final outboxItems = ref.watch(outboxActiveItemsProvider).value ?? const [];
-    var pendingDocPaid = 0.0;
-    var pendingDocCharged = 0.0;
-    var pendingDocRecalc = 0.0;
-    var pendingOpsCount = 0;
-    if (docId != null) {
-      for (final op in outboxItems) {
-        if (op.docId != docId) continue;
-        pendingOpsCount++;
-        if (op.operationType == OutboxOperationType.cashierPayment ||
-            op.operationType == OutboxOperationType.cashierPayAuto) {
-          pendingDocPaid += (op.amount ?? 0.0);
-        } else if (op.operationType == OutboxOperationType.cashierCharge) {
-          pendingDocCharged += (op.amount ?? 0.0);
-        } else if (op.operationType == OutboxOperationType.cashierRecalc) {
-          pendingDocRecalc += (op.amount ?? 0.0);
-        }
-      }
-    }
+    final outbox = ref.watch(cashierOutboxProvider((snapshot: doc, details: false)));
+    final pendingDocPaid = outbox.paid;
+    final pendingDocCharged = outbox.charged;
+    final pendingDocRecalc = outbox.recalc;
+    final pendingOpsCount = outbox.pending.length;
     final rawDebtEnd = (doc['total_debt_end'] as num?)?.toDouble() ?? 0.0;
     final rawPaid = (doc['total_paid'] as num?)?.toDouble() ?? 0.0;
     final rawCharged = (doc['total_charged'] as num?)?.toDouble() ?? 0.0;
@@ -4010,6 +3998,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                   ),
                                 ],
                               ),
+                      ),
+                    if (outbox.waitingForBalance)
+                      Text(
+                        'Остаток требует сверки. Обновите документ.',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: red),
+                      ),
+                    for (final item in [...outbox.review, ...outbox.checking])
+                      Text(
+                        CashierOutbox.isPayment(item)
+                            ? 'На сверке · ${formatRubForUi(CashierOutbox.paymentCents(item) / 100)}'
+                            : 'На сверке · ${item.title}',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: red),
                       ),
                     if (pendingDocPaid > 0.001)
                       Text(
