@@ -5,14 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
-import '../models/boiler_house_models.dart';
 import '../models/import_policy_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/offline_cache_store.dart';
 import '../services/offline_resolver_domains.dart';
 import '../services/base_api_service.dart';
-import '../services/boiler_house_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/gis_pd_components.dart';
 import '../services/gis_service.dart';
@@ -42,6 +40,8 @@ import 'gis_executors_screen.dart';
 import 'import_center/import_center_screen.dart';
 import 'meters/meters_screen.dart';
 import 'org_requisites_screen.dart';
+
+export '../providers/import_directory_provider.dart' show gisBoilerHousesProvider;
 
 /// Допустимые расширения для загрузки шаблонов и выгрузок ГИС ЖКХ
 /// (включая `.zip`-архивы напрямую с портала без предварительной распаковки).
@@ -96,24 +96,6 @@ final gisTemplatesProvider = FutureProvider.autoDispose<List<GisTemplateInfo>>((
     if (offline) return [];
     rethrow;
   }
-});
-
-/// Котельные для выбора при загрузке шаблонов МКД и ЛС.
-final gisBoilerHousesProvider =
-    FutureProvider.autoDispose<List<BoilerHouseResponse>>((ref) async {
-  ref.watch(offlineIdentityProvider);
-  ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
-  final bus = ref.read(realtimeEventBusProvider);
-  final sub = bus
-      .onEntitiesCoalesced({'boiler_house'}, readsFromServer: true)
-      .listen((_) => ref.invalidateSelf());
-  ref.onDispose(sub.cancel);
-  if (ref.watch(isOfflineProvider)) {
-    if (!ref.watch(permissionStateProvider).hasPermission(PermissionKey.boilerHouseRead)) return [];
-    final rows = await ref.watch(offlineCacheStoreProvider).getBoilerHousesAsApiJson();
-    return rows.map(BoilerHouseResponse.fromJson).toList();
-  }
-  return ref.watch(boilerHouseServiceProvider).getAllBoilerHouses();
 });
 
 /// Период выгрузки: месяц или всё время (оба поля пусты).
