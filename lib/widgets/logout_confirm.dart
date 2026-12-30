@@ -318,17 +318,13 @@ class _LogoutConfirmDialogState extends State<_LogoutConfirmDialog> {
                       ],
                     );
                   }
-                  return Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      cancelBtn,
-                      if (queueBtn != null) ...[
-                        const SizedBox(width: 8),
-                        queueBtn,
-                      ],
-                      const SizedBox(width: 8),
-                      logoutBtn,
-                    ],
+                  // Реальная ширина подписей зависит от шрифта и темы.
+                  // Не обрезаем выход, когда добавляется кнопка очереди.
+                  return Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [cancelBtn, ?queueBtn, logoutBtn],
                   );
                 },
               ),

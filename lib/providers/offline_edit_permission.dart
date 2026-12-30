@@ -20,7 +20,11 @@ APIUserResponse? cachedOfflineUserForOwner(Ref ref) {
 
 APIUserResponse? _offlineUser(Ref ref) {
   final profile = ref.watch(currentUserProvider);
-  return profile.value ?? (profile.isLoading ? cachedOfflineUserForOwner(ref) : null);
+  // При перезагрузке Riverpod сохраняет value предыдущего владельца.
+  // Пока профиль в пути, доверяем только кэшу активного сервера и владельца.
+  if (profile.hasError) return null;
+  if (profile.isLoading) return cachedOfflineUserForOwner(ref);
+  return profile.asData?.value;
 }
 
 final canReadOfflineProvider = Provider<bool>((ref) {
