@@ -1,0 +1,256 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/screens/backups_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/data_sync_service.dart';
+import 'package:teploservice_flutter/services/full_dump_service.dart';
+import 'package:teploservice_flutter/services/retry_interceptor.dart';
+import 'package:teploservice_flutter/services/sync_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+
+import 'offline/fake_adapter.dart';
+
+class _Identity extends OfflineIdentityNotifier {
+  @override
+  OfflineIdentity build() => (org: 1, user: 7, folder: 'a', suffix: '_a');
+
+  void changeServer() => state = (org: 1, user: 7, folder: 'b', suffix: '_b');
+}
+
+class _Sync extends Fake implements DataSyncService, SyncService {
+  int loads = 0;
+  int pulls = 0;
+  bool fail = false;
+  Completer<void>? wait;
+
+  @override
+  Future<void> performSystemReload({
+    List<String> scopes = const [],
+    int? organizationId,
+    bool publishEvent = true,
+  }) async {
+    loads++;
+    await wait?.future;
+    if (fail) throw StateError('reload');
+  }
+
+  @override
+  Future<void> incrementalSync() async => pulls++;
+}
+
+void main() {
+  late FakeAdapter api;
+  late _Sync sync;
+  late _Identity identity;
+  late ValueNotifier<int> target;
+  late List<String> applied;
+  late bool offline;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await TenantService.setOrganization(1, isSuperadmin: true);
+    identity = _Identity();
+    target = ValueNotifier(1);
+    api = FakeAdapter();
+    sync = _Sync();
+    applied = [];
+    offline = false;
+    for (final org in [1, 2]) {
+      api.on(
+        'GET',
+        '/api/v1/backups/$org',
+        (_) => FakeReply(200, {
+          'organization_id': org,
+          'backups': [
+            {'backup_id': 'copy-$org', 'total_rows': 12},
+          ],
+        }),
+      );
+      api.on('POST', '/api/v1/backups/$org/restore', (request) {
+        final id = request.data['backup_id'] as String;
+        applied.add(id);
+        return FakeReply(200, {
+          'backup_id': id,
+          'total_inserted': 12,
+          'safety_backup_id': 'before-$id',
+        });
+      });
+    }
+  });
+
+  tearDown(() async {
+    target.dispose();
+    await TenantService.setOrganization(null);
+  });
+
+  Future<void> open(WidgetTester t) async {
+    final dio = fakeDio(api)..transformer = SyncTransformer();
+    addTearDown(dio.close);
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          offlineIdentityProvider.overrideWith(() => identity),
+          isOfflineProvider.overrideWith((ref) => offline),
+          fullDumpManifestPreviewProvider.overrideWith(
+            (ref) async => FullDumpManifestPreview.fromJson({}),
+          ),
+          dataSyncServiceProvider.overrideWithValue(sync),
+          syncServiceProvider.overrideWithValue(sync),
+        ],
+        child: MaterialApp(
+          home: ValueListenableBuilder<int>(
+            valueListenable: target,
+            builder: (_, org, _) => BackupsScreen(
+              organization: OrganizationResponse(
+                id: org,
+                name: 'Учебная $org',
+                isActive: true,
+                usersCount: 2,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final btn = find.byIcon(Icons.restore_rounded);
+    await t.scrollUntilVisible(
+      btn,
+      140,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await t.pumpAndSettle();
+    await t.tap(btn);
+    await t.pumpAndSettle();
+  }
+
+  Future<void> confirm(WidgetTester t) async {
+    await t.tap(find.text('Откатить'));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('Сбой чтения после отката и возврата не повторяет POST', (
+    t,
+  ) async {
+    sync.fail = true;
+    await open(t);
+    await confirm(t);
+    expect(applied, ['copy-1']);
+    expect(find.textContaining('Откат выполнен'), findsOneWidget);
+    expect(find.text('Вернуть как было'), findsOneWidget);
+    sync.fail = false;
+    await t.tap(find.text('Обновить данные'));
+    await t.pumpAndSettle();
+    expect((sync.loads, sync.pulls), (2, 1));
+    expect(applied, ['copy-1']);
+    expect(find.text('Обновить данные'), findsNothing);
+    sync.fail = true;
+    await t.tap(find.text('Вернуть как было'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Восстановить'));
+    await t.pumpAndSettle();
+    expect(applied, ['copy-1', 'before-copy-1']);
+    expect(
+      find.textContaining('Состояние до отката возвращено'),
+      findsOneWidget,
+    );
+    expect(find.text('Обновить данные'), findsOneWidget);
+    identity.changeServer();
+    await t.pumpAndSettle();
+    expect(find.text('Вернуть как было'), findsNothing);
+    expect(find.text('Обновить данные'), findsNothing);
+  });
+
+  testWidgets('Таймаут восстановления требует сверки и только GET', (t) async {
+    api.on('POST', '/api/v1/backups/1/restore', (o) {
+      throw DioException(
+        requestOptions: o,
+        type: DioExceptionType.receiveTimeout,
+      );
+    });
+    await open(t);
+    await confirm(t);
+    expect(find.textContaining('Откат выполнен'), findsNothing);
+    expect(find.textContaining('Сервер не подтвердил'), findsOneWidget);
+    final request = api.requests.singleWhere((r) => r.method == 'POST');
+    expect(request.extra[skipAuthReplayExtraKey], isTrue);
+    expect(request.extra[offlineSkipFallbackExtraKey], isTrue);
+    expect(request.extra[retrySkipExtraKey], isTrue);
+    expect(api.calls.last, 'GET /api/v1/backups/1');
+    expect(sync.loads, 0);
+    await t.tap(find.text('Обновить список'));
+    await t.pumpAndSettle();
+    expect(api.calls.where((c) => c.startsWith('POST')), hasLength(1));
+    expect(api.calls.where((c) => c.startsWith('GET')), hasLength(3));
+    expect(find.text('Вернуть как было'), findsNothing);
+  });
+
+  testWidgets('Ответ для другой копии не подтверждает откат на узком экране', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 568);
+    addTearDown(t.view.reset);
+    api.on(
+      'POST',
+      '/api/v1/backups/1/restore',
+      (o) => const FakeReply(200, {
+        'backup_id': 'other',
+        'total_inserted': 12,
+        'safety_backup_id': 'old',
+      }),
+    );
+    await open(t);
+    await confirm(t);
+    expect(find.textContaining('Сервер не подтвердил'), findsOneWidget);
+    expect(sync.loads, 0);
+    expect(find.text('Вернуть как было'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Смена целевой организации во время обновления убирает возврат', (
+    t,
+  ) async {
+    sync.wait = Completer<void>();
+    await open(t);
+    await t.tap(find.text('Откатить'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+    expect(sync.loads, 1);
+    target.value = 2;
+    await t.pump();
+    sync.wait!.complete();
+    await t.pumpAndSettle();
+    expect(sync.pulls, 0);
+    expect(applied, ['copy-1']);
+    expect(find.text('Вернуть как было'), findsNothing);
+    expect(find.textContaining('Откат выполнен'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  for (final reason in ['смена сервера', 'отмена', 'нет связи', 'отзыв прав']) {
+    testWidgets('$reason при подтверждении исключает восстановление', (
+      t,
+    ) async {
+      offline = reason == 'нет связи';
+      await open(t);
+      if (reason == 'смена сервера') identity.changeServer();
+      if (reason == 'отзыв прав') await TenantService.setOrganization(1);
+      await t.pumpAndSettle();
+      await t.tap(find.text(reason == 'отмена' ? 'Отмена' : 'Откатить'));
+      await t.pumpAndSettle();
+      expect(api.calls.every((c) => c.startsWith('GET')), isTrue);
+      expect(sync.loads, 0);
+      expect(t.takeException(), isNull);
+    });
+  }
+}

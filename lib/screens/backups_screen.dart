@@ -13,12 +13,15 @@ import '../services/full_dump_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/sync_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/constants.dart';
+import '../utils/error_message_mapper.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 
 final backupsProvider =
     FutureProvider.autoDispose.family<BackupList, int>((ref, orgId) async {
   ref.watch(offlineIdentityProvider);
+  ref.watch(tenantSessionProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
       .onEntitiesCoalesced({'backup'}, readsFromServer: true)
@@ -44,21 +47,49 @@ final fullDumpManifestPreviewProvider =
 /// Откат затрагивает ТОЛЬКО эту организацию — остальные компании не
 /// меняются. Перед каждым откатом сервер сам снимает копию «как было»,
 /// поэтому случайное восстановление можно отменить.
-class BackupsScreen extends ConsumerStatefulWidget {
+class BackupsScreen extends ConsumerWidget {
   final OrganizationResponse organization;
 
   const BackupsScreen({super.key, required this.organization});
 
   @override
-  ConsumerState<BackupsScreen> createState() => _BackupsScreenState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final owner = (
+      orgId: organization.id,
+      session: ref.watch(tenantSessionProvider),
+      identity: ref.watch(offlineIdentityProvider),
+      server: AppConstants.baseUrl,
+    );
+    return _BackupPage(key: ValueKey(owner), organization: organization, owner: owner);
+  }
 }
 
-class _BackupsScreenState extends ConsumerState<BackupsScreen> {
+typedef _BackupOwner = ({int orgId, int session, OfflineIdentity identity, String server});
+
+class _BackupPage extends ConsumerStatefulWidget {
+  const _BackupPage({super.key, required this.organization, required this.owner});
+
+  final OrganizationResponse organization;
+  final _BackupOwner owner;
+
+  @override
+  ConsumerState<_BackupPage> createState() => _BackupsScreenState();
+}
+
+class _BackupsScreenState extends ConsumerState<_BackupPage> {
   bool _busy = false;
   bool _dumpingServer = false;
   bool _dumpingLocal = false;
   double? _downloadProgress;
   String? _lastSafetyId;
+  String? _restoreMessage;
+  bool _unknown = false;
+  bool _reloadFailed = false;
+
+  bool get _sameOwner => mounted &&
+      widget.owner.session == TenantService.sessionGeneration &&
+      widget.owner.server == AppConstants.baseUrl &&
+      widget.owner.identity == ref.read(offlineIdentityProvider);
 
   int get _orgId => widget.organization.id;
 
@@ -337,6 +368,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
   }
 
   Future<void> _restore(BackupInfo backup) async {
+    if (_anyBusy || !_sameOwner) return;
     // Откат перезаписывает все данные организации — подтверждение
     // обязательно, и в нём сразу видно, к какому состоянию вернёмся.
     final confirmed = await showDialog<bool>(
@@ -503,60 +535,85 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
         );
       },
     );
-    if (!mounted || confirmed != true) return;
-    setState(() => _busy = true);
-    try {
-      final dataSync = ref.read(dataSyncServiceProvider);
-      final sync = ref.read(syncServiceProvider);
-      final result =
-          await ref.read(backupServiceProvider).restore(_orgId, backup.backupId);
-      await dataSync.performSystemReload(organizationId: _orgId);
-      sync.incrementalSync();
-      if (!mounted) return;
-      ref.invalidate(backupsProvider(_orgId));
-      setState(() => _lastSafetyId = result.safetyBackupId);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Откат выполнен: восстановлено '
-              '${result.totalInserted} записей'),
-          backgroundColor: AppTheme.green(context),
-          duration: const Duration(seconds: 6),
-          action: result.safetyBackupId == null
-              ? null
-              : SnackBarAction(
-                  label: 'Вернуть как было',
-                  textColor: Colors.white,
-                  onPressed: () => _undoRestore(result.safetyBackupId!),
-                ),
-        ));
-      }
-    } catch (e) {
-      _toastError(_errorText(e));
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    if (confirmed == true) await _applyRestore(backup.backupId);
+  }
+
+  Future<void> _undoRestore(String safetyId) async {
+    if (!_sameOwner || _anyBusy || safetyId != _lastSafetyId) return;
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Вернуть как было?',
+      message: 'В организации «${widget.organization.name}» будут заменены данные, '
+          'включая изменения после отката.',
+      confirmLabel: 'Восстановить',
+      isDestructive: true,
+      icon: Icons.restore_rounded,
+    );
+    if (confirmed && safetyId == _lastSafetyId) {
+      await _applyRestore(safetyId, undo: true);
     }
   }
 
-  /// Возврат к состоянию до откката — на случай, если откатились зря.
-  Future<void> _undoRestore(String safetyId) async {
-    if (!mounted) return;
+  Future<void> _applyRestore(String id, {bool undo = false}) async {
+    if (!_sameOwner || _anyBusy || _unknown) return;
+    if (!TenantService.isSuperadmin || widget.owner.identity.user == null) {
+      _toastError('Для восстановления нужны права суперадминистратора');
+      return;
+    }
+    if (ref.read(isOfflineProvider)) {
+      _toastError('Для восстановления подключитесь к серверу');
+      return;
+    }
     setState(() => _busy = true);
     try {
-      final dataSync = ref.read(dataSyncServiceProvider);
-      final sync = ref.read(syncServiceProvider);
-      final result =
-          await ref.read(backupServiceProvider).restore(_orgId, safetyId);
-      await dataSync.performSystemReload(organizationId: _orgId);
-      sync.incrementalSync();
-      if (!mounted) return;
-      ref.invalidate(backupsProvider(_orgId));
-      setState(() => _lastSafetyId = result.safetyBackupId);
-      _toastSuccess('Возвращено состояние до откката: '
-          '${result.totalInserted} записей');
+      final result = await ref.read(backupServiceProvider).restore(_orgId, id);
+      if (!_sameOwner) return;
+      final safety = result.safetyBackupId;
+      setState(() {
+        _lastSafetyId = safety == null || safety.isEmpty ? null : safety;
+        _restoreMessage = undo
+            ? 'Состояние до отката возвращено. Записей восстановлено — ${result.totalInserted}.'
+            : 'Откат выполнен. Записей восстановлено — ${result.totalInserted}.';
+        _reloadFailed = false;
+      });
     } catch (e) {
-      _toastError(_errorText(e));
+      if (!_sameOwner) return;
+      final status = e is DioException ? e.response?.statusCode : null;
+      if (status != null && status >= 400 && status < 500 && status != 408) {
+        setState(() => _busy = false);
+        _toastError(ErrorMessageMapper.map(e));
+        return;
+      }
+      setState(() {
+        _lastSafetyId = null;
+        _restoreMessage = 'Сервер не подтвердил восстановление. '
+            'Оно могло завершиться. Сверьте список копий перед новым действием.';
+        _unknown = true;
+        _reloadFailed = false;
+        _busy = false;
+      });
+      ref.invalidate(backupsProvider(_orgId));
+      return;
+    }
+    // The write is final. A failed refresh must never resubmit it.
+    await _refreshAfterRestore();
+  }
+
+  Future<void> _refreshAfterRestore() async {
+    if (!_sameOwner) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(dataSyncServiceProvider).performSystemReload(organizationId: _orgId);
+      if (!_sameOwner) return;
+      await ref.read(syncServiceProvider).incrementalSync();
+      if (_sameOwner) setState(() => _reloadFailed = false);
+    } catch (_) {
+      if (_sameOwner) setState(() => _reloadFailed = true);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_sameOwner) {
+        ref.invalidate(backupsProvider(_orgId));
+        setState(() => _busy = false);
+      }
     }
   }
 
@@ -569,12 +626,13 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!mounted || !confirmed) return;
+    if (!_sameOwner || !confirmed || _anyBusy || _unknown) return;
 
     setState(() => _busy = true);
     try {
       await ref.read(backupServiceProvider).delete(_orgId, backup.backupId);
-      if (!mounted) return;
+      if (!_sameOwner) return;
+      if (backup.backupId == _lastSafetyId) setState(() => _lastSafetyId = null);
       ref.invalidate(backupsProvider(_orgId));
       _toastSuccess('Копия удалена');
     } catch (e) {
@@ -773,7 +831,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
               ),
             )
           : null,
-      body: offline && !data.hasValue
+      body: _withRestoreNotice(data, offline, offline && !data.hasValue
           ? _buildOfflineBody(cs, bottomPadding: useBottomBar ? 20 : 96)
           : data.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -841,7 +899,72 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
             ),
           ),
         ),
-      ),
+      )),
+    );
+  }
+
+  Widget _withRestoreNotice(AsyncValue<BackupList> data, bool offline, Widget body) {
+    final message = _restoreMessage;
+    if (message == null || !_sameOwner) return body;
+    final safety = _lastSafetyId;
+    final ready = !offline && !_anyBusy;
+    final verified = ready && !data.isLoading && !data.hasError &&
+        data.asData?.value.fromCache == false;
+    return Column(
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .32),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Semantics(
+              liveRegion: true,
+              child: IosGlassCard(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(message, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    if (_reloadFailed)
+                      const Text('Данные на устройстве не обновились. Можно повторить только загрузку.'),
+                    if (_busy)
+                      const LinearProgressIndicator(),
+                    Wrap(
+                      spacing: 10,
+                      children: [
+                        if (_unknown)
+                          TextButton(
+                            onPressed: !ready || data.isLoading ? null : () =>
+                                ref.invalidate(backupsProvider(_orgId)),
+                            child: const Text('Обновить список'),
+                          ),
+                        if (_unknown && verified)
+                          TextButton(
+                            onPressed: () => setState(() {
+                              _unknown = false;
+                              _restoreMessage = null;
+                            }),
+                            child: const Text('Список проверен'),
+                          ),
+                        if (_reloadFailed)
+                          TextButton(
+                            onPressed: ready ? _refreshAfterRestore : null,
+                            child: const Text('Обновить данные'),
+                          ),
+                        if (safety != null)
+                          TextButton(
+                            onPressed: ready ? () => _undoRestore(safety) : null,
+                            child: const Text('Вернуть как было'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Expanded(child: body),
+      ],
     );
   }
 
@@ -1133,7 +1256,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
         icon: const Icon(Icons.delete_outline_rounded, size: 19),
         constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
         visualDensity: VisualDensity.standard,
-        onPressed: _busy ? null : () => _delete(b),
+        onPressed: _anyBusy || _unknown ? null : () => _delete(b),
       );
       return Padding(
         padding: const EdgeInsets.only(bottom: 8),
@@ -1278,14 +1401,14 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
       color: AppTheme.red(context),
       constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
       visualDensity: VisualDensity.standard,
-      onPressed: _busy ? null : () => _restore(b),
+      onPressed: _anyBusy || _unknown ? null : () => _restore(b),
     );
     final deleteBtn = IconButton(
       icon: const Icon(Icons.delete_outline_rounded, size: 19),
       tooltip: 'Удалить копию',
       constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
       visualDensity: VisualDensity.standard,
-      onPressed: _busy ? null : () => _delete(b),
+      onPressed: _anyBusy || _unknown ? null : () => _delete(b),
     );
 
     if (compactCard) {

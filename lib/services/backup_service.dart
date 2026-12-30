@@ -2,6 +2,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart' show offlineCacheExtraKey;
+import 'retry_interceptor.dart';
 
 final backupServiceProvider = Provider<BackupService>((ref) {
   return BackupService(ref.watch(dioProvider));
@@ -73,19 +75,22 @@ class BackupInfo {
 }
 
 class BackupList {
+  final bool fromCache;
   final int organizationId;
   final String organization;
   final int limitPerKind;
   final List<BackupInfo> backups;
 
   const BackupList({
+    this.fromCache = false,
     required this.organizationId,
     required this.organization,
     required this.limitPerKind,
     required this.backups,
   });
 
-  factory BackupList.fromJson(Map<String, dynamic> json) => BackupList(
+  factory BackupList.fromJson(Map<String, dynamic> json, {bool fromCache = false}) => BackupList(
+        fromCache: fromCache,
         organizationId: (json['organization_id'] as num?)?.toInt() ?? 0,
         organization: json['organization'] as String? ?? '',
         limitPerKind: (json['limit_per_kind'] as num?)?.toInt() ?? 5,
@@ -128,7 +133,10 @@ class BackupService {
 
   Future<BackupList> list(int orgId) async {
     final r = await _dio.get('/backups/$orgId');
-    return BackupList.fromJson((r.data as Map).cast<String, dynamic>());
+    return BackupList.fromJson(
+      (r.data as Map).cast<String, dynamic>(),
+      fromCache: r.extra[offlineCacheExtraKey] == true,
+    );
   }
 
   Future<BackupInfo> create(int orgId, {String? note}) async {
@@ -145,9 +153,21 @@ class BackupService {
     final r = await _dio.post(
       '/backups/$orgId/restore',
       data: {'backup_id': backupId, 'confirm': true},
-      options: Options(receiveTimeout: const Duration(minutes: 10)),
+      options: Options(
+        receiveTimeout: const Duration(minutes: 10),
+        extra: const {
+          skipAuthReplayExtraKey: true,
+          retrySkipExtraKey: true,
+          offlineSkipFallbackExtraKey: true,
+        },
+      ),
     );
-    return RestoreResult.fromJson((r.data as Map).cast<String, dynamic>());
+    final json = (r.data as Map).cast<String, dynamic>();
+    if (json['backup_id'] != backupId || json['total_inserted'] is! int ||
+        (json['organization_id'] != null && json['organization_id'] != orgId)) {
+      throw const FormatException('Нет подтверждения восстановления');
+    }
+    return RestoreResult.fromJson(json);
   }
 
   Future<void> delete(int orgId, String backupId) async {
