@@ -210,18 +210,28 @@ class OfflineCacheInterceptor extends Interceptor {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) async {
-    final options = response.requestOptions;
-    if (const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(options.method) &&
-        _initialLists.any((p) => normalizePath(options) == p || normalizePath(options).startsWith('$p/'))) {
-      _lastWrite = DateTime.now();
+    try {
+      await recordResponse(response);
+      handler.next(response);
+    } on DioException catch (error) {
+      handler.reject(error);
     }
+  }
+
+  Future<void> recordResponse(Response response) async {
+    final options = response.requestOptions;
     final path = normalizePath(options);
     if (options.method == 'GET' && options.responseType == ResponseType.bytes &&
         LegalDecisionVersion.accountForPath(path) != null) {
       if (!await _acceptDecision(response, path)) {
-        return handler.reject(decisionUnavailable(options));
+        throw decisionUnavailable(options);
       }
-      return handler.next(response);
+      return;
+    }
+    if (isActive?.call() == false) return;
+    if (const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(options.method) &&
+        _initialLists.any((p) => path == p || path.startsWith('$p/'))) {
+      _lastWrite = DateTime.now();
     }
     if (options.method != 'GET' && _caseCard.hasMatch(path) &&
         options.headers['X-Offline-Write'] == null && response.data is Map &&
@@ -255,7 +265,6 @@ class OfflineCacheInterceptor extends Interceptor {
         await _save(response);
       }
     }
-    handler.next(response);
   }
 
   @override
