@@ -12,6 +12,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../database/offline_identity.dart';
 import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
@@ -19,6 +20,7 @@ import '../services/list_revalidation.dart';
 import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/debt_range.dart';
 import '../utils/safe_filename.dart';
@@ -2088,6 +2090,13 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         : const <Map<String, dynamic>>[];
     final draftList = _notices.where((n) => n['status'] == 'draft').toList();
 
+    final owner = ref.read(offlineIdentityProvider);
+    final session = TenantService.sessionGeneration;
+    bool canOpenAnnouncements() => mounted &&
+        session == TenantService.sessionGeneration &&
+        owner == ref.read(offlineIdentityProvider) &&
+        ref.read(permissionStateProvider).allowsAction(PermissionKey.announcementRead);
+
     final responseData = await showDialog<Map<String, dynamic>>(
       context: context,
       barrierDismissible: false,
@@ -2119,9 +2128,6 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     }
     _load(silent: true);
 
-    final canReadAnnouncements = ref
-        .read(permissionStateProvider)
-        .hasPermission(PermissionKey.announcementRead);
     final summaryParts = <String>[
       if (residentsNotified > 0) 'жильцов уведомлено live: $residentsNotified',
       if (totalSkipped > 0) 'пропущено: $totalSkipped',
@@ -2136,11 +2142,12 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         backgroundColor:
             sentCount > 0 ? AppTheme.green(context) : AppTheme.orange(context),
         duration: const Duration(seconds: 5),
-        action: (sentCount > 0 && canReadAnnouncements)
+        action: (sentCount > 0 && canOpenAnnouncements())
             ? SnackBarAction(
                 label: 'Объявления',
                 textColor: Colors.white,
                 onPressed: () {
+                  if (!canOpenAnnouncements()) return;
                   Navigator.push(
                     context,
                     MaterialPageRoute(

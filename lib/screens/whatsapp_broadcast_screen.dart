@@ -220,13 +220,26 @@ class _WhatsappBroadcastScreenState
     }
   }
 
-  Future<void> _refreshGisPolicy() async {
-    if (!mounted || _sessionGeneration != TenantService.sessionGeneration) return;
+  Future<int?> _refreshGisPolicy() async {
+    if (!_currentOwner) return null;
+    final before = _restricted ? _recipientsPage : null;
+    // The restricted reload invalidates the open preview immediately. Only
+    // this single revision may be rechecked. A concurrent change to rights,
+    // session, connection or recipients still requires a new selection.
+    final expected = _audienceRevision.value + 1;
     await Future.wait([
       _loadBotSummarySilent(),
       _loadRecipients(silent: true),
       if (_activeTab == 'monthly') _loadMonthlyReport(silent: true),
     ]);
+    final after = _recipientsPage;
+    if (before == null || after == null || !_canCompose ||
+        _recipientsLoading || _recipientsError != null ||
+        _audienceRevision.value != expected ||
+        !sameAnnouncementRecipients(before, after)) {
+      return null;
+    }
+    return expected;
   }
 
   // ── Групповые чаты WhatsApp (мониторинг 24/7) ──
@@ -8621,7 +8634,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
   final String? initialMessage;
   final bool initialInstantMode;
   final ValueListenable<_GisPolicy> gisPolicy;
-  final Future<void> Function() refreshPolicy;
+  final Future<int?> Function() refreshPolicy;
   final int sessionGeneration;
   final List<int>? accountIds;
   final ValueListenable<int> audienceRevision;
@@ -8870,7 +8883,8 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
 
   // The list is immutable for the lifetime of the sheet.
   late final _recipientKey = widget.accountIds?.join(',');
-  bool get _validAudience => widget.initialRevision == widget.audienceRevision.value &&
+  late int _checkedRevision = widget.initialRevision;
+  bool get _validAudience => _checkedRevision == widget.audienceRevision.value &&
       widget.canCompose();
 
   Record get _currentPreviewKey => (
@@ -9025,14 +9039,29 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       _previewCheckedKey == _currentPreviewKey && !_hasForbiddenCourtWords;
 
   void _handleConflict(Object error) {
+    final reason = _formatWaNetworkError(error, prefix: 'Рассылка не запущена');
+    final message = '$reason Проверьте настройки и обновите предпросмотр.';
     setState(() {
       _sending = false;
       if (_gisOverride == true) _gisOverride = null;
       _invalidatePreview();
-      final reason = _formatWaNetworkError(error, prefix: 'Рассылка не запущена');
-      _error = '$reason Проверьте настройки и обновите предпросмотр.';
+      _error = _validAudience ? message : _audienceError;
     });
-    unawaited(widget.refreshPolicy());
+    if (_validAudience) unawaited(_refreshAfterConflict(message));
+  }
+
+  Future<void> _refreshAfterConflict(String message) async {
+    final revision = await widget.refreshPolicy();
+    if (!mounted || revision == null || revision != widget.audienceRevision.value ||
+        !_sameSession || !widget.canCompose()) {
+      return;
+    }
+    setState(() {
+      // Only permit a new preview. Never recover the rejected launch token.
+      _invalidatePreview();
+      _checkedRevision = revision;
+      _error = message;
+    });
   }
 
   @override

@@ -1,5 +1,41 @@
+import 'package:flutter/foundation.dart' show setEquals;
+
 import '../models/announcement_audience.dart';
 import '../models/whatsapp_broadcast_models.dart';
+
+// Pages may overlap. Only merge rows that agree on the house and reachability.
+// Otherwise the last page could silently re-enable a suppressed number.
+bool _sameRecipient(WhatsappRecipientItem a, WhatsappRecipientItem b) {
+  Set<(String, bool, bool, bool)> phones(WhatsappRecipientItem item) => {
+    for (final p in item.extraPhones)
+      (p.phone, p.waUnsubscribed, p.waOptedIn, p.gisOwnerMatchDirect),
+  };
+
+  return a.locationId == b.locationId &&
+      a.hasPhone == b.hasPhone &&
+      a.phone == b.phone &&
+      a.waUnsubscribed == b.waUnsubscribed &&
+      a.waOptedIn == b.waOptedIn &&
+      a.gisOwnerMatchDirect == b.gisOwnerMatchDirect &&
+      setEquals(phones(a), phones(b));
+}
+
+/// A conflict can be retried in the same composer only when the fresh,
+/// fully verified audience matches the original, regardless of sorting.
+bool sameAnnouncementRecipients(
+  WhatsappRecipientsPage before,
+  WhatsappRecipientsPage after,
+) {
+  if (before.items.isEmpty || before.items.length != after.items.length) {
+    return false;
+  }
+  final remaining = {for (final item in before.items) item.accountId: item};
+  for (final item in after.items) {
+    final prior = remaining.remove(item.accountId);
+    if (prior == null || !_sameRecipient(prior, item)) return false;
+  }
+  return remaining.isEmpty;
+}
 
 /// The recipients endpoint accepts one location at a time. A partial page
 /// cannot be used to represent "all" in the composer.
@@ -47,6 +83,10 @@ Future<WhatsappRecipientsPage> announcementRecipients(
         seen.add(item.accountId);
         if (audience.accountId == null ||
             item.accountId == audience.accountId) {
+          final previous = rows[item.accountId];
+          if (previous != null && !_sameRecipient(previous, item)) {
+            throw incomplete;
+          }
           rows[item.accountId] = item;
         }
       }
