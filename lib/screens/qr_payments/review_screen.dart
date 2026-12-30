@@ -114,8 +114,11 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     }
   }
 
-  Future<void> _open(QrBankTransfer row) async {
-    if (row.canResolve) {
+  Future<void> _open(QrBankTransfer row, {required bool canDecide}) async {
+    if (!_active) return;
+    // Возможность решения у перевода не заменяет права сотрудника.
+    // Без финансового доступа оставляем доступным просмотр этой строки.
+    if (canDecide && row.canResolve) {
       final submitted = await Navigator.push<bool>(
         context,
         MaterialPageRoute(
@@ -263,11 +266,11 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
                           maxLines: 4,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        leading: item.canResolve
+                        leading: canDecide && item.canResolve
                             ? const Icon(Icons.fact_check_outlined)
                             : null,
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _open(item),
+                        onTap: () => _open(item, canDecide: canDecide),
                       ),
                     ),
                   Wrap(
