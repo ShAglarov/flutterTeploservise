@@ -204,6 +204,28 @@ class FinanceTools extends StatelessWidget {
               Colors.teal,
             ),
         ]),
+        if (canRead)
+          group('Платежи и обязательства', [
+            FinanceLink(
+              title: 'Платёжный календарь',
+              hint: 'Хватит ли денег на ближайшие 7 или 30 дней',
+              icon: Icons.date_range_outlined,
+              onTap: () => Navigator.of(context).pushNamed('/finance/calendar'),
+            ),
+            FinanceLink(
+              title: 'Обязательства и поступления',
+              hint: 'Уточнить сроки выплат и ожидаемых поступлений',
+              icon: Icons.event_note_outlined,
+              onTap: () =>
+                  Navigator.of(context).pushNamed('/finance/obligations'),
+            ),
+            FinanceLink(
+              title: 'Сверка с РСО',
+              hint: 'Проверить поступления по дому и услуге',
+              icon: Icons.apartment_outlined,
+              onTap: () => Navigator.of(context).pushNamed('/finance/rso'),
+            ),
+          ]),
         group('Контроль и настройка', [
           if (MoneyPage.periods.allowed(access))
             link(

@@ -9,6 +9,9 @@ import '../services/tenant_service.dart';
 import 'bank/screens.dart';
 import 'destinations.dart';
 import 'finance_api.dart';
+import 'finance_calendar.dart';
+import 'reports/rso.dart';
+import 'tasks/obligations.dart';
 import 'finance_guide.dart';
 import 'finance_insights.dart';
 import 'finance_links.dart';
@@ -43,6 +46,9 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     '/finance/receipt' ||
     '/finance/shifts' => MoneyPage.shifts,
     '/finance/bank' => MoneyPage.bank,
+    '/finance/calendar' ||
+    '/finance/obligations' ||
+    '/finance/rso' ||
     '/finance/annual' ||
     '/finance/activity' ||
     '/finance/building-year' ||
@@ -105,6 +111,9 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
         if (page == null || !page.allowed(access)) return const _Denied();
         return switch (path) {
           '/finance/policy' => const FinancePolicy(),
+          '/finance/calendar' => const FinanceCalendar(),
+          '/finance/obligations' => ObligationsScreen(obligationId: id),
+          '/finance/rso' => const RsoReconciliationScreen(),
           '/finance/annual' => const AnnualReportScreen(),
           '/finance/activity' => const ActivityReportScreen(),
           '/finance/building-year' => const BuildingYearScreen(),
