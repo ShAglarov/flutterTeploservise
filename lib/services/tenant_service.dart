@@ -1,8 +1,11 @@
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../database/offline_identity.dart';
 import '../models/organization_models.dart';
+import '../utils/constants.dart';
+import 'offline_auth_vault_service.dart';
 import '../utils/app_logger.dart';
 
 /// Текущая организация (tenant) на устройстве.
@@ -36,6 +39,31 @@ class TenantService {
   static final _sessionGeneration = ValueNotifier<int>(0);
   static int get sessionGeneration => _sessionGeneration.value;
   static bool _superadmin = false;
+  static bool _hasOrgFunction = false;
+  static Future<bool>? _pendingWrite;
+
+  // Запись режима, вход и выход используют одни ключи. Более ранняя
+  // запись не должна завершиться поверх настроек следующего сеанса.
+  static Future<bool> _persist(
+    Future<bool> Function(SharedPreferences prefs) write,
+  ) async {
+    final previous = _pendingWrite;
+    Future<bool> run() async {
+      try {
+        if (previous != null) await previous;
+        return await write(await SharedPreferences.getInstance());
+      } catch (e) {
+        logDebug('⚠️ [Tenant] Не удалось сохранить настройки организации: $e');
+        return false;
+      }
+    }
+
+    final pending = _pendingWrite = run();
+    final saved = await pending;
+    if (identical(_pendingWrite, pending)) _pendingWrite = null;
+    return saved;
+  }
+
   static OrganizationFunction _orgFunction = OrganizationFunction.both;
 
   /// Организация текущей сессии. null — не определена (не вошли, или
@@ -55,15 +83,19 @@ class TenantService {
   /// приложения ДО инициализации базы.
   static Future<int?> restore() async {
     try {
+      final generation = sessionGeneration;
+      if (_pendingWrite != null) await _pendingWrite;
       final prefs = await SharedPreferences.getInstance();
+      if (generation != sessionGeneration || _pendingWrite != null) return _cached;
       final value = prefs.getInt(_prefsKey);
       final superadmin = prefs.getBool(_superadminKey) ?? false;
       final changed = value != _cached || superadmin != _superadmin;
       _cached = value;
       _superadmin = superadmin;
+      final raw = value == null ? null : prefs.getString(_orgFunctionKey);
+      _hasOrgFunction = raw != null;
+      _orgFunction = OrganizationFunction.fromApi(raw);
       if (changed) _sessionGeneration.value++;
-      _orgFunction =
-          OrganizationFunction.fromApi(prefs.getString(_orgFunctionKey));
       logDebug(
         '🏢 [Tenant] Восстановлена организация: $value '
         '(sa=$_superadmin, fn=${_orgFunction.apiValue})',
@@ -83,45 +115,29 @@ class TenantService {
   }) async {
     _cached = orgId;
     _superadmin = isSuperadmin;
+    _hasOrgFunction = orgId != null && organizationFunction != null;
+    final function = _orgFunction =
+        _hasOrgFunction ? organizationFunction! : OrganizationFunction.both;
+    final saving = _persist((prefs) async {
+      final idSaved = orgId == null
+          ? await prefs.remove(_prefsKey)
+          : await prefs.setInt(_prefsKey, orgId);
+      final modeSaved = orgId == null || organizationFunction == null
+          ? await prefs.remove(_orgFunctionKey)
+          : await prefs.setString(_orgFunctionKey, function.apiValue);
+      final roleSaved = isSuperadmin
+          ? await prefs.setBool(_superadminKey, true)
+          : await prefs.remove(_superadminKey);
+      return idSaved && modeSaved && roleSaved;
+    });
     _sessionGeneration.value++;
-    if (orgId == null) {
-      _orgFunction = OrganizationFunction.both;
-    } else if (organizationFunction != null) {
-      _orgFunction = organizationFunction;
-    }
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (orgId == null) {
-        await prefs.remove(_prefsKey);
-        await prefs.remove(_orgFunctionKey);
-      } else {
-        await prefs.setInt(_prefsKey, orgId);
-        await prefs.setString(_orgFunctionKey, _orgFunction.apiValue);
-      }
-      if (isSuperadmin) {
-        await prefs.setBool(_superadminKey, true);
-      } else {
-        await prefs.remove(_superadminKey);
-      }
-      logDebug(
-        '🏢 [Tenant] Организация сессии: $orgId '
-        '(sa=$isSuperadmin, fn=${_orgFunction.apiValue})',
-      );
-    } catch (e) {
-      logDebug('⚠️ [Tenant] Не удалось сохранить организацию: $e');
-    }
+    if (!await saving) logDebug('⚠️ [Tenant] Настройки организации не сохранены');
   }
 
-  /// Обновляет функцию текущей организации (например, после `/users/me` или WS).
-  static Future<void> setOrganizationFunction(OrganizationFunction fn) async {
+  static Future<bool> _setOrganizationFunction(OrganizationFunction fn) {
+    _hasOrgFunction = true;
     _orgFunction = fn;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_orgFunctionKey, fn.apiValue);
-      logDebug('🏢 [Tenant] Функция организации: ${fn.apiValue}');
-    } catch (e) {
-      logDebug('⚠️ [Tenant] Не удалось сохранить функцию организации: $e');
-    }
+    return _persist((prefs) => prefs.setString(_orgFunctionKey, fn.apiValue));
   }
 
   /// Сбрасывает при выходе.
@@ -169,16 +185,91 @@ class CurrentOrganization extends Notifier<int?> {
 final currentOrganizationProvider =
     NotifierProvider<CurrentOrganization, int?>(CurrentOrganization.new);
 
-/// Реактивная функция текущей организации (УК / РСО / УК + РСО).
-///
-/// Все экраны (карта, инциденты, карточка дома, отчёты, настройки) читают
-/// именно этот провайдер, чтобы мгновенно перестраиваться при смене режима.
-class CurrentOrganizationFunction extends Notifier<OrganizationFunction> {
-  @override
-  OrganizationFunction build() => TenantService.currentOrganizationFunction;
+typedef OrganizationFunctionScope = ({int? org, int generation, int revision});
 
+enum FunctionPublication { saved, notSaved, stale }
+
+enum FunctionSource { organization, profile, cachedProfile }
+
+const organizationFunctionSaveWarning =
+    'Режим применён, но не сохранён на устройстве. После перезапуска проверьте функцию организации.';
+
+class _FunctionSaveFailed extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.watch(tenantSessionProvider);
+    return false;
+  }
+
+  void update(bool failed) => state = failed;
+}
+
+final organizationFunctionSaveFailedProvider =
+    NotifierProvider<_FunctionSaveFailed, bool>(_FunctionSaveFailed.new);
+
+/// Единственная точка публикации изменённого режима в активном сеансе.
+class CurrentOrganizationFunction extends Notifier<OrganizationFunction> {
+  int _revision = 0;
+
+  @override
+  OrganizationFunction build() {
+    ref.watch(tenantSessionProvider);
+    return TenantService.currentOrganizationFunction;
+  }
+
+  OrganizationFunctionScope get scope => (
+    org: ref.read(currentOrganizationProvider),
+    generation: TenantService.sessionGeneration,
+    revision: _revision,
+  );
+
+  bool isCurrent(OrganizationFunctionScope expected) =>
+      ref.mounted && expected.org == TenantService.currentOrganizationId &&
+      expected == scope;
+
+  // Тесты отдельных экранов переключают режим без организации и диска.
+  @visibleForTesting
   void set(OrganizationFunction fn) {
     if (state != fn) state = fn;
+  }
+
+  /// Сначала синхронно меняем оба представления, затем проверяем запись.
+  /// Старый кэш профиля может дополнить только отсутствующую настройку.
+  Future<FunctionPublication> publish(
+    OrganizationFunction fn, {
+    required OrganizationFunctionScope expected,
+    FunctionSource source = FunctionSource.organization,
+  }) async {
+    if (expected.org == null || !isCurrent(expected)) {
+      return FunctionPublication.stale;
+    }
+    if (source == FunctionSource.cachedProfile && TenantService._hasOrgFunction) {
+      return FunctionPublication.stale;
+    }
+    if (state != fn) _revision++;
+    final applied = scope;
+    final saving = TenantService._setOrganizationFunction(fn);
+    set(fn);
+    var saved = await saving;
+    if (!isCurrent(applied)) return FunctionPublication.stale;
+    // Свежий профиль записывается целиком в currentUserProvider. Для
+    // событий и ответов редактора обновляем только функцию сотрудника.
+    if (source == FunctionSource.organization) {
+      final owner = ref.read(offlineIdentityProvider);
+      if (owner.org == applied.org && owner.user != null) {
+        final offlineSaved = await ref.read(offlineAuthVaultProvider).updateOrganizationFunction(
+          serverBaseUrl: AppConstants.baseUrl,
+          organizationId: owner.org!,
+          userId: owner.user!,
+          function: fn.apiValue,
+          current: () => isCurrent(applied) && ref.read(offlineIdentityProvider) == owner,
+        );
+        if (!isCurrent(applied)) return FunctionPublication.stale;
+        saved = saved && offlineSaved;
+      }
+    }
+    ref.read(organizationFunctionSaveFailedProvider.notifier).update(!saved);
+    return saved ? FunctionPublication.saved : FunctionPublication.notSaved;
   }
 }
 

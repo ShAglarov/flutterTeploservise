@@ -238,12 +238,14 @@ class OfflineAuthVaultService {
     }
   }
 
-  Future<void> _saveAll(Map<String, OfflineAuthVaultEntry> entries) async {
+  Future<bool> _saveAll(Map<String, OfflineAuthVaultEntry> entries) async {
     try {
       final map = entries.map((k, v) => MapEntry(k, v.toJson()));
       await _write(_vaultKey, jsonEncode(map));
+      return true;
     } catch (e) {
       logDebug('⚠️ [OfflineAuthVault] write failed: $e');
+      return false;
     }
   }
 
@@ -372,6 +374,39 @@ class OfflineAuthVaultService {
     }
     await _delete(_activeKeyStorageKey);
   });
+
+  /// Событие или PATCH может прийти перед обрывом связи. Не требуем
+  /// следующего GET профиля и не меняем срок его актуальности или права.
+  Future<bool> updateOrganizationFunction({
+    required String serverBaseUrl,
+    required int organizationId,
+    required int userId,
+    required String function,
+    required bool Function() current,
+  }) async {
+    var saved = true;
+    try {
+      await _serialize(() async {
+        final key = await _read(_activeKeyStorageKey);
+        if (key == null || !current()) return;
+        final entries = await _loadAll();
+        final entry = entries[key];
+        if (entry == null || key != entryKey(serverBaseUrl, entry.username) ||
+            entry.organizationId != organizationId ||
+            entry.userJson?['id'] != userId || !current()) {
+          return;
+        }
+        entries[key] = entry.copyWith(
+          organizationFunction: function,
+          userJson: {...entry.userJson!, 'organization_function': function},
+        );
+        saved = await _saveAll(entries);
+      });
+      return saved;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Проверяет логин и пароль без интернета по сохранённому vault.
   Future<OfflineLoginResult> verifyOfflineLogin({

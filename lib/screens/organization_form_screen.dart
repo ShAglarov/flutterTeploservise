@@ -10,6 +10,7 @@ import '../services/realtime_event_bus.dart';
 import '../services/organization_service.dart';
 import '../services/registry_access_service.dart';
 import '../services/tenant_service.dart';
+import '../services/user_service.dart' show currentUserProvider;
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
@@ -321,6 +322,8 @@ class _OrganizationFormScreenState
       final String message;
 
       if (_isEditing) {
+        final function = ref.read(currentOrganizationFunctionProvider.notifier);
+        final scope = function.scope;
         final updated = await service.update(
           widget.organization!.id,
           OrganizationUpdate(
@@ -333,16 +336,21 @@ class _OrganizationFormScreenState
           ),
           ifUnmodifiedSince: _conflictCtrl?.baseVersion,
         );
-        _conflictCtrl?.resetDirty(newBaseVersion: updated.updatedAt);
-        if (updated.id == TenantService.currentOrganizationId) {
-          await TenantService.setOrganizationFunction(
-            updated.organizationFunction,
-          );
-          ref
-              .read(currentOrganizationFunctionProvider.notifier)
-              .set(updated.organizationFunction);
+        if (!mounted || scope.generation != TenantService.sessionGeneration ||
+            updated.id != widget.organization!.id) {
+          return;
         }
-        message = 'Организация обновлена';
+        _conflictCtrl?.resetDirty(newBaseVersion: updated.updatedAt);
+        var warning = false;
+        if (updated.id == scope.org) {
+          final result = await function.publish(updated.organizationFunction, expected: scope);
+          if (!mounted || scope.generation != TenantService.sessionGeneration) return;
+          if (result != FunctionPublication.stale) ref.invalidate(currentUserProvider);
+          warning = result == FunctionPublication.notSaved;
+        }
+        message = warning
+            ? 'Организация обновлена. $organizationFunctionSaveWarning'
+            : 'Организация обновлена';
       } else {
         await service.create(
           OrganizationCreate(

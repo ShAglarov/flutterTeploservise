@@ -288,10 +288,34 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
   final identity = ref.watch(offlineIdentityProvider);
   final session = ref.watch(tokenRefreshCoordinatorProvider);
   final generation = session.generation;
+  final function = ref.read(currentOrganizationFunctionProvider.notifier);
+  final scope = function.scope;
   bool current() => ref.mounted && session.active && generation == session.generation &&
+      scope.generation == TenantService.sessionGeneration &&
       identity == ref.read(offlineIdentityProvider);
   bool matches(APIUserResponse user) => user.id == identity.user &&
       (user.organizationId == null || user.organizationId == identity.org);
+  Future<APIUserResponse> withFunction(APIUserResponse user, {bool cached = false}) async {
+    if (scope.org == null || identity.org != scope.org ||
+        (user.organizationId != null && user.organizationId != scope.org)) {
+      return user;
+    }
+    if (user.organizationFunction != null) {
+      // Не меняем другие провайдеры в синхронной части сборки профиля.
+      if (cached) await Future<void>.value();
+      if (!current()) throw StateError('Сессия изменилась');
+      await function.publish(
+        OrganizationFunction.fromApi(user.organizationFunction),
+        expected: scope,
+        source: cached ? FunctionSource.cachedProfile : FunctionSource.profile,
+      );
+    }
+    if (!current()) throw StateError('Сессия изменилась');
+    final active = ref.read(currentOrganizationFunctionProvider).apiValue;
+    if (user.organizationFunction == active) return user;
+    return APIUserResponse.fromJson({...user.toJson(), 'organization_function': active});
+  }
+
   if (!current()) throw StateError('Сессия завершена');
   final cachedProfile = UserCacheService.current;
   if (cachedProfile != null && matches(cachedProfile) &&
@@ -300,19 +324,15 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
     ref.listen(serverReachabilityProvider, (_, next) {
       if (next == ServerReachability.reachable) ref.invalidateSelf();
     });
-    return cachedProfile;
+    return withFunction(cachedProfile, cached: true);
   }
   try {
-    final user = await authService.getCurrentUser();
-    if (!current() || (identity.user != null && !matches(user))) {
+    final response = await authService.getCurrentUser();
+    if (!current() || (identity.user != null && !matches(response))) {
       throw StateError('Профиль не принадлежит текущей сессии');
     }
-    if (user.organizationFunction != null) {
-      final fn = OrganizationFunction.fromApi(user.organizationFunction);
-      await TenantService.setOrganizationFunction(fn);
-      if (!current()) throw StateError('Сессия изменилась');
-      ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
-    }
+    final user = await withFunction(response);
+    if (!current()) throw StateError('Сессия изменилась');
     await UserCacheService.saveUser(user);
     if (!current()) throw StateError('Сессия изменилась');
     // Обновляем профиль (вкл. can_edit_offline) в OfflineAuthVault для офлайн-входа.
@@ -329,13 +349,7 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
     if (current() && isNetworkError(e)) {
       final cached = await UserCacheService.getCachedUser();
       if (cached != null && matches(cached) && UserCacheService.canUseOfflineRead(cached) && current()) {
-        if (cached.organizationFunction != null) {
-          final fn = OrganizationFunction.fromApi(cached.organizationFunction);
-          await TenantService.setOrganizationFunction(fn);
-          if (!current()) throw StateError('Сессия изменилась');
-          ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
-        }
-        return cached;
+        return withFunction(cached, cached: true);
       }
     }
     rethrow;
