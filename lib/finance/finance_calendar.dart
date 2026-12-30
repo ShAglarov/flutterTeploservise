@@ -73,8 +73,9 @@ class _CalendarState extends State<_Calendar> with FinanceLiveState<_Calendar> {
           await widget.api.getFresh('/calendar', query: {'days': days}) as _Row;
       if (mounted && ticket == revision) setState(() => data = result);
     } catch (e) {
-      if (mounted && ticket == revision)
+      if (mounted && ticket == revision) {
         setState(() => error = financeError(e));
+      }
     }
   }
 
