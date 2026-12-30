@@ -1874,6 +1874,32 @@ List<ReceiptInfoQr> _buildFallbackInfoQrs(
   return items;
 }
 
+/// Ключ одного запроса receipt-data. payment_id относится к платежу в
+/// финансовом журнале и не заменяет идентификатор кассовой операции.
+typedef ReceiptRequest = ({int docId, String? txGroupId, int? operationId});
+
+extension ReceiptRequestCheck on ReceiptRequest {
+  bool get isOperation => txGroupId != null || operationId != null;
+
+  bool get isValid => docId > 0 &&
+      (txGroupId == null || txGroupId!.trim().isNotEmpty) &&
+      (operationId == null || operationId! > 0);
+
+  bool matches(ReceiptDataModel receipt) {
+    if (!isValid || receipt.docId != docId) return false;
+    if (!isOperation) return receipt.receiptScope == 'document';
+    if (receipt.receiptScope != 'operation') return false;
+
+    // Старые ответы могут содержать только группу. Нужен хотя бы один
+    // совпадающий идентификатор и ни одного противоречия.
+    final group = txGroupId != null && receipt.txGroupId != null;
+    final operation = operationId != null && receipt.operationId != null;
+    return (group || operation) &&
+        (!group || txGroupId == receipt.txGroupId) &&
+        (!operation || operationId == receipt.operationId);
+  }
+}
+
 class ReceiptDataModel {
   static const offlinePaymentQrNotice =
       'Для платёжного QR проверьте получателей при подключении к серверу.';
@@ -1904,6 +1930,7 @@ class ReceiptDataModel {
 
   final int docId;
   final int? paymentId;
+  final int? operationId;
   final String receiptScope; // operation | document
   final String receiptNumber;
   final String? txGroupId;
@@ -1942,10 +1969,35 @@ class ReceiptDataModel {
   final List<ReceiptInfoQr> infoQrs;
   final Map<String, String> org;
   final bool isOfflinePending;
+  final bool isOfflineCopy;
   final bool targetedPayment;
+
+  bool get isOfflineReceipt => isOfflinePending || isOfflineCopy;
+
+  String get offlineStamp => isOfflinePending
+      ? 'ПРИНЯТО ОФЛАЙН (ОЖИДАЕТ СИНХРОНИЗАЦИИ)'
+      : 'ОФЛАЙН-КОПИЯ';
+
+  /// Порядок задаёт источник чека. Все формы вывода используют эти же строки.
+  List<ReceiptServiceLine> get visibleServices {
+    if (receiptScope == 'operation') {
+      final paid = services.where((s) => s.paid >= 0.005).toList();
+      if (paid.isNotEmpty) return paid;
+    }
+    final rows = services.where((s) =>
+        s.breakdown != null ||
+        s.debtStart.abs() >= 0.005 ||
+        s.charged.abs() >= 0.005 ||
+        s.recalc.abs() >= 0.005 ||
+        s.paid.abs() >= 0.005 ||
+        s.debtEnd.abs() >= 0.005).toList();
+    return rows.isEmpty ? services : rows;
+  }
 
   const ReceiptDataModel({
     this.paymentId,
+    this.operationId,
+    this.isOfflineCopy = false,
     required this.docId,
     required this.receiptScope,
     required this.receiptNumber,
@@ -2053,6 +2105,7 @@ class ReceiptDataModel {
     return ReceiptDataModel(
       docId: _toInt(j['doc_id']),
       paymentId: j['payment_id'] as int?,
+      operationId: j['operation_id'] == null ? null : _toInt(j['operation_id']),
       receiptScope: (j['receipt_scope'] ?? 'document').toString(),
       receiptNumber: (j['receipt_number'] ?? 'Ч-${j['doc_id'] ?? 0}').toString(),
       txGroupId: j['tx_group_id']?.toString(),
@@ -2366,11 +2419,23 @@ class ReceiptDataModel {
       qrString == null && qrBytesBase64 == null && qrReference == null
           ? this : _printCopy(cashierName, allowPaymentQr: false);
 
-  ReceiptDataModel _printCopy(String? nextCashierName, {required bool allowPaymentQr}) {
+  /// Снимок уже проведённого чека не означает, что платёж ждёт отправки.
+  ReceiptDataModel get cachedReceipt =>
+      isOfflineCopy && qrString == null && qrBytesBase64 == null &&
+              qrReference == null && qrAmount == 0
+          ? this
+          : _printCopy(cashierName, allowPaymentQr: false, cached: true);
+
+  ReceiptDataModel _printCopy(String? nextCashierName, {
+    required bool allowPaymentQr,
+    bool cached = false,
+  }) {
     final cleaned = nextCashierName?.trim();
     return ReceiptDataModel(
       docId: docId,
       paymentId: paymentId,
+      operationId: operationId,
+      isOfflineCopy: cached || isOfflineCopy,
       receiptScope: receiptScope,
       receiptNumber: receiptNumber,
       txGroupId: txGroupId,
@@ -2404,8 +2469,8 @@ class ReceiptDataModel {
       qrString: allowPaymentQr ? qrString : null,
       qrBytesBase64: allowPaymentQr ? qrBytesBase64 : null,
       qrReference: allowPaymentQr ? qrReference : null,
-      qrAmount: qrAmount,
-      qrError: allowPaymentQr ? qrError : offlinePaymentQrNotice,
+      qrAmount: allowPaymentQr ? qrAmount : 0,
+      qrError: allowPaymentQr || totalDebt < 0.005 ? qrError : offlinePaymentQrNotice,
       infoQrs: infoQrs,
       org: org,
       isOfflinePending: isOfflinePending,
