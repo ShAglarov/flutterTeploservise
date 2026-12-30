@@ -8,6 +8,7 @@ import '../providers/connectivity_provider.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
 import 'permission_service.dart';
+import 'realtime_event_bus.dart';
 import 'sber_connection_http_io.dart'
     if (dart.library.js_interop) 'sber_connection_http_web.dart';
 import 'secure_storage_service.dart';
@@ -114,6 +115,8 @@ final sberConnectionProvider = Provider.autoDispose<SberConnectionService>((
     base,
     ref.watch(secureStorageServiceProvider),
     ref.watch(deviceIdServiceProvider),
+    auth,
+    ref.watch(realtimeEventBusProvider),
     () {
       if (!ref.mounted ||
           !granted ||
@@ -157,6 +160,8 @@ class _Service implements SberConnectionService {
     this.base,
     this.storage,
     this.device,
+    this.auth,
+    this.events,
     this.check,
   );
   final int? org;
@@ -164,6 +169,8 @@ class _Service implements SberConnectionService {
   final String base;
   final SecureStorageService storage;
   final DeviceIdService device;
+  final TokenRefreshCoordinator auth;
+  final RealtimeEventBus events;
   final void Function() check;
   bool _sending = false;
   Future<SberConnectionStatus>? _reading;
@@ -288,17 +295,17 @@ class _Service implements SberConnectionService {
       if (token == null || token.isEmpty) throw _expired;
       final deviceId = await device.getDeviceId();
       check();
-      final (code, text) = await http.send(
+      final read = current == null && fields == null;
+      Future<(int, String)> send(String bearer) => http.send(
         target,
         {
-          'Authorization': 'Bearer $token',
+          'Authorization': 'Bearer $bearer',
           'X-Device-Id': deviceId,
           'Accept': 'application/json',
           'Cache-Control': 'no-store',
-          if (current != null || fields != null)
-            'Content-Type': 'application/json',
+          if (!read) 'Content-Type': 'application/json',
         },
-        current == null && fields == null
+        read
             ? null
             : jsonEncode({
                 if (current != null) ...{
@@ -308,7 +315,37 @@ class _Service implements SberConnectionService {
                 ...?fields,
               }),
       );
+      final generation = auth.generation;
+      var (code, text) = await send(token);
       check();
+      if (code == 401) {
+        // Координатор получает только токен Pulse. Секреты и сертификат
+        // остаются в отдельном транспорте и никогда не отправляются повторно.
+        final result = await auth.refreshToken(
+          baseUrl: base,
+          failedAccessToken: token,
+        );
+        check();
+        if (result == TokenRefreshResult.rejected) {
+          await auth.rejectAndNotify(generation, events);
+          throw _expired;
+        }
+        if (result == TokenRefreshResult.networkError) {
+          throw const SberConnectionError(
+            'Нет связи с Pulse. После восстановления связи проверьте статус подключения.',
+          );
+        }
+        if (!read) {
+          throw const SberConnectionError(
+            'Сеанс обновлён. Команда не повторялась. Проверьте статус подключения.',
+          );
+        }
+        final fresh = await storage.getAccessToken();
+        check();
+        if (fresh == null || fresh.isEmpty || !http.allows(target)) throw _expired;
+        (code, text) = await send(fresh);
+        check();
+      }
       if (code != 200 && code != 202) {
         throw switch (code) {
           400 || 413 || 422 => _invalid,

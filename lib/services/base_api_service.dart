@@ -50,11 +50,14 @@ final dioProvider = Provider<Dio>((ref) {
   // доступности сервера — нужен только канал для отчёта.
   final reachability = ref.read(serverReachabilityProvider.notifier);
   final refreshCoordinator = ref.watch(tokenRefreshCoordinatorProvider);
+  bool currentServer() =>
+      ref.mounted && manager.state.currentBaseUrl == currentBaseUrl;
+  final connection = ReachabilityInterceptor(reachability, isActive: currentServer);
 
   final cache = OfflineCacheInterceptor(
     () => ref.read(offlineCacheStoreProvider),
     () => !ref.mounted || ref.read(isOfflineProvider),
-    isActive: () => ref.mounted,
+    isActive: currentServer,
     revalidate: (request) async {
       if (ref.mounted) await dio.fetch<dynamic>(request);
     },
@@ -143,6 +146,16 @@ final dioProvider = Provider<Dio>((ref) {
       eventBus,
       deviceIdService,
       refreshCoordinator: refreshCoordinator,
+      isActive: currentServer,
+      // Повтор использует тот же адаптер без повторного запуска очереди
+      // записи, авторизации и сетевых ретраев.
+      replay: (request) => dio
+          .clone(interceptors: Interceptors())
+          .fetch<dynamic>(request),
+      onRecovered: (response) async {
+        connection.recordResponse(response);
+        await cache.recordResponse(response);
+      },
     ),
   );
   dio.interceptors.add(
@@ -153,18 +166,20 @@ final dioProvider = Provider<Dio>((ref) {
       // На 2+ попытке тихо запускаем `/health/ping` через `reportFailure()` — баннер
       // появится только если сам `/health/ping` подтвердит реальную проблему связи.
       onRetrying: (attempt) {
-        if (attempt >= 2) {
+        if (attempt >= 2 && currentServer()) {
           reachability.reportFailure();
         }
       },
-      onRecovered: reachability.reportSuccess,
+      // Успех повторной попытки уже проходит через connection либо
+      // onRecovered у AuthInterceptor. Второе подтверждение здесь не нужно.
       firstFailureCache: (options) async {
+        if (!currentServer()) return null;
         reachability.reportFailure();
         return cache.lookup(options);
       },
     ),
   );
-  dio.interceptors.add(ReachabilityInterceptor(reachability));
+  dio.interceptors.add(connection);
   dio.interceptors.add(OfflineMutationInterceptor.fromRef(ref));
   dio.interceptors.add(WriteReceiptInterceptor.fromRef(ref));
   dio.interceptors.add(cache);
@@ -181,24 +196,32 @@ final dioProvider = Provider<Dio>((ref) {
 class ReachabilityInterceptor extends Interceptor {
   final ServerReachabilityNotifier _reachability;
 
-  ReachabilityInterceptor(this._reachability);
+  final bool Function()? isActive;
+
+  ReachabilityInterceptor(this._reachability, {this.isActive});
+
+  void recordResponse(Response response) {
+    if (isActive?.call() != false && response.extra[offlineCacheExtraKey] != true) {
+      _reachability.reportSuccess();
+    }
+  }
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    if (response.extra[offlineCacheExtraKey] != true) {
-      _reachability.reportSuccess();
-    }
+    recordResponse(response);
     handler.next(response);
   }
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
-    if (err.requestOptions.extra[offlineSkipFallbackExtraKey] == true ||
+    if (isActive?.call() == false ||
+        err.requestOptions.extra[offlineSkipFallbackExtraKey] == true ||
         err.requestOptions.extra[offlineShortCircuitExtraKey] == true) {
       handler.next(err);
       return;
     }
-    if (isNetworkError(err)) {
+    if (isNetworkError(err) ||
+        err.requestOptions.extra[authRefreshOfflineExtraKey] == true) {
       _reachability.reportFailure();
     } else if (err.response != null) {
       // 4xx — сервер ответил, значит доступен.
@@ -287,6 +310,12 @@ class TokenRefreshCoordinator {
     } finally {
       if (identical(_clearing, clearing)) _clearing = null;
     }
+  }
+
+  /// HTTP, билет WebSocket и Сбер могут одновременно получить один отказ.
+  /// Только владелец ещё действующего поколения очищает токены и сообщает UI.
+  Future<void> rejectAndNotify(int stamp, RealtimeEventBus? events) async {
+    if (await rejectSession(stamp)) events?.fireAppEvent(AppEvent.logout);
   }
 
   TokenRefreshCoordinator(
@@ -380,6 +409,7 @@ class TokenRefreshCoordinator {
       final response = await dio.post(
         AppConstants.refresh,
         data: {'refresh_token': refreshToken},
+        options: Options(followRedirects: false),
       );
       if (!isCurrent()) return result;
 
@@ -447,6 +477,9 @@ class AuthInterceptor extends Interceptor {
   final RealtimeEventBus _eventBus;
   final DeviceIdService _deviceIdService;
   final Dio? _retryDio;
+  final bool Function()? isActive;
+  final Future<Response<dynamic>> Function(RequestOptions)? replay;
+  final Future<void> Function(Response<dynamic>)? onRecovered;
   final TokenRefreshCoordinator _refreshCoordinator;
 
   AuthInterceptor(
@@ -455,6 +488,9 @@ class AuthInterceptor extends Interceptor {
     this._deviceIdService, {
     Dio? refreshDio,
     Dio? retryDio,
+    this.isActive,
+    this.replay,
+    this.onRecovered,
     TokenRefreshCoordinator? refreshCoordinator,
     Future<void> Function(String accessToken, String? refreshToken)?
         onTokensRefreshed,
@@ -469,6 +505,7 @@ class AuthInterceptor extends Interceptor {
   static const _generationKey = 'auth_session_generation';
 
   bool _sameSession(RequestOptions options) =>
+      isActive?.call() != false &&
       options.extra[_generationKey] == _refreshCoordinator.generation;
 
   DioException _cancelled(RequestOptions options) => DioException.requestCancelled(
@@ -479,9 +516,7 @@ class AuthInterceptor extends Interceptor {
 
   Future<void> _rejectSession(RequestOptions options) async {
     final stamp = options.extra[_generationKey];
-    if (stamp is int && await _refreshCoordinator.rejectSession(stamp)) {
-      _eventBus.fireAppEvent(AppEvent.logout);
-    }
+    if (stamp is int) await _refreshCoordinator.rejectAndNotify(stamp, _eventBus);
   }
 
   static bool _isPublicOrAuthPath(String path) =>
@@ -497,17 +532,11 @@ class AuthInterceptor extends Interceptor {
   }) async {
     final deviceId = await _deviceIdService.getDeviceId();
     if (!_sameSession(opts)) throw _cancelled(opts);
+    final cancelled = opts.cancelToken?.cancelError;
+    if (cancelled != null) throw cancelled;
     logDebug(
       '🔄 [AuthInterceptor] Retrying ${opts.method} ${opts.path} with fresh token',
     );
-    final retryDio = _retryDio ??
-        Dio(BaseOptions(
-          baseUrl: baseUrl,
-          connectTimeout: opts.connectTimeout,
-          sendTimeout: opts.sendTimeout,
-          receiveTimeout: opts.receiveTimeout,
-        ));
-
     final queryParams = Map<String, dynamic>.from(opts.queryParameters);
     queryParams['device_id'] = deviceId;
 
@@ -520,22 +549,23 @@ class AuthInterceptor extends Interceptor {
     final retryData =
         opts.data is FormData ? (opts.data as FormData).clone() : opts.data;
 
-    final response = await retryDio.request(
-      opts.path,
+    final retry = opts.copyWith(
+      baseUrl: baseUrl,
       data: retryData,
       queryParameters: queryParams,
-      cancelToken: opts.cancelToken,
-      options: Options(
-        method: opts.method,
-        responseType: opts.responseType,
-        contentType: opts.contentType,
-        extra: opts.extra,
-        headers: retryHeaders,
-      ),
+      headers: retryHeaders,
+      extra: {...opts.extra, retrySkipExtraKey: true},
     );
-    // Both 401 recovery paths resolve in onError. The separate retry client
-    // bypasses the original response interceptors and their receipt cleanup.
+    final response = await (replay?.call(retry) ??
+        (_retryDio ?? Dio()).fetch<dynamic>(retry));
+    if (!_sameSession(opts)) throw _cancelled(opts);
+    final cancelledAfterSend = opts.cancelToken?.cancelError;
+    if (cancelledAfterSend != null) throw cancelledAfterSend;
+    // resolve() из onError минует обычные onResponse. Квитанция относится
+    // к исходной операции, кэш использует её версию до начала обновления JWT.
     await WriteReceiptInterceptor.confirm(opts);
+    if (!_sameSession(opts)) throw _cancelled(opts);
+    await onRecovered?.call(response);
     return response;
   }
 
@@ -570,6 +600,10 @@ class AuthInterceptor extends Interceptor {
               : AppConstants.baseUrl;
           final res = await _refreshCoordinator.refreshToken(baseUrl: baseUrl);
           if (!_sameSession(options)) return handler.reject(_cancelled(options));
+          if (res == TokenRefreshResult.rejected) {
+            await _rejectSession(options);
+            return handler.reject(_cancelled(options));
+          }
           if (res == TokenRefreshResult.success) {
             token = await _storageService.getAccessToken();
             if (!_sameSession(options)) return handler.reject(_cancelled(options));

@@ -425,6 +425,13 @@ bool isQrBankDisconnected(Object error) {
 
 String qrFailure(Object error) {
   if (error is DioException) {
+    final extra = error.requestOptions.extra;
+    if (extra[authRefreshOfflineExtraKey] == true) {
+      return 'Нет связи для обновления сеанса. После восстановления связи проверьте результат операции.';
+    }
+    if (extra[authRefreshNoReplayExtraKey] == true) {
+      return 'Сеанс обновлён. Операция не повторялась. Проверьте результат перед новой отправкой.';
+    }
     if (isQrBankDisconnected(error)) {
       return 'Банковская сверка по QR не подключена. Для перевода используйте '
           'QR-код в обычной квитанции. Сейчас поступление нужно проверить вручную. '

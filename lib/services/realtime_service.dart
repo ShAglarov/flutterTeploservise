@@ -9,6 +9,7 @@ import '../utils/platform_info.dart';
 import '../utils/ws_connector.dart';
 import 'background_process_gate.dart';
 import 'base_api_service.dart';
+import 'realtime_event_bus.dart';
 import 'secure_storage_service.dart';
 import 'server_reachability_service.dart';
 import 'tenant_service.dart';
@@ -30,6 +31,7 @@ final realtimeServiceProvider = Provider<RealtimeService>((ref) {
     deviceService,
     transport: ref.watch(realtimeTransportProvider),
     refreshCoordinator: refreshCoordinator,
+    eventBus: ref.watch(realtimeEventBusProvider),
     isServerUnreachable: () =>
         ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
     isBackgroundAllowed: () => gate.isBackgroundWorkAllowed,
@@ -50,6 +52,8 @@ class RealtimeService {
   final SecureStorageService _storage;
   final DeviceIdService _deviceService;
   final TokenRefreshCoordinator _refreshCoordinator;
+  final RealtimeEventBus? _eventBus;
+  final Dio? _ticketDio;
   final bool Function()? _isServerUnreachable;
   final bool Function()? _isBackgroundAllowed;
   final Duration _nudgePingTimeout;
@@ -183,12 +187,16 @@ class RealtimeService {
     this._deviceService, {
     this.transport,
     TokenRefreshCoordinator? refreshCoordinator,
+    RealtimeEventBus? eventBus,
+    Dio? ticketDio,
     bool Function()? isServerUnreachable,
     bool Function()? isBackgroundAllowed,
     Duration nudgePingTimeout = const Duration(seconds: 4),
     Future<void> Function()? onNudgeReconnectOverride,
   })  : _refreshCoordinator =
             refreshCoordinator ?? TokenRefreshCoordinator(_storage),
+        _eventBus = eventBus,
+        _ticketDio = ticketDio,
         _isServerUnreachable = isServerUnreachable,
         _isBackgroundAllowed = isBackgroundAllowed,
         _nudgePingTimeout = nudgePingTimeout,
@@ -343,34 +351,52 @@ class RealtimeService {
   /// Возвращает null, если билет получить не удалось (Redis недоступен,
   /// сети нет, сервер старой версии) — тогда [connect] падает обратно на
   /// `?token=`, который сервер всё ещё принимает. Без этого отката
-  /// недоступность Redis means полная потеря realtime.
+  /// недоступность Redis отключила бы realtime. После 401 требуется
+  /// успешное обновление сеанса, иначе откат на старый JWT запрещён.
   Future<String?> _fetchWsTicket(int generation) async {
+    final session = _refreshCoordinator.generation;
+    bool current() => generation == _connectionGeneration &&
+        _refreshCoordinator.active && session == _refreshCoordinator.generation;
+    var unauthorized = false;
+    final dio = _ticketDio ?? Dio(BaseOptions(
+      baseUrl: AppConstants.baseUrl,
+      connectTimeout: const Duration(seconds: 10),
+      receiveTimeout: const Duration(seconds: 10),
+    ));
+    Future<Response<dynamic>> post(String bearer) => dio.post(
+          AppConstants.wsTicket,
+          options: Options(
+            headers: {'Authorization': 'Bearer $bearer'},
+            followRedirects: false,
+            validateStatus: (code) => code != null && code < 500,
+          ),
+        );
+
     try {
       final token = await _storage.getAccessToken();
-      if (generation != _connectionGeneration || token == null || token.isEmpty) return null;
-
-      final dio = Dio(BaseOptions(
-        baseUrl: AppConstants.baseUrl,
-        connectTimeout: const Duration(seconds: 10),
-        receiveTimeout: const Duration(seconds: 10),
-        // 401 обрабатываем сами — он означает «обнови токен», а не ошибку сети.
-        validateStatus: (code) => code != null && code < 500,
-      ));
-
-      Future<Response<dynamic>> post(String bearer) => dio.post(
-            AppConstants.wsTicket,
-            options: Options(headers: {'Authorization': 'Bearer $bearer'}),
-          );
-
+      if (!current() || token == null || token.isEmpty) return null;
       var response = await post(token);
-      if (generation != _connectionGeneration) return null;
+      if (!current()) return null;
 
       if (response.statusCode == 401) {
-        // Токен истёк — обновляем через единый координатор и пробуем ещё раз.
-        await _refreshTokenIfNeeded(force: true, failedAccessToken: token);
+        // Отказ в выдаче билета отличается от недоступности старого API.
+        // Не открываем сокет по JWT, который сервер уже отклонил.
+        unauthorized = true;
+        final result = await _refreshTokenIfNeeded(failedAccessToken: token);
+        if (!current()) return null;
+        if (result != TokenRefreshResult.success) {
+          throw StateError('Не удалось обновить сеанс WebSocket');
+        }
         final fresh = await _storage.getAccessToken();
-        if (generation != _connectionGeneration || fresh == null || fresh.isEmpty) return null;
+        if (!current()) return null;
+        if (fresh == null || fresh.isEmpty) {
+          throw StateError('Нет нового токена для билета WebSocket');
+        }
         response = await post(fresh);
+        if (!current()) return null;
+        if (response.statusCode == 401) {
+          throw StateError('Повторный отказ в выдаче билета WebSocket');
+        }
       }
 
       if (response.statusCode == 200 && response.data is Map) {
@@ -380,32 +406,39 @@ class RealtimeService {
       dev.log('RealtimeService: WS ticket unavailable (HTTP ${response.statusCode}), falling back to token', name: 'WS');
       return null;
     } catch (e) {
+      if (unauthorized) rethrow;
       dev.log('RealtimeService: WS ticket request failed, falling back to token: $e', name: 'WS');
       return null;
+    } finally {
+      if (_ticketDio == null) dio.close();
     }
   }
 
   /// Обновляет access-токен через единый [TokenRefreshCoordinator],
-  /// исключая гонку ротации `refresh_token_jti` с параллельными HTTP 401.
-  Future<void> _refreshTokenIfNeeded({
-    bool force = false,
+  /// исключая гонку ротации refresh-токена с параллельными HTTP 401.
+  Future<TokenRefreshResult> _refreshTokenIfNeeded({
     String? failedAccessToken,
   }) async {
+    final session = _refreshCoordinator.generation;
     try {
-      final currentAccess = await _storage.getAccessToken();
-      if (!force &&
+      final currentAccess = failedAccessToken ?? await _storage.getAccessToken();
+      if (session != _refreshCoordinator.generation || !_refreshCoordinator.active) {
+        return TokenRefreshResult.networkError;
+      }
+      if (failedAccessToken == null &&
           !TokenRefreshCoordinator.isAccessTokenExpiringSoon(currentAccess)) {
-        return;
+        return TokenRefreshResult.success;
       }
-      final res = await _refreshCoordinator.refreshToken(
+      final result = await _refreshCoordinator.refreshToken(
         baseUrl: AppConstants.baseUrl,
-        failedAccessToken: failedAccessToken ?? currentAccess,
+        failedAccessToken: currentAccess,
       );
-      if (res == TokenRefreshResult.success) {
-        dev.log('RealtimeService: ✅ Token refreshed before WS connect', name: 'WS');
+      if (result == TokenRefreshResult.rejected) {
+        await _refreshCoordinator.rejectAndNotify(session, _eventBus);
       }
-    } catch (e) {
-      dev.log('RealtimeService: ⚠️ Token refresh failed (will try connect with existing token): $e', name: 'WS');
+      return result;
+    } catch (_) {
+      return TokenRefreshResult.networkError;
     }
   }
 
@@ -417,7 +450,8 @@ class RealtimeService {
       dev.log('RealtimeService: connect() skipped — BackgroundProcessGate paused', name: 'WS');
       return;
     }
-    if (_isConnecting || _channel != null) return;
+    if (_isConnecting || _channel != null || !_refreshCoordinator.active) return;
+    final authGeneration = _refreshCoordinator.generation;
     final generation = ++_connectionGeneration;
     _isConnecting = true;
     _forceLoggedOut = false; // Reset flag on new connection attempt
@@ -430,6 +464,10 @@ class RealtimeService {
 
       dev.log('RealtimeService: Found token: ${token != null && token.isNotEmpty ? "YES (length: ${token.length})" : "NO"}', name: 'WS');
 
+      if (authGeneration != _refreshCoordinator.generation) {
+        _isConnecting = false;
+        return;
+      }
       if (token == null || token.isEmpty) {
         dev.log('RealtimeService: Token is empty, aborting WS connect to avoid spamming server.', name: 'WS');
         _isConnecting = false;
@@ -441,9 +479,14 @@ class RealtimeService {
       // Перечитываем токен после _fetchWsTicket(), т.к. внутри него мог пройти refresh!
       final ticket = await _fetchWsTicket(generation);
       if (generation != _connectionGeneration) return;
+      if (!_refreshCoordinator.active || authGeneration != _refreshCoordinator.generation) {
+        _isConnecting = false;
+        return;
+      }
       final freshToken = await _storage.getAccessToken();
       if (generation != _connectionGeneration) return;
-      if (freshToken == null || freshToken.isEmpty) {
+      if (authGeneration != _refreshCoordinator.generation ||
+          freshToken == null || freshToken.isEmpty) {
         _isConnecting = false;
         return;
       }

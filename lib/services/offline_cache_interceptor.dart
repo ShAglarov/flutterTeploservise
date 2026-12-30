@@ -185,6 +185,12 @@ class OfflineCacheInterceptor extends Interceptor {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) async {
+    await recordResponse(response);
+    handler.next(response);
+  }
+
+  Future<void> recordResponse(Response response) async {
+    if (isActive?.call() == false) return;
     final options = response.requestOptions;
     if (const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(options.method) &&
         _initialLists.any((p) => normalizePath(options) == p || normalizePath(options).startsWith('$p/'))) {
@@ -204,7 +210,6 @@ class OfflineCacheInterceptor extends Interceptor {
         await _save(response);
       }
     }
-    handler.next(response);
   }
 
   @override
