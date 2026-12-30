@@ -89,6 +89,7 @@ Future<void> _open(
   required Dio dio,
   required bool offline,
   bool mobile = true,
+  String? primaryGroup = 'odn',
   bool pending = false,
   List<List<int>>? printed,
   List<List<int>>? saved,
@@ -105,7 +106,7 @@ Future<void> _open(
   addTearDown(dio.close);
   Widget dialog(int id) => CashierReceiptDialog(
     docId: 42,
-    initialTxGroupId: id == 62 ? 'odn' : 'maintenance',
+    initialTxGroupId: id == 62 ? primaryGroup : 'maintenance',
     initialOperationId: id,
     fallbackDetails: _month,
     hasPendingOfflinePayments: pending,
@@ -761,6 +762,127 @@ void main() {
       expect(find.textContaining('Нет доступа'), findsOneWidget);
       expect(find.textContaining('837,31'), findsNothing);
       expect(find.text('Весь месяц'), findsNothing);
+    },
+  );
+
+  test(
+    'F05B. Синтетическая группа старой операции принимается по номеру или точному псевдониму',
+    () async {
+      final server = FakeAdapter();
+      final dio = fakeDio(server);
+      addTearDown(dio.close);
+      final service = CashierService(dio);
+      for (final responseGroup in ['op:62', 'op-62']) {
+        final old = {
+          ..._payment,
+          'tx_group_id': responseGroup,
+          'payment_id': 907,
+        }..remove('operation_id');
+        server.on('GET', _path, (_) => FakeReply(200, old));
+        for (final key in <ReceiptRequest>[
+          (docId: 42, txGroupId: null, operationId: 62),
+          (docId: 42, txGroupId: 'op-62', operationId: null),
+          (docId: 42, txGroupId: 'op:62', operationId: null),
+          (docId: 42, txGroupId: 'op-62', operationId: 62),
+        ]) {
+          final data = await service.getReceiptData(
+            key.docId,
+            txGroupId: key.txGroupId,
+            operationId: key.operationId,
+          );
+          expect(data.totalPaid, 460.4);
+          expect(data.paymentId, 907);
+          expect(data.txGroupId, responseGroup);
+          expect(key.matches(data.cachedReceipt), isTrue);
+        }
+      }
+    },
+  );
+
+  test(
+    'F05B. Синтетическая группа не допускает расхождений и свободного разбора номера',
+    () {
+      const byId = (docId: 42, txGroupId: null, operationId: 62);
+      const byAlias = (docId: 42, txGroupId: 'op-62', operationId: null);
+      ReceiptDataModel old(String? group, {int? operationId}) =>
+          ReceiptDataModel.fromJson({
+            ..._payment,
+            'operation_id': operationId,
+            'tx_group_id': group,
+            'payment_id': 62,
+          });
+      for (final raw in <String?>[
+        null,
+        '62',
+        'txn:62',
+        'odn',
+        'op:61',
+        'op-63',
+        'op:062',
+        'op-00062',
+        'op:0',
+        'op:-62',
+        'op:+62',
+        'OP:62',
+        'op:62.0',
+        'op:62 ',
+        ' op-62',
+        'op:62\n',
+        'op:62/1',
+        'op_62',
+      ]) {
+        expect(byId.matches(old(raw)), isFalse, reason: raw);
+        expect(byAlias.matches(old(raw)), isFalse, reason: raw);
+      }
+      const inconsistent = (docId: 42, txGroupId: 'op-62', operationId: 61);
+      expect(inconsistent.isValid, isFalse);
+      expect(inconsistent.matches(old('op-62')), isFalse);
+      expect(byAlias.matches(old('op:62', operationId: 61)), isFalse);
+      expect(byId.matches(old('op:61', operationId: 62)), isFalse);
+      const regular = (docId: 42, txGroupId: 'odn', operationId: 62);
+      expect(regular.matches(old('op:62')), isFalse);
+      expect(regular.matches(old('op:62', operationId: 62)), isFalse);
+      expect(byAlias.matches(old('odn', operationId: 62)), isFalse);
+      expect(byAlias.matches(old(null, operationId: 62)), isTrue);
+    },
+  );
+
+  testWidgets(
+    'F05B. Синтетическая группа в кэшированном чеке без operation_id сохраняет выбор',
+    (tester) async {
+      final old = {..._payment, 'tx_group_id': 'op:62', 'payment_id': 907}
+        ..remove('operation_id');
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              expect(options.queryParameters, {'operation_id': 62});
+              handler.resolve(
+                Response(
+                  requestOptions: options,
+                  data: old,
+                  extra: {offlineCacheExtraKey: true},
+                ),
+              );
+            },
+          ),
+        );
+      final saved = <List<int>>[];
+      await _open(
+        tester,
+        dio: dio,
+        offline: true,
+        primaryGroup: null,
+        saved: saved,
+      );
+      _expectOutput(tester, true);
+      expect(find.textContaining('460,40'), findsWidgets);
+      await tester.tap(find.byKey(const Key('receipt_save_pdf_btn')));
+      await tester.pumpAndSettle();
+      final text = _readPdfText(saved.single);
+      expect(text, contains('460,40'));
+      expect(text, isNot(contains('8837,31')));
+      expect(text, contains('ОФЛАЙН-КОПИЯ'));
     },
   );
 }

@@ -1881,22 +1881,45 @@ typedef ReceiptRequest = ({int docId, String? txGroupId, int? operationId});
 extension ReceiptRequestCheck on ReceiptRequest {
   bool get isOperation => txGroupId != null || operationId != null;
 
-  bool get isValid => docId > 0 &&
-      (txGroupId == null || txGroupId!.trim().isNotEmpty) &&
-      (operationId == null || operationId! > 0);
+  // Для старых операций без реальной группы API принимает op-62 и op:62
+  // и возвращает op:62 вместо operation_id. Обычные группы остаются строками.
+  static final _legacyGroup = RegExp(r'^op[:-]([1-9][0-9]*)$');
+
+  ReceiptRequest? get _normalized {
+    final group = txGroupId;
+    if (docId <= 0 || (operationId != null && operationId! <= 0)) return null;
+    if (group == null) return this;
+    if (group.trim().isEmpty) return null;
+    final digits = _legacyGroup.firstMatch(group)?.group(1);
+    if (digits == null) return this;
+    final id = int.tryParse(digits);
+    if (id == null || id.toString() != digits ||
+        (operationId != null && operationId != id)) {
+      return null;
+    }
+    return (docId: docId, txGroupId: 'op:$id', operationId: id);
+  }
+
+  bool get isValid => _normalized != null;
 
   bool matches(ReceiptDataModel receipt) {
-    if (!isValid || receipt.docId != docId) return false;
+    final expected = _normalized;
+    if (expected == null || receipt.docId != docId) return false;
     if (!isOperation) return receipt.receiptScope == 'document';
     if (receipt.receiptScope != 'operation') return false;
 
-    // Старые ответы могут содержать только группу. Нужен хотя бы один
-    // совпадающий идентификатор и ни одного противоречия.
-    final group = txGroupId != null && receipt.txGroupId != null;
-    final operation = operationId != null && receipt.operationId != null;
+    final actual = (
+      docId: receipt.docId,
+      txGroupId: receipt.txGroupId,
+      operationId: receipt.operationId,
+    )._normalized;
+    if (actual == null) return false;
+    // Нужен хотя бы один совпадающий идентификатор и ни одного противоречия.
+    final group = expected.txGroupId != null && actual.txGroupId != null;
+    final operation = expected.operationId != null && actual.operationId != null;
     return (group || operation) &&
-        (!group || txGroupId == receipt.txGroupId) &&
-        (!operation || operationId == receipt.operationId);
+        (!group || expected.txGroupId == actual.txGroupId) &&
+        (!operation || expected.operationId == actual.operationId);
   }
 }
 
