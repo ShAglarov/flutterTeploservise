@@ -14,6 +14,7 @@ import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 
 import 'package:teploservice_flutter/services/resident_dossier_service.dart';
 import 'package:teploservice_flutter/services/legal_case_service.dart';
+import 'package:teploservice_flutter/models/legal_case_models.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_media_cache.dart';
 
@@ -658,32 +659,83 @@ void main() {
     },
   );
 
+  const legalCase = {
+    'id': 92, 'account_id': 17, 'organization_id': 7, 'cycle_number': 2,
+    'decision_file_original_name': 'решение.pdf', 'has_decision_file': true,
+    'decision_file_uploaded_at': '2026-01-02T00:00:00Z',
+  };
+  final newerCase = {...legalCase, 'decision_file_uploaded_at': '2026-01-03T00:00:00Z'};
+
+  Future<LegalCaseService> prepareCase() async {
+    dio.interceptors.add(OfflineCacheInterceptor(
+      () => store, () => offline, canRead: (_) => granted,
+    ));
+    await store.putRecords(OfflineCollections.legalCase, [
+      const OfflineRecord('17', legalCase, parentId: 17),
+    ]);
+    final version = LegalCaseSummary.fromJson(legalCase).decisionVersion!;
+    await queue.blobs.put(
+      version.key('test.local', inline: true), Uint8List.fromList([1, 2, 3]),
+    );
+    return LegalCaseService(dio);
+  }
+
   test(
     'new court file overrides the old cached bytes and cancellation undoes the override',
     () async {
-      dio.interceptors.add(OfflineCacheInterceptor(() => store, () => offline));
-      final files = LegalCaseService(dio);
-      const path = '/legal-cases/account/17/decision-file';
-      final options = RequestOptions(
-        path: path,
-        baseUrl: dio.options.baseUrl,
-        queryParameters: {'inline': true},
-      );
-      final old = Uint8List.fromList([1, 2, 3]);
+      final files = await prepareCase();
+      final confirmed = LegalCaseSummary.fromJson(legalCase);
       final data = Uint8List.fromList([4, 5, 6]);
-      await queue.blobs.put(
-        'http:${OfflineCacheInterceptor.cacheKey(options)}',
-        old,
-      );
-      await files.uploadDecisionFile(17, bytes: data, filename: 'решение.pdf');
-      final current = await files.downloadDecisionFile(17, inline: true);
+      final draft = await files.uploadDecisionFile(17, bytes: data, filename: 'решение.pdf');
+      final current = await files.downloadDecisionFile(17, summary: draft.summary, inline: true);
       expect(current.bytes, data);
       expect(current.mimeType, 'application/pdf');
+      expect((await files.downloadDecisionFile(17, summary: confirmed)).bytes, data);
+      granted = false;
+      await expectLater(files.downloadDecisionFile(17, summary: draft.summary), throwsA(isA<DioException>()));
+      granted = true;
       await queue.deleteItem((await pending()).single.id);
-      expect((await files.downloadDecisionFile(17, inline: true)).bytes, old);
+      expect((await files.downloadDecisionFile(17, summary: confirmed, inline: true)).bytes, [1, 2, 3]);
+      await expectLater(
+        files.downloadDecisionFile(17, summary: draft.summary, inline: true), throwsA(isA<DioException>()),
+      );
       expect(adapter.calls, isEmpty);
     },
   );
+
+  test('отмена своей замены не откатывает пришедшую карточку другого устройства', () async {
+    final files = await prepareCase();
+    await files.uploadDecisionFile(17, bytes: Uint8List.fromList([4]), filename: 'решение.pdf');
+    await store.putRecords(OfflineCollections.legalCase, [
+      OfflineRecord('17', newerCase, parentId: 17),
+    ]);
+    await queue.deleteItem((await pending()).single.id);
+    expect(await store.getRecord(OfflineCollections.legalCase, '17'), newerCase);
+    await expectLater(
+      files.downloadDecisionFile(17, summary: LegalCaseSummary.fromJson(legalCase), inline: true),
+      throwsA(isA<DioException>()),
+    );
+  });
+
+  test('после подтверждения оба варианта файла получают версию сервера', () async {
+    final files = await prepareCase();
+    final data = Uint8List.fromList([4, 5, 6]);
+    final local = await files.uploadDecisionFile(17, bytes: data, filename: 'решение.pdf');
+    adapter.on('POST', '/api/v1/legal-cases/account/17/decision-file', (_) => FakeReply(200, newerCase));
+    offline = false;
+    expect(await worker.syncNow(), 1);
+    expect(await pending(), isEmpty);
+    offline = true;
+    final confirmed = LegalCaseSummary.fromJson(newerCase);
+    for (final inline in [false, true]) {
+      final download = await files.downloadDecisionFile(17, summary: confirmed, inline: inline);
+      expect(download.bytes, data);
+      await expectLater(
+        files.downloadDecisionFile(17, summary: local.summary, inline: inline), throwsA(isA<DioException>()),
+      );
+    }
+    expect(adapter.calls, hasLength(1));
+  });
 
   test(
     'new incident attachment is immediately visible to the same incident only',

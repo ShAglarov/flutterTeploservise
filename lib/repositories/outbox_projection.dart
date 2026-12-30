@@ -61,6 +61,9 @@ OfflineRecord _record(String collection, int id, Map<String, dynamic> data) =>
     );
 
 extension OutboxProjection on OfflineOutboxRepository {
+  Future<Map<String, dynamic>?> currentLegalCase(int accountId) =>
+      OfflineCacheStore(_db).getRecord(OfflineCollections.legalCase, '$accountId');
+
   Future<void> writePayload(int id, Map<String, dynamic> payload) async {
     await (_db.update(_db.offlineOutbox)..where((t) => t.id.equals(id))).write(
       OfflineOutboxCompanion(payloadJson: Value(jsonEncode(payload))),
@@ -215,6 +218,14 @@ extension OutboxProjection on OfflineOutboxRepository {
     final server = wrapped is Map
         ? Map<String, dynamic>.from(wrapped)
         : response;
+    // Между отправкой и ответом другое устройство могло заменить или
+    // удалить решение. Завершаем команду, не откатывая серверный снимок.
+    if (collection == OfflineCollections.legalCase &&
+        (await currentLegalCase(id))?['_local_pending'] != true) {
+      await staging.discard(payload);
+      await markSynced(row.id);
+      return;
+    }
     if (collection == OfflineCollections.maintenanceTask &&
         response['next_task'] is Map) {
       final next = response['next_task'] as Map;
@@ -342,6 +353,11 @@ extension OutboxProjection on OfflineOutboxRepository {
         throw StateError('Сначала отмените операции, связанные с этой записью');
       }
     }
+    if (collection == OfflineCollections.legalCase &&
+        (await currentLegalCase(row.docId!))?['_local_pending'] != true) {
+      // Уже пришла подтверждённая карточка либо её удалили.
+      return;
+    }
     var previous = payload['previous'] as Map<String, dynamic>?;
     final conflict = payload['_server_conflict'];
     if (conflict is Map && conflict['code'] == 'conflict') {
@@ -349,7 +365,9 @@ extension OutboxProjection on OfflineOutboxRepository {
       // Discarding the local edit should reveal the server's newer copy.
       // Retain read-only display fields absent from the conflict response.
       if (current is Map &&
-          current['id'] == row.docId &&
+          (collection == OfflineCollections.legalCase
+              ? current['account_id'] == row.docId
+              : current['id'] == row.docId) &&
           (current['organization_id'] == null ||
               current['organization_id'] == row.organizationId)) {
         previous = {

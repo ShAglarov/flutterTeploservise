@@ -8,6 +8,7 @@ import 'offline_whatsapp.dart';
 import 'local_report_exports.dart';
 import 'package:dio/dio.dart';
 import '../utils/app_logger.dart';
+import '../models/legal_decision_version.dart';
 import '../utils/io_error_checks.dart';
 import '../utils/network_errors.dart';
 import 'offline_cache_store.dart';
@@ -77,6 +78,21 @@ class OfflineCacheInterceptor extends Interceptor {
   /// Ответы крупнее этого не сохраняются (символы JSON).
   static const _maxBodyChars = 32 * 1024 * 1024;
   static const _snapshotKey = 'offline_cache_snapshot';
+  static final _caseCard = RegExp(r'^/legal-cases/account/([0-9]+)(?:/new-cycle|/decision-file)?$');
+
+  static DioException decisionUnavailable(RequestOptions request, {bool denied = false}) {
+    final message = denied
+        ? 'Нет доступа к решению суда.'
+        : 'Актуальной копии решения суда на устройстве нет. При подключении обновите карточку и откройте файл заново.';
+    final error = DioException(
+      requestOptions: request,
+      type: DioExceptionType.badResponse,
+      response: Response(requestOptions: request, statusCode: denied ? 403 : 409, data: {'detail': message}),
+      message: message,
+    );
+    error.stringBuilder = (_) => message;
+    return error;
+  }
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
@@ -90,7 +106,16 @@ class OfflineCacheInterceptor extends Interceptor {
     final read = options.method == 'GET' &&
         options.extra[offlineNoStoreExtraKey] != true &&
         options.extra[offlineSkipFallbackExtraKey] != true;
-    if (read && _shouldStore(path)) {
+    if (options.method == 'GET' && options.responseType == ResponseType.bytes &&
+        LegalDecisionVersion.accountForPath(path) != null) {
+      if (canRead?.call(path) == false) {
+        return handler.reject(decisionUnavailable(options, denied: true));
+      }
+      // Сохранить привязку к исходной базе также при транспортном повторе.
+      options.extra.putIfAbsent(_snapshotKey, () => _store().version(path));
+    } else if (options.method != 'GET' && _caseCard.hasMatch(path)) {
+      options.extra[_snapshotKey] = _store().version(path);
+    } else if (read && _shouldStore(path)) {
       options.extra[_snapshotKey] = _store().version(path);
     }
     final uncertain = isUncertain?.call() == true;
@@ -190,6 +215,32 @@ class OfflineCacheInterceptor extends Interceptor {
         _initialLists.any((p) => normalizePath(options) == p || normalizePath(options).startsWith('$p/'))) {
       _lastWrite = DateTime.now();
     }
+    final path = normalizePath(options);
+    if (options.method == 'GET' && options.responseType == ResponseType.bytes &&
+        LegalDecisionVersion.accountForPath(path) != null) {
+      if (!await _acceptDecision(response, path)) {
+        return handler.reject(decisionUnavailable(options));
+      }
+      return handler.next(response);
+    }
+    if (options.method != 'GET' && _caseCard.hasMatch(path) &&
+        options.headers['X-Offline-Write'] == null && response.data is Map &&
+        (response.statusCode ?? 0) >= 200 && (response.statusCode ?? 0) < 300) {
+      // При отправке очереди состояние публикует acceptMutation.
+      try {
+        final store = _store();
+        final token = options.extra[_snapshotKey];
+        if (token != null && isActive?.call() != false && canRead?.call(path) != false) {
+          await store.saveIfCurrent(path, token, () async {
+            final account = int.parse(_caseCard.firstMatch(path)![1]!);
+            await store.absorbLegalCase(account, response.data);
+            await store.invalidateHttpByPathPrefix('/legal-cases');
+          });
+        }
+      } catch (error) {
+        logDebug('Не удалось обновить локальную карточку дела: $error');
+      }
+    }
     if (options.method.toUpperCase() == 'GET' &&
         (response.statusCode ?? 0) >= 200 && (response.statusCode ?? 0) < 300 &&
         response.extra[offlineCacheExtraKey] != true &&
@@ -250,9 +301,59 @@ class OfflineCacheInterceptor extends Interceptor {
       await store.saveIfCurrent(path, token, () async {
         await store.putHttp(cacheKey(options), path, encoded, response.statusCode ?? 200);
         await OfflineResolver.absorb(store, path, normalizedQuery(options), response.data);
+        final data = response.data;
+        if (data is! Map) return;
+        final card = _caseCard.firstMatch(path);
+        final embedded = data['legal_case'] is Map && data['account_id'] is int &&
+            OfflineResolver._docDetailsById.hasMatch(path);
+        if ((card != null || embedded) && isActive?.call() != false && canRead?.call('/legal-cases') != false) {
+          await store.absorbLegalCase(
+            card == null ? data['account_id'] : int.parse(card[1]!),
+            card == null ? data['legal_case'] : data,
+          );
+        }
       });
     } catch (e) {
       logDebug('⚠️ [OfflineCache] save skipped: $e');
+    }
+  }
+
+  bool _authorized(OfflineCacheStore store, RequestOptions options, String path) =>
+      isActive?.call() != false && canRead?.call(path) != false &&
+      identical(_store(), store) && options.extra[_snapshotKey] == store.version(path);
+
+  static String _decisionKey(RequestOptions options, LegalDecisionVersion version) =>
+      version.key(options.uri.host, inline: normalizedQuery(options)['inline'] == 'true');
+
+  Future<bool> _acceptDecision(Response response, String path) async {
+    final options = response.requestOptions;
+    final version = options.extra[LegalDecisionVersion.extra];
+    if (version is! LegalDecisionVersion ||
+        version.accountId != LegalDecisionVersion.accountForPath(path)) {
+      return false;
+    }
+    try {
+      final store = _store();
+      if (!_authorized(store, options, path)) return false;
+      final data = response.data;
+      if (response.statusCode == 200 && data is List<int> &&
+          !options.headers.containsKey('Range') && response.extra[offlineCacheExtraKey] != true &&
+          options.extra[offlineNoStoreExtraKey] != true && options.extra[deferSnapshotSaveKey] != true) {
+        await store.saveIfCurrent(path, options.extra[_snapshotKey]!, () async {
+          if (!await store.decisionIsCurrent(version) || !_authorized(store, options, path)) return;
+          await OfflineBlobStore(store.database).put(
+            _decisionKey(options, version),
+            data is Uint8List ? data : Uint8List.fromList(data),
+            mimeType: response.headers.value('content-type'),
+            name: response.headers.value('content-disposition'),
+          );
+        });
+      }
+      // Поздний GET не должен попасть и в открытый просмотрщик.
+      return await store.decisionIsCurrent(version) && _authorized(store, options, path);
+    } catch (error) {
+      logDebug('Не удалось проверить актуальность решения суда: $error');
+      return false;
     }
   }
 
@@ -303,7 +404,23 @@ class OfflineCacheInterceptor extends Interceptor {
                 });
           return result;
         }
-        final blob = await OfflineBlobStore(store.database).get('http:${cacheKey(options)}');
+        final files = OfflineBlobStore(store.database);
+        final account = LegalDecisionVersion.accountForPath(path);
+        final OfflineBlob? blob;
+        if (account != null) {
+          final version = options.extra[LegalDecisionVersion.extra];
+          if (version is! LegalDecisionVersion || version.accountId != account ||
+              !_authorized(store, options, path)) {
+            return null;
+          }
+          blob = await files.get(_decisionKey(options, version));
+          if (blob == null || !await store.decisionIsCurrent(version) ||
+              !_authorized(store, options, path)) {
+            return null;
+          }
+        } else {
+          blob = await files.get('http:${cacheKey(options)}');
+        }
         if (blob == null) return null;
         final response = _response(options, blob.bytes, blob.savedAt);
         if (blob.mimeType != null) response.headers.set('content-type', blob.mimeType!);

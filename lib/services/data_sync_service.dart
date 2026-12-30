@@ -807,6 +807,7 @@ class DataSyncService {
       final store = _ref.read(offlineCacheStoreProvider);
       if (actionType == 'delete') {
         if (accountId != null && accountId > 0) {
+          await store.invalidateDecisionFiles(accountId, null);
           await store.deleteRecord(OfflineCollections.legalCase, accountId.toString());
           await store.mergeRecord(OfflineCollections.account, accountId.toString(), {
             'legal_case': null,
@@ -819,6 +820,8 @@ class DataSyncService {
         final isActive = _isActiveCourtDecisionMap(summaryJson);
         summaryJson['is_active_court_decision'] = isActive;
 
+        // В той же транзакции Drift, что и карточка и курсор события.
+        await store.invalidateDecisionFiles(accountId, summaryJson);
         await store.putRecords(OfflineCollections.legalCase, [
           OfflineRecord(accountId.toString(), summaryJson, parentId: accountId),
         ]);

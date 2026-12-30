@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../utils/api_json.dart';
+import 'legal_decision_version.dart';
 import '../utils/app_theme.dart';
 
 /// Максимальный размер файла решения суда (25 МБ — зеркалирует backend).
@@ -283,6 +284,9 @@ class LegalCaseSummary {
 
   /// Дело активно в работе (Этапы 1–4, ещё не взыскано).
   bool get isInWork => stage != LegalCaseStage.none && !isRecovered;
+
+  LegalDecisionVersion? get decisionVersion =>
+      LegalDecisionVersion.fromRecord(toJson());
 
   /// Можно ли открыть файл решения во встроенном просмотрщике (PDF / изображения).
   bool get canPreviewDecisionFile =>

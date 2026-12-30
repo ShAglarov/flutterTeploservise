@@ -604,34 +604,18 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     final accId = d?.accountId;
     final lc = d?.legalCase;
     if (d == null || accId == null || lc == null || !lc.hasDecisionFile) return;
-    if (ref.read(isOfflineProvider)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Файл решения суда недоступен без интернета'),
-          backgroundColor: AppTheme.orange(context),
-        ),
-      );
-      return;
-    }
     final service = ref.read(legalCaseServiceProvider);
     final filename = lc.decisionFileOriginalName ?? 'court_decision.pdf';
     final mime = lc.decisionFileMimeType ?? 'application/pdf';
     if (lc.canPreviewDecisionFile) {
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => PrivateDocumentViewerScreen(
-            title: 'Решение суда',
+          builder: (_) => LegalDecisionViewer(
+            service: service,
+            accountId: accId,
+            summary: lc,
             filename: filename,
             mimeType: mime,
-            loadBytes: () async {
-              final dl = await service.downloadDecisionFile(
-                accId,
-                inline: true,
-                fallbackFilename: filename,
-                fallbackMimeType: mime,
-              );
-              return dl.bytes;
-            },
           ),
         ),
       );
@@ -641,9 +625,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       final dl = await service.downloadDecisionFile(
         accId,
         inline: false,
+        summary: lc,
         fallbackFilename: filename,
         fallbackMimeType: mime,
       );
+      if (!mounted || !identical(service, ref.read(legalCaseServiceProvider)) ||
+          !ref.read(permissionStateProvider).hasPermission(PermissionKey.legalCaseRead)) {
+        return;
+      }
       final saved = await FileExportHelper.exportBytes(
         bytes: dl.bytes,
         fileName: dl.filename,

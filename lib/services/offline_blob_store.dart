@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/database.dart';
+import '../models/legal_decision_version.dart';
 
 final offlineBlobStoreProvider = Provider<OfflineBlobStore>(
   (ref) => OfflineBlobStore(ref.watch(databaseProvider)),
@@ -108,6 +109,26 @@ class OfflineBlobStore {
     await _db.customStatement('DELETE FROM offline_blobs WHERE blob_key = ?', [
       key,
     ]);
+  }
+
+  /// Не затрагиваем архив по ID события, другие ЛС и файлы очереди.
+  /// Старые URL-ключи без версии также не могут считаться актуальными.
+  Future<void> invalidateDecisionFiles(
+    int accountId, {
+    LegalDecisionVersion? keep,
+  }) async {
+    await _ensureTable();
+    await _db.customStatement(
+      '''
+      DELETE FROM offline_blobs WHERE pinned = 0 AND
+        (blob_key GLOB ? OR blob_key GLOB ?) AND blob_key NOT GLOB ?
+      ''',
+      [
+        'decision:$accountId:*',
+        'http:GET */legal-cases/account/$accountId/decision-file[?]*',
+        keep == null ? '' : '${keep.prefix}*',
+      ],
+    );
   }
 
   Future<void> clearCache() async {
