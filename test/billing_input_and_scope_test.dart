@@ -14,6 +14,7 @@ import 'package:teploservice_flutter/utils/billing_input.dart';
 import 'package:teploservice_flutter/utils/money_format.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart';
 
 void main() {
   late FakeAdapter api;
@@ -64,6 +65,7 @@ void main() {
     Widget screen, {
     Size size = const Size(800, 900),
     bool? offline,
+    bool create = true,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -74,6 +76,9 @@ void main() {
       ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(dio),
+          permissionStateProvider.overrideWith(
+            () => ActionRights({PermissionKey.accountRead, if (create) PermissionKey.accountCreate}),
+          ),
           if (offline != null) isOfflineProvider.overrideWithValue(offline),
         ],
         child: MaterialApp(home: screen),
@@ -122,13 +127,66 @@ void main() {
     expect(validateBillingDates('2026-01-01', '2026-01-01'), isNull);
   });
 
+  testWidgets('Без права создания тариф нельзя открыть из пустого списка', (tester) async {
+    await start(tester, const TariffsScreen(), create: false);
+    expect(find.text('Добавить тариф'), findsNothing);
+    expect(find.byTooltip('Новый тариф'), findsNothing);
+  });
+
+  testWidgets('Ошибка справочника видна и ветеран не выбран автоматически', (tester) async {
+    get('/benefits/', []);
+    api.on('GET', '/api/v1/benefits/categories', (_) => const FakeReply(500));
+    await start(tester, const BenefitsScreen());
+    expect(find.text('Не удалось загрузить категории льгот'), findsOneWidget);
+    await tap(tester, find.byTooltip('Добавить льготу'));
+    Finder inDialog(String text) =>
+        find.descendant(of: find.byType(AlertDialog), matching: find.text(text));
+    expect(inDialog('Не удалось загрузить категории льгот'), findsOneWidget);
+    final submit = find.widgetWithText(FilledButton, 'Создать');
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    get('/benefits/categories', []);
+    await tap(tester, inDialog('Повторить'));
+    expect(inDialog('Категорий льгот пока нет'), findsOneWidget);
+    get('/accounts/', [{'id': 42, 'account_number': '77', 'fio': 'Тест'}]);
+    await tap(tester, find.text('Выберите ЛС'));
+    await tap(tester, find.textContaining('ЛС: 77'));
+    final calculate = find.ancestor(
+      of: find.text('Рассчитать по соц. нормам'),
+      matching: find.byWidgetPredicate((w) => w is OutlinedButton),
+    );
+    expect(tester.widget<OutlinedButton>(calculate).onPressed, isNull);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    get('/benefits/categories', [
+      {'code': 'veteran', 'label': 'Ветеран'},
+      {'code': 'hero', 'label': 'Герой'},
+    ]);
+    await tap(tester, inDialog('Повторить'));
+    expect(tester.widget<OutlinedButton>(calculate).onPressed, isNull);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+    await tap(tester, find.byType(DropdownButtonFormField<String>));
+    await tap(tester, find.text('Герой').last);
+    api.on('POST', '/api/v1/benefits/calculate-by-norms',
+        (_) => const FakeReply(200, {'discount_percent': 75}));
+    api.on('POST', '/api/v1/benefits/', (_) => const FakeReply(201, {}));
+    await tap(tester, calculate);
+    await tap(tester, submit);
+    final writes = api.requests.where((r) => r.method == 'POST').toList();
+    expect(writes.map((r) => r.path), ['/benefits/calculate-by-norms', '/benefits/']);
+    expect(writes.first.queryParameters, {'account_id': 42, 'category': 'hero'});
+    expect(writes.last.data['category'], 'hero');
+    expect(writes.last.data['discount_percent'], 75);
+    expect(find.text('Герой'), findsOneWidget);
+  });
+
   testWidgets('Редактор льготы сохраняет дробный процент без подстановок', (
     tester,
   ) async {
     get('/benefits/', [
       {
         'id': 1,
-        'category': 'veteran',
+        'category': 'old_veteran',
+        'updated_at': '2026-01-02T00:00:00Z',
         'category_label': 'Льгота ветерана',
         'discount_percent': 12.5,
         'beneficiaries_count': 1,
@@ -136,7 +194,7 @@ void main() {
       },
     ]);
     api.on('PUT', '/api/v1/benefits/1', (_) => const FakeReply(200, {}));
-    await start(tester, const BenefitsScreen(), size: const Size(320, 640));
+    await start(tester, const BenefitsScreen(), size: const Size(320, 640), create: false);
     expect(find.text('12,5%'), findsOneWidget);
     await tap(tester, find.text('Льгота ветерана'));
     expect(
@@ -152,6 +210,9 @@ void main() {
     await tester.enterText(field('Кол-во льготников'), '2');
     await tap(tester, find.text('Сохранить'));
     final body = api.requests.singleWhere((r) => r.method == 'PUT').data;
+    expect(body['category'], 'old_veteran');
+    expect(api.requests.singleWhere((r) => r.method == 'PUT').headers['If-Unmodified-Since'],
+        '2026-01-02T00:00:00Z');
     expect(body['discount_percent'], 15.75);
     expect(body['beneficiaries_count'], 2);
   });

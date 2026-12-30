@@ -12,6 +12,7 @@ import 'package:teploservice_flutter/screens/tariffs_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/offline_billing.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
+import 'support/action_rights.dart' as access;
 import 'package:teploservice_flutter/utils/tariff_rates.dart';
 
 class _FnAdapter implements HttpClientAdapter {
@@ -170,7 +171,12 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [dioProvider.overrideWithValue(dio)],
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            access.permissionStateProvider.overrideWith(
+              () => access.ActionRights({access.PermissionKey.accountCreate}),
+            ),
+          ],
           child: const MaterialApp(home: TariffsScreen()),
         ),
       );

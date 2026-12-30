@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/services/billing_creation.dart';
 import 'package:teploservice_flutter/services/offline_blob_store.dart';
 import 'package:teploservice_flutter/services/meter_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
@@ -23,6 +24,18 @@ import 'package:teploservice_flutter/services/boiler_house_service.dart';
 
 import 'fake_adapter.dart';
 
+class _RevokingCache extends OfflineCacheStore {
+  _RevokingCache(super.db, this.revoke);
+
+  final void Function() revoke;
+
+  @override
+  Future<void> putRecords(String collection, List<OfflineRecord> records) async {
+    await super.putRecords(collection, records);
+    revoke();
+  }
+}
+
 void main() {
   const scope = OutboxActorScope(organizationId: 7, userId: 9);
   late AppDatabase db;
@@ -34,6 +47,7 @@ void main() {
   late bool offline;
   late bool canEdit;
   late bool granted;
+  late bool loaded;
 
   Future<List<OfflineOutboxDb>> pending() =>
       queue.getUnsyncedForOrganization(7, userId: 9);
@@ -45,7 +59,7 @@ void main() {
     adapter = FakeAdapter();
     dio = fakeDio(adapter);
     offline = true;
-    canEdit = granted = true;
+    canEdit = granted = loaded = true;
     dio.interceptors.add(
       OfflineMutationInterceptor(
         repository: () => queue,
@@ -54,6 +68,7 @@ void main() {
         offline: () => offline,
         canEdit: () => canEdit,
         hasPermission: (_) => granted,
+        permissionsLoaded: () => loaded,
       ),
     );
     worker = OutboxSyncService(
@@ -170,6 +185,122 @@ void main() {
       expect(result?['_local_pending'], isNull);
     },
   );
+
+  test('Без права создания онлайн нельзя отправить тариф, льготу, услугу или субсидию', () async {
+    offline = false;
+    granted = false;
+    for (final path in ['/benefits/', '/subsidies/', '/extra-services/', '/tariffs/']) {
+      adapter.on('POST', '/api/v1$path', (_) => const FakeReply(201, {'id': 100}));
+      await expectLater(dio.post(path, data: {'account_id': 5}), throwsA(isA<DioException>()));
+    }
+    expect(await pending(), isEmpty);
+    expect(adapter.calls, isEmpty);
+  });
+
+  test('Старое значение accountCreate не разрешает создание до загрузки матрицы', () async {
+    loaded = false;
+    for (final value in [false, true]) {
+      offline = value;
+      await expectLater(dio.post('/benefits/', data: {'account_id': 5}), throwsA(isA<DioException>()));
+    }
+    expect(adapter.calls, isEmpty);
+    expect(await pending(), isEmpty);
+  });
+
+  test('С обоими разрешениями четыре вида записей встают в очередь', () async {
+    for (final path in ['/benefits/', '/subsidies/', '/extra-services/', '/tariffs/']) {
+      final result = await dio.post(path, data: {'account_id': 5, 'category': 'hero'});
+      expect(result.extra[offlineQueuedExtraKey], isTrue);
+    }
+    expect(await pending(), hasLength(4));
+    expect(adapter.calls, isEmpty);
+  });
+
+  test('Без автономного допуска четыре формы доступны только онлайн', () async {
+    canEdit = false;
+    for (final path in ['/benefits/', '/subsidies/', '/extra-services/', '/tariffs/']) {
+      adapter.on('POST', '/api/v1$path', (_) => const FakeReply(201, {'id': 100}));
+      offline = false;
+      expect((await dio.post(path, data: {'account_id': 5})).statusCode, 201);
+      offline = true;
+      await expectLater(dio.post(path, data: {'account_id': 5}), throwsA(isA<DioException>()));
+      canEdit = true;
+      granted = false;
+      await expectLater(dio.post(path, data: {'account_id': 5}), throwsA(isA<DioException>()));
+      canEdit = false;
+      granted = true;
+    }
+    expect(adapter.calls, hasLength(4));
+    expect(await pending(), isEmpty);
+  });
+
+  test('Расчёт и правка льготы не требуют разрешения на создание онлайн', () async {
+    offline = false;
+    granted = false;
+    adapter.on('POST', '/api/v1/benefits/calculate-by-norms', (_) => const FakeReply(200, {}));
+    adapter.on('PUT', '/api/v1/benefits/5', (_) => const FakeReply(200, {}));
+    await dio.post('/benefits/calculate-by-norms', queryParameters: {'account_id': 5, 'category': 'hero'});
+    await dio.put('/benefits/5', data: {'category': 'hero'});
+    expect(adapter.calls, hasLength(2));
+    expect(await pending(), isEmpty);
+  });
+
+  test('Отзыв во время записи откатывает и локальный тариф, и команду', () async {
+    store = _RevokingCache(db, () => granted = false);
+    await expectLater(dio.post('/tariffs/', data: {'rate': 50}), throwsA(isA<DioException>()));
+    expect(granted, isFalse);
+    expect(await pending(), isEmpty);
+    expect(await store.getRecords(OfflineCollections.tariff), isEmpty);
+    expect(adapter.calls, isEmpty);
+  });
+
+  test('Повтор из очереди перепроверяет право после захвата команды', () async {
+    // Первый вызов уже установил защиту на этот Dio. Новый перехватчик
+    // добавляем позже, перед повтором при восстановлении связи.
+    await postBillingCreation(dio, '/benefits/',
+        data: {'account_id': 5, 'category': 'hero'}, permitted: () => granted);
+    final item = (await pending()).single;
+    offline = false;
+    final sync = OutboxSyncService(
+      repository: queue,
+      dio: dio,
+      actorScope: () => scope,
+      isServerUnreachable: () => offline,
+      allowMutation: (_) => granted,
+    );
+    addTearDown(sync.dispose);
+    var attempts = 0;
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) async {
+      expect((await pending()).single.status, OutboxStatus.syncing);
+      if (++attempts == 1) granted = false;
+      handler.next(options);
+    }));
+    adapter.on('POST', '/api/v1/benefits/', (_) => const FakeReply(201, {'id': 42}));
+    expect(await sync.syncNow(), 0);
+    expect(granted, isFalse);
+    expect(adapter.calls, isEmpty);
+    final held = (await pending()).single;
+    expect(held.id, item.id);
+    expect(held.status, OutboxStatus.pending);
+    expect(held.retryCount, item.retryCount);
+    expect(held.idempotencyKey, item.idempotencyKey);
+
+    granted = true;
+    expect(await sync.syncNow(), 1);
+    expect(attempts, 2);
+    expect(adapter.requests.single.headers['Idempotency-Key'], item.idempotencyKey);
+    expect(await pending(), isEmpty);
+  });
+
+  test('Старое поколение формы не попадает в сеть или очередь', () async {
+    for (final value in [false, true]) {
+      offline = value;
+      await expectLater(dio.post('/subsidies/', data: {'account_id': 5},
+          options: Options(extra: {billingCreationSessionKey: -1})), throwsA(isA<DioException>()));
+    }
+    expect(adapter.calls, isEmpty);
+    expect(await pending(), isEmpty);
+  });
 
   test(
     'offline access and per-operation permission are both required',

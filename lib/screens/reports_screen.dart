@@ -19,6 +19,7 @@ import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
 import '../utils/money_format.dart' show pluralRu;
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/billing_creation_guard.dart';
 import 'benefits_screen.dart';
 import 'ai_analytics_screen.dart';
 import 'cashier_detail/cashier_detail_screen.dart';
@@ -3921,6 +3922,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   int _beneficiaries(ReportRow benefit) => (benefit['beneficiaries_count'] as num?)?.toInt() ?? 1;
 
   Widget _buildBenefitStatsResult(ThemeData theme, bool isDark) {
+    final canCreate = ref.watch(billingCreationAccessProvider).allowedNow;
     final summary = (_reportData?['summary'] as Map?)?.cast<String, dynamic>() ?? {};
     final rawBenefits = _reportData?['benefits'];
     final items = (rawBenefits is List ? rawBenefits : const [])
@@ -4000,8 +4002,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                 if (mounted) _reloadActive();
                               });
                             },
-                            icon: const Icon(Icons.add, size: 18),
-                            label: const Text('Добавить льготу'),
+                            icon: Icon(canCreate ? Icons.add : Icons.list, size: 18),
+                            label: Text(canCreate ? 'Добавить льготу' : 'Открыть льготы'),
                           ),
                         ),
                       ),

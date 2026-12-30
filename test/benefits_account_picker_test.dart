@@ -9,6 +9,7 @@ import 'package:teploservice_flutter/screens/benefits_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/widgets/ios_ui.dart';
 
+import 'support/action_rights.dart' as access;
 import 'offline/fake_adapter.dart';
 
 Map<String, dynamic> _account(int id) => {
@@ -61,7 +62,12 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [dioProvider.overrideWithValue(dio)],
+        overrides: [
+            dioProvider.overrideWithValue(dio),
+            access.permissionStateProvider.overrideWith(
+              () => access.ActionRights({access.PermissionKey.accountCreate}),
+            ),
+          ],
         child: const MaterialApp(home: BenefitsScreen()),
       ),
     );
@@ -97,6 +103,8 @@ void main() {
     }
     await tap(tester, target);
     expect(target, findsOneWidget);
+    await tap(tester, find.byType(DropdownButtonFormField<String>));
+    await tap(tester, find.text('Ветеран').last);
     await tap(tester, find.text('Создать'));
     final saved = api.requests.singleWhere((r) => r.method == 'POST');
     expect(saved.data['account_id'], 501);

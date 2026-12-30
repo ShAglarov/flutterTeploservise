@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../services/billing_creation.dart';
 import '../utils/billing_read_scope.dart';
 import '../services/list_revalidation.dart';
 import '../services/offline_cache_interceptor.dart' show offlineCacheExtraKey;
@@ -15,6 +16,7 @@ import '../utils/money_format.dart' show formatDateRu;
 import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/billing_creation_guard.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/incomplete_list_prompt.dart';
 import '../widgets/ios_ui.dart';
@@ -32,7 +34,7 @@ class SubsidiesScreen extends ConsumerStatefulWidget {
 }
 
 class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
-    with RealtimeScreenMixin<SubsidiesScreen> {
+    with RealtimeScreenMixin<SubsidiesScreen>, BillingCreationGuard<SubsidiesScreen> {
   var _page = const OffsetPage<Map<String, dynamic>>();
   List<Map<String, dynamic>> get _items => _page.items;
   int get _total => _page.total;
@@ -277,6 +279,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
         body: const Center(child: Text('Сеанс изменился. Откройте раздел заново.')),
       );
     }
+    final creation = watchCreation(ref);
     final accent = AppTheme.accent(context);
     final screenW = MediaQuery.sizeOf(context).width;
     final textScale =
@@ -289,6 +292,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
         : 'ФИО, Л/С или адрес';
     final filtered = _statusFilter != null || _searchQuery.isNotEmpty;
     return Scaffold(
+      bottomNavigationBar: creation.notice,
       appBar: AppBar(
         title: const Text('Субсидии'),
         actions: [
@@ -306,7 +310,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
           const SizedBox(width: 12),
         ],
       ),
-      floatingActionButton: _items.isEmpty
+      floatingActionButton: _items.isEmpty || !creation.allowedNow
           ? null
           : FloatingActionButton.extended(
               onPressed: _showCreateDialog,
@@ -470,7 +474,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                                     title: 'Нет субсидий',
                                     subtitle:
                                         'Добавьте субсидию вручную или назначьте массово по дому',
-                                    action: FilledButton.icon(
+                                    action: !creation.allowedNow ? null : FilledButton.icon(
                                       onPressed: _showCreateDialog,
                                       icon: const Icon(Icons.add_rounded, size: 18),
                                       label: const Text('Новая субсидия'),
@@ -1023,6 +1027,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
   // ─── Создание ───────────────────────────────────────────────────────────────
 
   void _showCreateDialog() {
+    if (!mayCreateBilling) return;
     final accountIdCtrl = TextEditingController();
     final amountCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
@@ -1056,7 +1061,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
+      builder: (ctx) => guardCreationForm(true, StatefulBuilder(
         builder: (ctx, setSheetState) => Container(
           height: MediaQuery.of(ctx).size.height * 0.86,
           decoration: BoxDecoration(
@@ -1086,15 +1091,17 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                     onPressed: saving
                         ? null
                         : () async {
-                            if (!validateBillingForm(formKey)) return;
+                            if (!ctx.mounted || saving || !mayCreateBilling || !validateBillingForm(formKey)) return;
                             final accountId = billingPositiveInt(
                               accountIdCtrl.text,
                             )!;
                             setSheetState(() => saving = true);
                             try {
                               final dio = ref.read(dioProvider);
-                              await dio.post(
+                              await postBillingCreation(
+                                dio,
                                 '/subsidies/',
+                                permitted: () => mayCreateBilling,
                                 data: {
                                   'account_id': accountId,
                                   'period_start':
@@ -1346,7 +1353,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
             ],
           ),
         ),
-      ),
+      )),
     );
   }
 
