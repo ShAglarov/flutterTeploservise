@@ -22,6 +22,7 @@ import '../../widgets/bank_qr_image.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/print_preview_pane.dart';
 import '../../widgets/printer_selector_bar.dart';
+import '../qr_payments/invoice_status.dart';
 
 /// Диалог выдачи и печати чека об оплате:
 /// - 7 шаблонов экономии бумаги (`1/4 А4`, `1/2 А4`, `2 копии 1/2`, `2 копии А4`, `А4`, `80 мм`, `58 мм`);
@@ -40,6 +41,7 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
   final CashierDocumentDetails? fallbackDetails;
   final bool hasPendingOfflinePayments;
   final bool fromFinance;
+  final VoidCallback? onBankPayment;
 
   const CashierReceiptDialog({
     super.key,
@@ -52,6 +54,7 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
     this.fallbackDetails,
     this.hasPendingOfflinePayments = false,
     this.fromFinance = false,
+    this.onBankPayment,
   });
 
   @override
@@ -65,6 +68,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   int _request = 0;
   bool _removed = false;
   ReceiptDataModel? _data;
+  String? _invalidatedReference;
   bool _loading = true;
   String? _error;
   bool _busy = false;
@@ -80,6 +84,52 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   bool get _showPaymentLink => !widget.fromFinance && !_loading &&
       _data?.receiptScope == 'operation' && _data?.paymentId != null &&
       _data?.isOfflinePending != true;
+
+  Widget _invoiceStatus() {
+    final receipt = _data;
+    final details = widget.fallbackDetails;
+    if (_loading || _removed || _error != null || receipt == null ||
+        receipt.isOfflinePending || receipt.qrReference == null ||
+        receipt.docId != widget.docId || receipt.totalDebt < 0.005 ||
+        details == null || details.accountId == null ||
+        details.accountNumber == null || details.accountNumber != receipt.accountNumber ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return const SizedBox.shrink();
+    }
+    if (receipt.qrString?.isNotEmpty != true) {
+      return Padding(
+        padding: const EdgeInsets.all(6),
+        child: SelectableText('${receipt.qrReference} · Перевод на сверке'),
+      );
+    }
+    return QrInvoiceStatus(
+      key: ValueKey(receipt.qrReference),
+      documentId: widget.docId,
+      accountId: details.accountId!,
+      account: details.accountNumber!,
+      debtKopecks: (receipt.totalDebt * 100).round(),
+      reference: receipt.qrReference!,
+      onInvalidated: () {
+        if (_loading || _data != receipt) return;
+        _invalidatedReference = receipt.qrReference;
+        _loadReceipt(remote: true);
+      },
+      onRejected: (message) {
+        if (!_loading && _data == receipt) {
+          setState(() {
+            _data = null;
+            _error = message;
+          });
+        }
+      },
+      onPaid: () {
+        if (_loading || _data != receipt) return;
+        _invalidatedReference = receipt.qrReference;
+        widget.onBankPayment?.call();
+        _loadReceipt(remote: true);
+      },
+    );
+  }
 
   bool get _hasExplicitOperation =>
       widget.initialTxGroupId != null || widget.initialOperationId != null;
@@ -242,8 +292,13 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             operationId: useOp ? _activeOperationId : null,
           );
       if (mounted && request == _request) {
+        // A delayed or cached receipt must never restore a QR that the bank
+        // has already closed or put on review.
+        final stale = data.qrReference != null &&
+            data.qrReference == _invalidatedReference && data.qrString?.isNotEmpty == true;
         setState(() {
-          _data = data;
+          _data = stale ? null : data;
+          _error = stale ? 'Чек устарел. Обновите данные перед печатью.' : null;
           _loading = false;
         });
       }
@@ -494,6 +549,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             ),
             const Divider(height: 1),
 
+            _invoiceStatus(),
             if (_showPaymentLink) CashPaymentLink(paymentId: _data!.paymentId!),
             // Содержимое
             Expanded(
@@ -653,6 +709,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               ),
             ),
 
+            _invoiceStatus(),
             if (_showPaymentLink) CashPaymentLink(paymentId: _data!.paymentId!),
             // Строка 2 (если есть переключение оплаты / месяца) — на всю ширину
             if (_canSwitchScope)

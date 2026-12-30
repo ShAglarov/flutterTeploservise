@@ -43,8 +43,6 @@ import '../accountant_help_screen.dart';
 import '../announcement_editor_screen.dart';
 import '../cashier_help_screen.dart';
 import '../pd_extra_screen.dart';
-import '../qr_payments/invoice_screen.dart';
-import '../qr_payments/qr_guidance.dart';
 import '../resident_dossier_screen.dart';
 import 'cashier_header_kpi.dart';
 import 'cashier_meters_card.dart';
@@ -238,6 +236,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           remote: true,
           history: events.any((e) =>
               e.entityType == 'cashier_operation' ||
+              (e.entityType == 'payment_document' && (e.rawAction == 'pay_auto' ||
+                  e.changes?['source'] == 'bank_qr')) ||
               e.entityType == 'receipt_reconcile'),
         );
       },
@@ -724,6 +724,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           latestPaymentOperationId: latestPayOpId,
           fallbackDetails: effective,
           hasPendingOfflinePayments: hasPendingPay,
+          onBankPayment: () {
+            if (mounted && ref.read(cashierSessionProvider) == _session) {
+              _refreshAfterOperation();
+            }
+          },
         ),
       );
     } finally {
@@ -1459,76 +1464,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool canWriteMeters,
     required bool canAddMeterReadings,
   }) {
-    final qrAvailable = canCreate && effectiveDetails.isLatestPeriod &&
-        !effectiveDetails.isOffBalance && effectiveDetails.accountId != null &&
-        effectiveDetails.accountNumber?.isNotEmpty == true;
-    final qrDisabled = ref.watch(isOfflineProvider) || _servedFromCache ||
-        _refreshRequired || pendingOps.isNotEmpty || _deletingDocument;
-    void openQr() {
-      if (ref.read(cashierSessionProvider) != _session ||
-          !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) {
-        return;
-      }
-      Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => QrInvoiceScreen(
-          documentId: widget.docId,
-          accountId: effectiveDetails.accountId!,
-          account: effectiveDetails.accountNumber!,
-          debtKopecks: (effectiveDetails.totals.debtEnd * 100).round(),
-          onReceipt: () {
-            if (!mounted || ref.read(cashierSessionProvider) != _session ||
-                !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) {
-              return;
-            }
-            final current = _details;
-            if (current == null || _isLoading || _error != null || _deletedRemotely ||
-                _deletingDocument || _servedFromCache || _refreshRequired ||
-                ref.read(isOfflineProvider) ||
-                ref.read(outboxDocItemsProvider(widget.docId)).value?.isNotEmpty == true ||
-                current.accountId != effectiveDetails.accountId ||
-                current.accountNumber != effectiveDetails.accountNumber ||
-                !current.isLatestPeriod || current.isOffBalance ||
-                current.totals.debtEnd < 0.005) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Обновите документ перед открытием квитанции.')),
-              );
-              return;
-            }
-            _openReceiptDialog();
-          },
-          onPaid: () {
-            if (mounted && ref.read(cashierSessionProvider) == _session) {
-              _refreshAfterOperation();
-            }
-          },
-        ),
-      ));
-    }
-
-    Widget qrAction() => Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: FilledButton.icon(
-              key: const Key('cashier_qr_pay'),
-              style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-              icon: const Icon(Icons.qr_code_rounded, size: 23),
-              label: Text(qrDisabled
-                  ? 'Оплата по QR после синхронизации'
-                  : 'Оплата по QR', textAlign: TextAlign.center),
-              onPressed: qrDisabled ? null : openQr,
-            ),
-          ),
-          const SizedBox(width: 8),
-          IconButton.filledTonal(
-            tooltip: 'Как принять оплату',
-            icon: const Icon(Icons.help_outline_rounded),
-            onPressed: () => showPaymentHelp(context, desktop: isSplit),
-          ),
-        ],
-      ),
-    );
     final freshnessCard = _servedFromCache
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
         : null;
@@ -1870,7 +1805,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (qrAvailable) qrAction(),
                 if (canCreate)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -1984,7 +1918,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               pendingCard,
               const SizedBox(height: 10),
             ],
-            if (qrAvailable) qrAction(),
             buildHeaderKpi(),
             const SizedBox(height: 12),
             buildServicesTable(isolateScroll: false),

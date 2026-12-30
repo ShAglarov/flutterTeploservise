@@ -2,6 +2,10 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/utils/cp1251.dart';
+import 'package:teploservice_flutter/widgets/bank_qr_image.dart';
 import 'package:flutter/cupertino.dart' show CupertinoSlidingSegmentedControl;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -167,7 +171,7 @@ void main() {
     for (final mode in OrganizationFunction.values)
       for (final width in [375.0, 1280.0]) (mode, width),
   ]) {
-    testWidgets('QR из кассы: зачисление обновляет документ и журнал без ручного /pay (${mode.name}, $width)',
+    testWidgets('QR внутри чека, зачисление обновляет документ и журнал без ручного /pay (${mode.name}, $width)',
         (tester) async {
       tester.view.physicalSize = Size(width, width < 400 ? 667 : 860);
       tester.view.devicePixelRatio = 1.0;
@@ -182,16 +186,39 @@ void main() {
       adapter.handlers['GET /import/xls-details/12'] = (_) => [];
       adapter.handlers['GET /payment-documents/77/operations'] =
           (_) => {'doc_id': 77, 'total': 0, 'operations': []};
-      adapter.handlers['GET /qr-payments/invoices'] = (_) => {
+      SharedPreferences.setMockInitialValues({});
+      const code = 'INV-AB12345XYZ';
+      const text = 'ST00011|Name=ТСН Тест|Sum=150000|Purpose=$code ЖКУ';
+      final bytes = base64Encode(cp1251Encode(text));
+      var paid = false;
+      var reviewing = false;
+      adapter.handlers['GET /payment-documents/77/receipt-data'] = (_) => {
+            'doc_id': 77,
+            'receipt_scope': 'document',
+            'receipt_number': 'Ч-77',
+            'account_number': '0077-1',
+            'period_date': '2026-09-01',
+            'period_label': 'Сентябрь 2026',
+            'total_paid': paid ? 1500 : 0,
+            'total_charged': 1500,
+            'total_debt': paid ? 0 : 1500,
+            'qr_reference': paid ? null : code,
+            'qr_string': paid || reviewing ? null : text,
+            'qr_bytes': paid || reviewing ? null : bytes,
+            'qr_error': reviewing ? 'Перевод на проверке' : null,
+          };
+      adapter.handlers['GET /qr-payments/invoices/$code'] = (_) => {
             'payment_document_id': 77,
             'account_id': 12,
             'personal_account': '0077-1',
             'period': '2026-09-01',
             'amount_kopecks': 150000,
-            'paid_kopecks': 150000,
-            'reference': 'INV-AB12345XYZ',
-            'status': 'paid',
-            'booked_on': '2026-09-03',
+            'paid_kopecks': paid ? 150000 : 0,
+            'booked_on': paid ? '2026-09-10' : null,
+            'reference': code,
+            'qr_string': paid || reviewing ? null : text,
+            'qr_bytes': paid || reviewing ? null : bytes,
+            'status': paid ? 'paid' : reviewing ? 'review' : 'pending',
           };
       final dio = Dio()..httpClientAdapter = adapter;
 
@@ -218,11 +245,54 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(adapter.calls.any((call) => call.contains('/qr-payments/')), isFalse);
-      final action = find.byKey(const Key('cashier_qr_pay'));
+      expect(find.byKey(const Key('cashier_qr_pay')), findsNothing);
+      expect(find.text('Оплата по QR'), findsNothing);
+      final action = width < 400
+          ? find.byKey(const Key('cashier_mobile_receipt_btn'))
+          : find.text('Выдать чек').hitTestable().first;
       expect(action.hitTestable(), findsOneWidget);
-      await tester.tap(action);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CashierDetailScreen)), listen: false,
+      );
+      // The document itself listens for committed payments without polling.
+      await tester.pump(const Duration(minutes: 1));
+      expect(reads, 1);
+      expect(adapter.calls.any((call) => call.contains('/qr-payments/')), isFalse);
+      if (width < 400) {
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        expect(find.text('Ожидаем перевод'), findsOneWidget);
+        expect(find.text(code), findsOneWidget);
+        expect(find.byType(BankQrImage), findsOneWidget);
+        expect(reads, 1);
+        expect(adapter.calls.where((call) => call.contains('/qr-payments/')),
+            ['GET /qr-payments/invoices/$code']);
+      }
+      if (width < 400 && mode == OrganizationFunction.rso) {
+        reviewing = true;
+        await tester.pump(const Duration(seconds: 31));
+        await tester.pumpAndSettle();
+        expect(find.text('$code · Перевод на сверке'), findsOneWidget);
+        expect(find.byType(BankQrImage), findsNothing);
+        expect(reads, 1);
+      }
+      paid = true;
+      reviewing = false;
+      if (width < 400 && mode == OrganizationFunction.both) {
+        // A missed WebSocket event is recovered while the receipt is visible.
+        await tester.pump(const Duration(seconds: 31));
+      } else {
+        scope.read(realtimeEventBusProvider).publish(RealtimeDomainEvent.fromActionMap({
+          'entity_type': 'payment_document',
+          'entity_id': '77',
+          'action_type': 'pay_auto',
+          'changes': {'source': 'bank_qr', 'parent_type': 'account', 'parent_id': 12},
+        }));
+      }
+      await tester.pump();
       await tester.pumpAndSettle();
-      expect(find.text('Оплата зачислена в кассу'), findsOneWidget);
+      expect(find.text('Ожидаем перевод'), findsNothing);
+      expect(find.byType(BankQrImage), findsNothing);
       expect(find.text('Получить QR-код'), findsNothing);
       expect(reads, 2);
       expect(adapter.calls, contains('GET /payment-documents/77/operations'));
