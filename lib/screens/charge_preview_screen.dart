@@ -60,6 +60,9 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
         'payment_document',
         'billing_period',
       },
+      // Сверка приходит с сервера. Прежняя ревизия утрачивает силу уже
+      // при сбросе сетевого кэша, до завершения обновления локальной БД.
+      readsFromServer: true,
       where: (e) =>
           widget.selection['location_id'] == null ||
           e.locationId == null ||
