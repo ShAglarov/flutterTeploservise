@@ -1127,6 +1127,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
               )
             : child;
         return AutoDismissScaffoldMessenger(
+          session: signedIn ? session : null,
           key: scaffoldMessengerKey,
           child: content,
         );

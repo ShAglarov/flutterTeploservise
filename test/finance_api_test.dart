@@ -230,6 +230,33 @@ void main() {
       expect(remote.requests, isEmpty);
     });
 
+    test(
+      '3.08. Тайм-аут записи журнала требует сверки без повторного POST',
+      () async {
+        remote.pending = Completer<ResponseBody>();
+        final result = expectLater(
+          api.post('/journal/manual', {'amount': 100}),
+          throwsA(
+            isA<DioException>().having(
+              financeError,
+              'сообщение',
+              contains('Проверьте журнал'),
+            ),
+          ),
+        );
+        await remote.started.future;
+        final request = remote.requests.single;
+        remote.pending!.completeError(
+          DioException(
+            requestOptions: request,
+            type: DioExceptionType.receiveTimeout,
+          ),
+        );
+        await result;
+        expect(remote.requests.map((r) => r.method), ['POST']);
+      },
+    );
+
     test('Потеря подтверждения не вызывает повторную выплату', () async {
       remote.status = 504;
       await expectLater(

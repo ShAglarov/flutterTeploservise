@@ -33,6 +33,206 @@ void main() {
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
   }
 
+  testWidgets(
+    '3.08. Действия защищены от замены и идут по очереди перед последним сообщением',
+    (t) async {
+      final key = GlobalKey<ScaffoldMessengerState>();
+      await t.pumpWidget(
+        _buildTestApp(messengerKey: key, home: const Scaffold()),
+      );
+      final messenger = key.currentState!;
+      var taps = 0;
+      final first = messenger.showSnackBar(
+        SnackBar(
+          content: const Text('Восстановлено'),
+          action: SnackBarAction(
+            label: 'Вернуть как было',
+            onPressed: () => taps++,
+          ),
+        ),
+      );
+      final discarded = messenger.showSnackBar(
+        const SnackBar(content: Text('Промежуточное')),
+      );
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text('Второй шаг'),
+          action: SnackBarAction(label: 'Исправить', onPressed: () => taps++),
+        ),
+      );
+      messenger.showSnackBar(const SnackBar(content: Text('Готово')));
+      await t.pumpAndSettle();
+      expect(find.text('Вернуть как было'), findsOneWidget);
+      expect(await discarded.closed, SnackBarClosedReason.remove);
+      await t.pump(const Duration(milliseconds: 5750));
+      await t.tap(find.text('Вернуть как было'));
+      await t.pumpAndSettle();
+      expect(taps, 1);
+      expect(await first.closed, SnackBarClosedReason.action);
+      expect(find.text('Исправить'), findsOneWidget);
+      await t.tap(find.text('Исправить'));
+      await t.pumpAndSettle();
+      expect(taps, 2);
+      expect(find.text('Промежуточное'), findsNothing);
+      expect(find.text('Готово'), findsOneWidget);
+      messenger.showSnackBar(const SnackBar(content: Text('Новая строка')));
+      await t.pumpAndSettle();
+      expect(find.text('Готово'), findsNothing);
+      expect(find.text('Новая строка'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '3.08. Диктор удерживает действие, отмена очереди не закрывает соседнюю плашку',
+    (t) async {
+      final key = GlobalKey<ScaffoldMessengerState>();
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(accessibleNavigation: true);
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await t.pumpWidget(
+        _buildTestApp(messengerKey: key, home: const Scaffold()),
+      );
+      final messenger = key.currentState!;
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text('Операция'),
+          action: SnackBarAction(
+            label: 'Вернуть как было',
+            onPressed: () => fail('не выбрано'),
+          ),
+        ),
+      );
+      final pending = messenger.showSnackBar(
+        SnackBar(
+          content: const Text('Отложено'),
+          action: SnackBarAction(
+            label: 'Исправить',
+            onPressed: () => fail('не выбрано'),
+          ),
+        ),
+      );
+      messenger.showSnackBar(const SnackBar(content: Text('Прочитано')));
+      pending.close();
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 45));
+      await t.pumpAndSettle();
+      expect(find.text('Вернуть как было'), findsOneWidget);
+      expect(await pending.closed, SnackBarClosedReason.hide);
+      await t.tap(find.byTooltip('Закрыть уведомление'));
+      await t.pumpAndSettle();
+      expect(find.text('Прочитано'), findsOneWidget);
+      expect(find.text('Исправить'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '3.08. Смена владельца убирает действие, очередь и обычное сообщение',
+    (t) async {
+      final key = GlobalKey<ScaffoldMessengerState>();
+      Widget app(int session) => MaterialApp(
+        builder: (_, child) => AutoDismissScaffoldMessenger(
+          session: session,
+          key: key,
+          child: child!,
+        ),
+        home: const Scaffold(),
+      );
+      await t.pumpWidget(app(1));
+      final messenger = key.currentState!;
+      final notices = [
+        for (final text in ['Первое', 'Второе'])
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(text),
+              action: SnackBarAction(
+                label: 'Исправить',
+                onPressed: () => fail('Старое действие'),
+              ),
+            ),
+          ),
+        messenger.showSnackBar(const SnackBar(content: Text('Личное'))),
+      ];
+      await t.pumpAndSettle();
+      expect(find.text('Первое'), findsOneWidget);
+      await t.pumpWidget(app(2));
+      await t.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      for (final n in notices) {
+        expect(await n.closed, SnackBarClosedReason.remove);
+      }
+      key.currentState!.showSnackBar(const SnackBar(content: Text('Новое')));
+      await t.pumpAndSettle();
+      expect(find.text('Новое'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '3.08. При ширине 320 и двойном шрифте видны и текст, и действие',
+    (t) async {
+      t.view.physicalSize = const Size(320, 568);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final key = GlobalKey<ScaffoldMessengerState>();
+      await t.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: TextScaler.linear(2),
+              accessibleNavigation: true,
+            ),
+            child: AutoDismissScaffoldMessenger(key: key, child: child!),
+          ),
+          home: const Scaffold(),
+        ),
+      );
+      var calls = 0;
+      key.currentState!.showSnackBar(
+        SnackBar(
+          content: const Text('Операция завершена'),
+          action: SnackBarAction(
+            label: 'Вернуть как было',
+            onPressed: () => calls++,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(
+        t.getSize(find.text('Операция завершена')).width,
+        greaterThan(130),
+      );
+      expect(
+        find.byTooltip('Закрыть уведомление').hitTestable(),
+        findsOneWidget,
+      );
+      await t.tap(find.text('Вернуть как было'));
+      await t.pumpAndSettle();
+      expect(calls, 1);
+    },
+  );
+
+  testWidgets('3.08. Включение диктора прерывает отсчёт действия', (t) async {
+    final key = GlobalKey<ScaffoldMessengerState>();
+    await t.pumpWidget(_buildTestApp(messengerKey: key, home: const Scaffold()));
+    key.currentState!.showSnackBar(SnackBar(
+      content: const Text('Готово'),
+      action: SnackBarAction(label: 'Отменить', onPressed: () {}),
+    ));
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 2));
+    t.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(accessibleNavigation: true);
+    addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 20));
+    await t.pumpAndSettle();
+    expect(find.text('Отменить').hitTestable(), findsOneWidget);
+    await t.tap(find.byTooltip('Закрыть уведомление'));
+    await t.pumpAndSettle();
+    expect(find.text('Отменить'), findsNothing);
+  });
+
   const longMessage =
       'Не удалось сохранить данные. Проверьте сумму, номер счёта и дату. '
       'После восстановления связи повторите ввод или отмените действие. '

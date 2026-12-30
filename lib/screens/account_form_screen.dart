@@ -19,6 +19,7 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/request_trace.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/gis_validators.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -951,14 +952,16 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                     ),
                   )),
                 ),
-                _divider(),
-                _buildLinkRow(
-                  Icons.receipt_long_outlined,
-                  Colors.green,
-                  'Платёжные документы',
-                  'история начислений и оплат по счёту',
-                  _openPaymentHistory,
-                ),
+                if (perms.hasPermission(PermissionKey.accountRead)) ...[
+                  _divider(),
+                  _buildLinkRow(
+                    Icons.receipt_long_outlined,
+                    Colors.green,
+                    'Платёжные документы',
+                    'история начислений и оплат по счёту',
+                    _openPaymentHistory,
+                  ),
+                ],
               ]),
             ] else
               _hint('Комнаты, основания договоров и остальные поля ГИС ЖКХ '
@@ -1419,14 +1422,39 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   Future<void> _openPaymentHistory() async {
     final model = widget.account;
     if (model == null) return;
+    bool sameAccount() =>
+        mounted && widget.account?.id == model.id &&
+        _session == TenantService.sessionGeneration &&
+        identical(_accounts, ref.read(offlineAccountsProvider)) &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
+    if (!sameAccount()) return;
+    Future<Response> readDocuments() async {
+      final id = await _accounts.resolveId(model.id);
+      if (!sameAccount() || id == null || id <= 0) {
+        throw const FormatException('Проверьте лицевой счёт.');
+      }
+      final response = await ref.read(dioProvider).get('/payment-documents/by-account/$id');
+      if (response.data is! List) throw const FormatException();
+      return response;
+    }
+
+    // Размер листа меняется при повороте и открытии клавиатуры.
+    // Новый запрос нужен только после явного повтора.
+    Future<Response>? request;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: false,
       builder: (ctx) => SizedBox(
         height: MediaQuery.of(ctx).size.height * 0.72,
-        child: FutureBuilder<Response>(
-          future: ref.read(dioProvider).get('/payment-documents/by-account/${model.id}'),
+        child: Consumer(builder: (_, scope, _) {
+          if (!scope.watch(permissionStateProvider).hasPermission(PermissionKey.accountRead) ||
+              scope.watch(tenantSessionProvider) != _session || !sameAccount()) {
+            request = null;
+            return const Center(child: Text('Лицевой счёт недоступен'));
+          }
+          return StatefulBuilder(builder: (ctx, update) => FutureBuilder<Response>(
+          future: request ??= readDocuments(),
           builder: (ctx, snap) {
             return Column(
               children: [
@@ -1441,12 +1469,21 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                   child: snap.connectionState == ConnectionState.waiting
                       ? const Center(child: CircularProgressIndicator())
                       : snap.hasError
-                          ? IosEmptyState(
+                          ? SingleChildScrollView(child: IosEmptyState(
                               icon: Icons.error_outline_rounded,
                               iconColor: AppTheme.red(ctx),
-                              title: 'Ошибка загрузки',
-                              subtitle: '${snap.error}',
-                            )
+                              title: 'Не удалось загрузить документы',
+                              subtitle: ErrorMessageMapper.map(snap.error!),
+                              action: TextButton.icon(
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('Повторить загрузку'),
+                                onPressed: () {
+                                  if (sameAccount() && snap.connectionState == ConnectionState.done) {
+                                    update(() => request = null);
+                                  }
+                                },
+                              ),
+                            ))
                           : Builder(builder: (_) {
                               final docs = (snap.data?.data as List? ?? [])
                                   .whereType<Map>()
@@ -1495,6 +1532,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                                       onTap: id == null
                                           ? null
                                           : () {
+                                              if (!sameAccount() || ModalRoute.isCurrentOf(ctx) != true) return;
                                               Navigator.pop(ctx);
                                               Navigator.of(context).push(
                                                 MaterialPageRoute(
@@ -1511,7 +1549,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               ],
             );
           },
-        ),
+          ));
+        }),
       ),
     );
   }

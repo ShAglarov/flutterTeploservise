@@ -7,6 +7,7 @@ import '../services/list_revalidation.dart';
 import '../widgets/house_selection_dialog.dart';
 import '../utils/app_theme.dart';
 import '../utils/billing_input.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart' show formatDateRu;
 import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
@@ -224,9 +225,9 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
         setState(() {
           if (append) {
             _isLoadingMore = false;
-            _loadMoreError = '$e';
+            _loadMoreError = ErrorMessageMapper.map(e);
           } else {
-            _error = '$e';
+            _error = ErrorMessageMapper.map(e);
             _isLoading = false;
             _isLoadingMore = false;
           }
@@ -654,7 +655,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Не удалось загрузить список домов: $e'),
+            content: Text(ErrorMessageMapper.map(e)),
             backgroundColor: AppTheme.red(context),
           ),
         );
@@ -934,7 +935,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text('Ошибка: $e'),
+                              content: Text(ErrorMessageMapper.map(e)),
                               backgroundColor: AppTheme.red(context),
                             ),
                           );
@@ -1072,7 +1073,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                               if (!mounted) return;
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
-                                  content: Text('$e'),
+                                  content: Text(ErrorMessageMapper.map(e)),
                                   backgroundColor: AppTheme.red(context),
                                 ),
                               );
@@ -1356,7 +1357,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                           if (!mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text('$e'),
+                              content: Text(ErrorMessageMapper.map(e)),
                               backgroundColor: AppTheme.red(context),
                             ),
                           );
@@ -1500,7 +1501,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                                         context,
                                       ).showSnackBar(
                                         SnackBar(
-                                          content: Text('$e'),
+                                          content: Text(ErrorMessageMapper.map(e)),
                                           backgroundColor: AppTheme.red(
                                             context,
                                           ),

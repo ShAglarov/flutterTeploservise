@@ -78,6 +78,7 @@ class _BackupPage extends ConsumerStatefulWidget {
 
 class _BackupsScreenState extends ConsumerState<_BackupPage> {
   bool _busy = false;
+  bool _confirmingUndo = false;
   bool _dumpingServer = false;
   bool _dumpingLocal = false;
   double? _downloadProgress;
@@ -87,6 +88,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
   bool _reloadFailed = false;
 
   bool get _sameOwner => mounted &&
+      widget.owner.orgId == _orgId &&
       widget.owner.session == TenantService.sessionGeneration &&
       widget.owner.server == AppConstants.baseUrl &&
       widget.owner.identity == ref.read(offlineIdentityProvider);
@@ -539,18 +541,25 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
   }
 
   Future<void> _undoRestore(String safetyId) async {
-    if (!_sameOwner || _anyBusy || safetyId != _lastSafetyId) return;
-    final confirmed = await showIosConfirmDialog(
-      context,
-      title: 'Вернуть как было?',
-      message: 'В организации «${widget.organization.name}» будут заменены данные, '
-          'включая изменения после отката.',
-      confirmLabel: 'Восстановить',
-      isDestructive: true,
-      icon: Icons.restore_rounded,
-    );
-    if (confirmed && safetyId == _lastSafetyId) {
-      await _applyRestore(safetyId, undo: true);
+    bool allowed() => _sameOwner && !_anyBusy && !_unknown &&
+        _lastSafetyId == safetyId && !ref.read(isOfflineProvider) &&
+        TenantService.isSuperadmin && widget.owner.identity.user != null &&
+        ModalRoute.of(context)?.isCurrent == true;
+    if (_confirmingUndo || !allowed()) return;
+    _confirmingUndo = true;
+    try {
+      final confirmed = await showIosConfirmDialog(
+        context,
+        title: 'Вернуть как было?',
+        message: 'В организации «${widget.organization.name}» будут заменены данные, '
+            'включая изменения после отката.',
+        confirmLabel: 'Восстановить',
+        isDestructive: true,
+        icon: Icons.restore_rounded,
+      );
+      if (confirmed && allowed()) await _applyRestore(safetyId, undo: true);
+    } finally {
+      _confirmingUndo = false;
     }
   }
 

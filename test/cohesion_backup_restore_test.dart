@@ -15,6 +15,7 @@ import 'package:teploservice_flutter/services/full_dump_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/sync_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/widgets/auto_dismiss_scaffold_messenger.dart';
 
 import 'offline/fake_adapter.dart';
 
@@ -107,6 +108,7 @@ void main() {
           syncServiceProvider.overrideWithValue(sync),
         ],
         child: MaterialApp(
+          builder: (_, child) => AutoDismissScaffoldMessenger(child: child!),
           home: ValueListenableBuilder<int>(
             valueListenable: target,
             builder: (_, org, _) => BackupsScreen(
@@ -137,6 +139,58 @@ void main() {
     await t.tap(find.text('Откатить'));
     await t.pumpAndSettle();
   }
+
+  testWidgets(
+    '3.08. Второе сообщение не вытесняет отмену, два нажатия дают один возврат',
+    (t) async {
+      await open(t);
+      await confirm(t);
+      final button = find.widgetWithText(TextButton, 'Вернуть как было');
+      final undo = t.widget<TextButton>(button).onPressed!;
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(accessibleNavigation: true);
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await t.pumpAndSettle();
+      ScaffoldMessenger.of(
+        t.element(button),
+      ).showSnackBar(const SnackBar(content: Text('Следующая проверка')));
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 7));
+      await t.pumpAndSettle();
+      expect(find.text('Следующая проверка'), findsOneWidget);
+      expect(button.hitTestable(), findsOneWidget);
+      undo();
+      undo();
+      await t.pumpAndSettle();
+      await t.tap(find.text('Восстановить'));
+      await t.pumpAndSettle();
+      expect(applied, ['copy-1', 'before-copy-1']);
+      expect(find.text('Вернуть как было?'), findsNothing);
+      undo();
+      await t.pumpAndSettle();
+      expect(find.text('Вернуть как было?'), findsNothing);
+      expect(applied, ['copy-1', 'before-copy-1']);
+    },
+  );
+
+  testWidgets(
+    '3.08. Устаревший вызов для другой организации не предлагает отмену',
+    (t) async {
+      await open(t);
+      await confirm(t);
+      final old = t
+          .widget<TextButton>(
+            find.widgetWithText(TextButton, 'Вернуть как было'),
+          )
+          .onPressed!;
+      target.value = 2;
+      await t.pumpAndSettle();
+      old();
+      await t.pumpAndSettle();
+      expect(find.text('Вернуть как было?'), findsNothing);
+      expect(applied, ['copy-1']);
+    },
+  );
 
   testWidgets('Сбой чтения после отката и возврата не повторяет POST', (
     t,

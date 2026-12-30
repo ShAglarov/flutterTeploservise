@@ -374,6 +374,8 @@ void main() {
     await _tap(t, 'Проверить');
     api.timeout = true;
     await _tap(t, 'Провести операцию');
+    expect(find.textContaining('Проверьте журнал и остатки'), findsOneWidget);
+    expect(find.text('Провести операцию'), findsNothing);
     expect(api.writes.single.$1, '/journal/manual');
     final body = api.writes.single.$2;
     expect(body['amount_cents'], 300000);

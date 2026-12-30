@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
@@ -12,8 +13,7 @@ bool get _nativeMac => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 ///   длительности в [SnackBar.duration] (до 12 с) уважают её и не обрезают
 ///   длинные сообщения;
 /// - при включённом дикторе текст и действие доступны до явного закрытия;
-/// - не копятся в очередь при серии действий — новое уведомление сразу заменяет
-///   предыдущее;
+/// - обычные сообщения заменяются, а уведомления с действием видны по очереди,
 /// - не растягиваются на всю ширину экрана (компактная ширина до 400 px по центру),
 ///   не перекрывают кнопки по бокам;
 /// - мгновенно скрываются по тапу (если нет кнопки действия) или свайпом вниз.
@@ -21,6 +21,7 @@ class AutoDismissScaffoldMessenger extends ScaffoldMessenger {
   const AutoDismissScaffoldMessenger({
     super.key,
     required super.child,
+    this.session,
     this.defaultDuration = const Duration(milliseconds: 3000),
     this.actionDuration = const Duration(milliseconds: 6000),
   });
@@ -31,8 +32,31 @@ class AutoDismissScaffoldMessenger extends ScaffoldMessenger {
   /// Сколько времени держится уведомление с кнопкой действия ([SnackBarAction]).
   final Duration actionDuration;
 
+  /// Смена владельца прекращает показ действий прежнего сеанса.
+  final Object? session;
+
   @override
   ScaffoldMessengerState createState() => AutoDismissScaffoldMessengerState();
+}
+
+typedef _NoticeController =
+    ScaffoldFeatureController<SnackBar, SnackBarClosedReason>;
+
+class _Notice implements _NoticeController {
+  _Notice(this.bar, this._cancel);
+  final SnackBar bar;
+  final void Function(_Notice) _cancel;
+  final _reason = Completer<SnackBarClosedReason>();
+  @override
+  Future<SnackBarClosedReason> get closed => _reason.future;
+  @override
+  VoidCallback get close =>
+      () => _cancel(this);
+  @override
+  StateSetter? get setState => null;
+  void complete(SnackBarClosedReason reason) {
+    if (!_reason.isCompleted) _reason.complete(reason);
+  }
 }
 
 class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
@@ -46,11 +70,90 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
   static const Duration _flutterDefaultDuration = Duration(milliseconds: 4000);
   static const Duration _maxExplicitDuration = Duration(seconds: 12);
 
+  // В очереди ScaffoldMessenger находится только текущее уведомление.
+  // Остальные ждут здесь, чтобы замена обычного сообщения сохраняла действия.
+  final _actions = Queue<_Notice>();
+  _Notice? _latest, _active;
+
   @override
   ScaffoldFeatureController<SnackBar, SnackBarClosedReason> showSnackBar(
     SnackBar snackBar, {
     AnimationStyle? snackBarAnimationStyle,
   }) {
+    final notice = _Notice(snackBar, _cancel);
+    if (_active?.bar.action != null) {
+      if (snackBar.action != null) {
+        _actions.add(notice);
+      } else {
+        _latest?.complete(SnackBarClosedReason.remove);
+        _latest = notice;
+      }
+    } else {
+      if (_active != null) removeCurrentSnackBar();
+      _present(notice);
+    }
+    return notice;
+  }
+
+  void _present(_Notice item) {
+    _active = item;
+    _display(item.bar).closed.then((reason) {
+      item.complete(reason);
+      if (!mounted || !identical(_active, item)) return;
+      _active = null;
+      if (_actions.isNotEmpty) {
+        _present(_actions.removeFirst());
+      } else if (_latest case final next?) {
+        _latest = null;
+        _present(next);
+      }
+    });
+  }
+
+  void _cancel(_Notice notice) {
+    if (identical(_active, notice)) {
+      hideCurrentSnackBar();
+    } else {
+      if (identical(_latest, notice)) _latest = null;
+      _actions.remove(notice);
+      notice.complete(SnackBarClosedReason.hide);
+    }
+  }
+
+  void _discardPending() {
+    for (final item in _actions) {
+      item.complete(SnackBarClosedReason.remove);
+    }
+    _actions.clear();
+    _latest?.complete(SnackBarClosedReason.remove);
+    _latest = null;
+  }
+
+  @override
+  void clearSnackBars() {
+    _discardPending();
+    super.clearSnackBars();
+  }
+
+  @override
+  void didUpdateWidget(covariant AutoDismissScaffoldMessenger oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.session != (widget as AutoDismissScaffoldMessenger).session) {
+      _discardPending();
+      _active = null;
+      removeCurrentSnackBar();
+    }
+  }
+
+  @override
+  void dispose() {
+    _discardPending();
+    _active?.complete(SnackBarClosedReason.remove);
+    _active = null;
+    super.dispose();
+  }
+
+  _NoticeController _display(SnackBar snackBar) {
     final config = widget as AutoDismissScaffoldMessenger;
     final hasAction = snackBar.action != null;
     final accessibleNavigation =
@@ -80,9 +183,6 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
       displayDuration = baseDuration;
     }
 
-    // Не копим очередь уведомлений при быстрых действиях пользователя.
-    removeCurrentSnackBar(reason: SnackBarClosedReason.remove);
-
     final totalShellDuration =
         _enterDuration +
         displayDuration +
@@ -103,7 +203,7 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
       duration: totalShellDuration,
       // На Mac решение принимает таймер самого уведомления после ответа
       // AppKit. Второй таймер Scaffold не должен сработать раньше него.
-      persist: accessibleNavigation || _nativeMac,
+      persist: hasAction || accessibleNavigation || _nativeMac,
       onVisible: snackBar.onVisible,
       content: _SlideDownToastBody(
         content: snackBar.content,
@@ -166,6 +266,17 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
   Timer? _hideTimer;
   bool _exiting = false;
   bool _voiceOver = false;
+  bool _manualClose = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Диктор могли включить, когда уже начался отсчёт.
+    if (MediaQuery.accessibleNavigationOf(context) || widget.accessibleNavigation) {
+      _manualClose = true;
+      _hideTimer?.cancel();
+    }
+  }
 
   // На macOS accessibleNavigation может быть false при активном VoiceOver.
   // В свою очередь, семантику может включить и обычный инспектор интерфейса.
@@ -227,7 +338,7 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
     _controller.forward().whenComplete(() {
       if (!mounted || _exiting) return;
       if (_nativeMac) unawaited(_checkVoiceOver());
-      if (widget.accessibleNavigation || _voiceOver) return;
+      if (_manualClose || _voiceOver) return;
       _hideTimer = Timer(
         widget.displayDuration,
         () => _startSlideDownExit(reason: SnackBarClosedReason.timeout),
@@ -278,9 +389,45 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
         );
     final showClose =
         _voiceOver ||
-        widget.accessibleNavigation ||
+        _manualClose ||
         (widget.showCloseIcon ?? snackTheme.showCloseIcon ?? false);
 
+    final message = ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: (MediaQuery.sizeOf(context).height * .32).clamp(72, 220),
+      ),
+      child: SingleChildScrollView(
+        child: DefaultTextStyle(
+          style: textStyle,
+          child: Semantics(
+            container: true,
+            liveRegion: !_nativeMac,
+            child: widget.content,
+          ),
+        ),
+      ),
+    );
+    final commands = <Widget>[
+      ?widget.action,
+      if (showClose)
+        Tooltip(
+          message: 'Закрыть уведомление',
+          excludeFromSemantics: true,
+          child: IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            icon: Icon(
+              Icons.close_rounded,
+              semanticLabel: 'Закрыть уведомление',
+              size: 18,
+              color: widget.closeIconColor ?? Colors.white.withAlpha(220),
+            ),
+            onPressed: () =>
+                _startSlideDownExit(reason: SnackBarClosedReason.dismiss),
+          ),
+        ),
+    ];
     final pill = Material(
       color: bg,
       elevation: widget.elevation ?? 4,
@@ -292,59 +439,41 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
             ? () => _startSlideDownExit(reason: SnackBarClosedReason.dismiss)
             : null,
         child: Padding(
-          padding: EdgeInsets.only(
-            left: 16,
-            right: (widget.action != null || showClose) ? 8 : 16,
-            top: 10,
-            bottom: 10,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  child: SingleChildScrollView(
-                    child: DefaultTextStyle(
-                      style: textStyle,
-                      child: Semantics(
-                        // Прокрутка отделяет текст от liveRegion самого SnackBar.
-                        container: true,
-                        liveRegion: !_nativeMac,
-                        child: widget.content,
-                      ),
-                    ),
+          padding: EdgeInsets.fromLTRB(16, 10, commands.isEmpty ? 16 : 8, 10),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              if (widget.action != null) {
+                final label = TextPainter(
+                  text: TextSpan(
+                    text: widget.action!.label,
+                    style: theme.textTheme.labelLarge,
                   ),
-                ),
-              ),
-              if (widget.action != null) ...[
-                const SizedBox(width: 8),
-                widget.action!,
-              ],
-              if (showClose)
-                Tooltip(
-                  message: 'Закрыть уведомление',
-                  excludeFromSemantics: true,
-                  child: IconButton(
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 28,
-                      minHeight: 28,
-                    ),
-                    icon: Icon(
-                      Icons.close_rounded,
-                      semanticLabel: 'Закрыть уведомление',
-                      size: 18,
-                      color:
-                          widget.closeIconColor ?? Colors.white.withAlpha(220),
-                    ),
-                    onPressed: () => _startSlideDownExit(
-                      reason: SnackBarClosedReason.dismiss,
-                    ),
-                  ),
-                ),
-            ],
+                  textScaler: MediaQuery.textScalerOf(context),
+                  textDirection: Directionality.of(context),
+                  maxLines: 1,
+                )..layout();
+                final needed = label.width + (showClose ? 44 : 0) + 52;
+                label.dispose();
+                if (constraints.maxWidth - needed < 140) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      message,
+                      Wrap(alignment: WrapAlignment.end, children: commands),
+                    ],
+                  );
+                }
+              }
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(child: message),
+                  if (commands.isNotEmpty) const SizedBox(width: 8),
+                  ...commands,
+                ],
+              );
+            },
           ),
         ),
       ),
