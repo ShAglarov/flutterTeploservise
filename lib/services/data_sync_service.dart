@@ -111,6 +111,7 @@ class DataSyncService {
   String? _appliedAccess;
   final _inFlightMsgIds = <String>{};
   final _processingQueue = _SyncOrder();
+  bool _unverifiedChange = false;
 
   static bool? _chatAccess(PermissionSnapshot rights) => !rights.isLoaded
       ? null
@@ -139,7 +140,11 @@ class DataSyncService {
     return _chatEpoch;
   }
 
-  Future<T> _serialize<T>(Future<T> Function() body, {Set<String> scopes = const {}}) {
+  Future<T> _serialize<T>(
+    Future<T> Function() body, {
+    Set<String> scopes = const {},
+    bool verifiesPermissions = false,
+  }) {
     final generation = _generation;
     return _processingQueue.run(scopes, () async {
       // Replay and live changes share ordering. Do not invalidate the
@@ -150,6 +155,15 @@ class DataSyncService {
       }
       if (generation != _generation || _batchAppliedController.isClosed) {
         throw StateError('Realtime session changed');
+      }
+      // A failed permission action releases both lanes. Do not let the next
+      // projection read cached grants or advance its cursor before a retry.
+      if (_unverifiedChange && !verifiesPermissions) {
+        final verified = await _ref.read(permissionStateProvider.notifier).verifyFromServer();
+        if (!verified || generation != _generation || _batchAppliedController.isClosed) {
+          throw StateError('Current permissions could not be confirmed');
+        }
+        _unverifiedChange = false;
       }
       return body();
     });
@@ -246,6 +260,7 @@ class DataSyncService {
     _chatSubscription = null;
     _starting = null;
     _appliedAccess = null;
+    _unverifiedChange = false;
     _knownProjections.clear();
     _processedMsgIds.clear();
     _inFlightMsgIds.clear();
@@ -261,13 +276,17 @@ class DataSyncService {
     try {
       final generation = _syncRepo.replayGeneration;
       final event = RealtimeDomainEvent.fromActionMap(actionData);
-      return await _serialize(() async {
-        if (generation != _syncRepo.replayGeneration) {
-          _recovery.add(null);
-          return false;
-        }
-        return _applyAction(actionData, event);
-      }, scopes: {event.entityType, ...event.affectedScopes});
+      return await _serialize(
+        () async {
+          if (generation != _syncRepo.replayGeneration) {
+            _recovery.add(null);
+            return false;
+          }
+          return _applyAction(actionData, event);
+        },
+        scopes: {event.entityType, ...event.affectedScopes},
+        verifiesPermissions: event.entityType == 'user_permission' && !event.isBulkReload,
+      );
     } catch (error, stack) {
       dev.log('Realtime apply failed', error: error, stackTrace: stack, name: 'SYNC');
       return false;
@@ -312,10 +331,11 @@ class DataSyncService {
            (await _syncRepo.getSyncCursor('realtime:scope:$scope') ?? 0) >= actionId)) {
         return true;
       }
-      if (generation != _generation ||
-          !await _ref.read(permissionStateProvider.notifier).verifyAfterChange()) {
-        return false;
-      }
+      if (generation != _generation) return false;
+      _unverifiedChange = true;
+      final verified = await _ref.read(permissionStateProvider.notifier).verifyAfterChange();
+      if (!verified || generation != _generation) return false;
+      _unverifiedChange = false;
     } else if (entityType == 'incident' &&
         event.action != RealtimeAction.delete &&
         event.entityData?['gis_pretrial_refresh'] == true) {

@@ -4,6 +4,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
@@ -18,6 +19,7 @@ import '../offline/fake_adapter.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
@@ -96,6 +98,7 @@ void main() {
   late FakeAdapter server;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     db = AppDatabase.forTesting(NativeDatabase.memory());
     server = FakeAdapter();
     server.on(
@@ -110,6 +113,9 @@ void main() {
         dioProvider.overrideWithValue(fakeDio(server)),
         deviceIdServiceProvider.overrideWithValue(device),
         permissionStateProvider.overrideWith(_Permissions.new),
+        offlineAuthVaultProvider.overrideWithValue(OfflineAuthVaultService(
+          read: (_) async => null, write: (_, _) async {}, delete: (_) async {},
+        )),
       ],
     );
     repo = container.read(syncRepositoryProvider);
@@ -413,7 +419,16 @@ void main() {
     expect((await cache.getRecord('payment_document', '8'))?['total_paid'], 17);
   });
 
+  void confirmPermissions() {
+    final grants = container.read(permissionStateProvider).permissions;
+    server.on('GET', '/api/v1/permissions/me', (_) => FakeReply(200, {
+      'version': 1,
+      'permissions': {...grants, PermissionKey.accountRead: false},
+    }));
+  }
+
   test('Событие v3 не обходит ожидающую смену прав из action_sync', () async {
+    confirmPermissions();
     final started = Completer<void>();
     final release = Completer<void>();
     await cache.markWarmed('payment_documents');
@@ -449,6 +464,63 @@ void main() {
     await applied.timeout(const Duration(seconds: 3));
     await Future<void>.delayed(Duration.zero);
     expect(events, ['payment_document', 'user_permission', 'incident']);
+    expect(server.calls.where((call) => call == 'GET /api/v1/permissions/me'), hasLength(1));
+    expect(container.read(permissionCheckProvider), PermissionCheck.confirmed);
+    expect(container.read(permissionStateProvider).version, 1);
+    expect(container.read(permissionStateProvider).hasPermission(PermissionKey.accountRead), isFalse);
+  });
+
+  test('После отказа проверки прав v3 не применяет старый снимок до повтора', () async {
+    server.on('GET', '/api/v1/permissions/me', (_) => const FakeReply(503));
+    server.on('GET', '/api/v1/incidents/5', (_) => const FakeReply(200, {'id': 5}));
+    final events = <String>[];
+    final sub = container.read(realtimeEventBusProvider).all.listen((e) => events.add(e.entityType));
+    addTearDown(sub.cancel);
+    await sync.start();
+    final message = {
+      'msg_id': 'change',
+      'type': 'action_sync',
+      'data': {'id': 102, 'entity_type': 'user_permission', 'entity_id': 1, 'action_type': 'update'},
+    };
+    Future<void> applyIncident() => sync.applyCommittedScopes(
+      {'incident'},
+      entityIds: {'incident': {'5'}},
+      actionHead: 102,
+      recovery: false,
+    );
+    ws.input.add(message);
+    await expectLater(applyIncident(), throwsStateError);
+    expect(await sync.applied.future, isFalse);
+    expect(container.read(permissionCheckProvider), PermissionCheck.failed);
+    expect(ws.ackRequests, isEmpty);
+    expect(events, isEmpty);
+    expect(server.calls, isNot(contains('GET /api/v1/incidents/5')));
+    expect(await repo.getSyncCursor('realtime:row:user_permission:1'), isNull);
+    expect(await repo.getSyncCursor('realtime:row:incident:5'), isNull);
+
+    confirmPermissions();
+    ws.input.add(message);
+    await applyIncident();
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(permissionCheckProvider), PermissionCheck.confirmed);
+    expect(ws.ackRequests, ['change']);
+    expect(events, ['user_permission', 'incident']);
+    expect(await repo.getSyncCursor('realtime:row:user_permission:1'), 102);
+  });
+
+  test('Без повтора WS следующий пакет v3 требует свежего подтверждения один раз', () async {
+    server.on('GET', '/api/v1/permissions/me', (_) => const FakeReply(503));
+    expect(await sync.processAction({
+      'id': 102, 'entity_type': 'user_permission', 'entity_id': 1, 'action_type': 'update',
+    }), isFalse);
+    confirmPermissions();
+    for (final head in [103, 104]) {
+      await sync.applyCommittedScopes({'action_log'}, actionHead: head, recovery: false);
+    }
+    expect(server.calls.where((call) => call == 'GET /api/v1/permissions/me'), hasLength(2));
+    expect(container.read(permissionCheckProvider), PermissionCheck.confirmed);
+    expect(container.read(permissionStateProvider).hasPermission(PermissionKey.accountRead), isFalse);
+    expect(await repo.getSyncCursor('realtime:row:user_permission:1'), isNull);
   });
 
   test(
