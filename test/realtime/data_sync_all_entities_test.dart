@@ -4,11 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
@@ -29,6 +31,12 @@ void main() {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     container = ProviderContainer(
       overrides: [
+        permissionStateProvider.overrideWithBuild(
+          (_, _) => const PermissionSnapshot(isLoaded: true, permissions: {
+            PermissionKey.incidentRead: true,
+            PermissionKey.incidentCommentRead: true,
+          }),
+        ),
         databaseProvider.overrideWithValue(db),
         deviceIdServiceProvider.overrideWithValue(_StubDeviceIdService()),
       ],

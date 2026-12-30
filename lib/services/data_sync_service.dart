@@ -112,6 +112,33 @@ class DataSyncService {
   final _inFlightMsgIds = <String>{};
   final _processingQueue = _SyncOrder();
 
+  static bool? _chatAccess(PermissionSnapshot rights) => !rights.isLoaded
+      ? null
+      : rights.hasPermission(PermissionKey.incidentRead) &&
+          rights.hasPermission(PermissionKey.incidentCommentRead);
+
+  // Отзыв и повторная выдача во время одного GET также делают ответ старым.
+  // Изменения других прав на работу чата не влияют.
+  int _chatEpoch = 0;
+  ProviderSubscription<bool?>? _chatSubscription;
+
+  int _watchChatAccess() {
+    if (_chatSubscription != null) return _chatEpoch;
+    final store = _ref.read(offlineCacheStoreProvider);
+    _chatSubscription = _ref.listen(permissionStateProvider.select(_chatAccess), (before, after) {
+      _chatEpoch++;
+      if (before == true) {
+        // Перехватчик Dio сохраняет GET ещё до возврата в сервис. Сразу
+        // аннулируем токен HTTP и незавершённые страницы /sync/bootstrap.
+        _syncRepo.invalidateSnapshot('incident_comment');
+        unawaited(store.invalidateHttpByPathPrefix('/incidents').catchError((Object error) {
+          dev.log('Ошибка удаления кэша инцидентов', error: error.runtimeType, name: 'SYNC');
+        }));
+      }
+    });
+    return _chatEpoch;
+  }
+
   Future<T> _serialize<T>(Future<T> Function() body, {Set<String> scopes = const {}}) {
     final generation = _generation;
     return _processingQueue.run(scopes, () async {
@@ -215,6 +242,8 @@ class DataSyncService {
 
   void stop() {
     _generation++;
+    _chatSubscription?.close();
+    _chatSubscription = null;
     _starting = null;
     _appliedAccess = null;
     _knownProjections.clear();
@@ -292,8 +321,40 @@ class DataSyncService {
       event = await _readGisIncidentAction(incidentId, actionData);
     }
 
+    int? chatEpoch;
+    if (!event.isBulkReload && scope == 'incident_comment') {
+      // WS может прийти до загрузки профиля. Ждём вне транзакции Drift.
+      if (!_ref.read(permissionStateProvider).isLoaded) {
+        await _ref.read(permissionStateProvider.notifier).ensureLoaded();
+        if (generation != _generation) return false;
+      }
+      final allowed = _chatAccess(_ref.read(permissionStateProvider));
+      if (allowed == null) return false;
+      // Запрет не блокирует следующие записи журнала. Не отмечаем комментарий
+      // как установленный и не передаём его текст даже через шину событий.
+      if (!allowed) return true;
+      chatEpoch = _watchChatAccess();
+    } else if (entityType == 'incident' && event.entityData?['last_comment'] != null) {
+      if (_chatAccess(_ref.read(permissionStateProvider)) == true) {
+        chatEpoch = _watchChatAccess();
+      } else {
+        // Карточка и последнее сообщение в ней имеют разные права чтения.
+        event = RealtimeDomainEvent.fromActionMap({
+          ...actionData,
+          'entity_data': Map<String, dynamic>.of(event.entityData!)..remove('last_comment'),
+        });
+      }
+    }
+
+    void ensureChatCurrent() {
+      if (chatEpoch != null && chatEpoch != _chatEpoch) {
+        throw const SnapshotSuperseded('incident_comment');
+      }
+    }
+
     final actionType = event.rawAction;
     final entityData = event.entityData;
+    void Function()? notifyComment;
     final changed = await _syncRepo.transaction(() async {
       if (generation != _generation) throw StateError('Stale session');
       if (durable) {
@@ -326,6 +387,7 @@ class DataSyncService {
         }
       }
       if (!event.isBulkReload) {
+        ensureChatCurrent();
         _syncRepo.invalidateSnapshot(scope);
         if (scope.endsWith('_photo')) {
           _syncRepo.invalidateSnapshot(scope.substring(0, scope.length - '_photo'.length));
@@ -342,7 +404,12 @@ class DataSyncService {
         final paths = <String>{};
         _pendingHttpPaths = paths;
         try {
-          await _applyEntity(entityType, actionType, entityIdRaw, entityData, event);
+          if (scope == 'incident_comment') {
+            notifyComment = await _handleComment(actionType, entityIdRaw, entityData);
+            await _invalidateHttp('/incidents');
+          } else {
+            await _applyEntity(entityType, actionType, entityIdRaw, entityData, event);
+          }
           await _ref.read(offlineCacheStoreProvider).invalidateHttpPrefixes(paths);
         } finally {
           _pendingHttpPaths = null;
@@ -360,11 +427,14 @@ class DataSyncService {
         await _syncRepo.updateSyncCursor(rowKey ?? recentKey, actionId);
         await _syncRepo.updateSyncCursor(SyncService.cursorKey, actionId);
       }
+      ensureChatCurrent();
       return true;
     });
     if (generation != _generation) return false;
     if (durable) syncCursorFromHttp(actionId);
     if (changed) {
+      if (chatEpoch != null && chatEpoch != _chatEpoch) return true;
+      notifyComment?.call();
       if (_batchMode) _batchAppliedCount++;
       _publishBusEvent(_enrichPublishedEvent(entityType, entityIdRaw, entityData, event));
     }
@@ -455,11 +525,6 @@ class DataSyncService {
         for (final prefix in realtimeHttpPrefixes(entityType)) {
           await _invalidateHttp(prefix);
         }
-        break;
-      case 'incident_comment':
-      case 'comment':
-        await _handleComment(actionType, entityIdRaw, entityData);
-        await _invalidateHttp('/incidents');
         break;
       case 'incident_attachment':
         await _invalidateHttp('/incidents');
@@ -1088,9 +1153,13 @@ class DataSyncService {
     void Function()? onInvalidated,
   }) async {
     final generation = _generation;
+    int? chatEpoch;
     void ensureActive() {
       if (generation != _generation || _batchAppliedController.isClosed) {
         throw StateError('Stale recovery');
+      }
+      if (chatEpoch != null && chatEpoch != _chatEpoch) {
+        throw const SnapshotSuperseded('incident_comment');
       }
     }
 
@@ -1173,6 +1242,15 @@ class DataSyncService {
     ensureActive();
     final permissions = _ref.read(permissionStateProvider);
     if (!permissions.isLoaded) throw StateError('Permissions unavailable during recovery');
+    final canReadChat = _chatAccess(permissions) == true;
+    if (chat) {
+      chatEpoch = _watchChatAccess();
+      // Старый манифест не разрешает повторно прогревать закрытый раздел.
+      if (!canReadChat && known.remove(OfflineCollections.incidentComment)) {
+        await store.purgeRevoked({OfflineCollections.incidentComment});
+        ensureActive();
+      }
+    }
     // Snapshot watermark and action ids share the v2 namespace. Never compare
     // a v3 sequence to an ActionLog id.
     var watermark = actionHead ?? _lastWSActionLogId;
@@ -1259,10 +1337,9 @@ class DataSyncService {
             : target.map(int.tryParse).whereType<int>().where((id) => id > 0).toSet();
         await pool.each(parents, (id) async {
           final scope = 'incident_comment:$id';
-          var unavailable =
-              !permissions.hasPermission(PermissionKey.incidentCommentRead) ||
-              !permissions.hasPermission(PermissionKey.incidentRead);
+          var unavailable = !canReadChat;
           for (var attempt = 0; !unavailable; attempt++) {
+            ensureActive();
             final version = _syncRepo.snapshotVersion(scope);
             final List<IncidentComment> comments;
             try {
@@ -1273,18 +1350,23 @@ class DataSyncService {
               break;
             }
             ensureActive();
-            final applied = await _syncRepo.applySnapshotIfCurrent(
-              scope, version, () => _syncRepo.replaceChatHistory(id, comments),
-            );
+            final applied = await _syncRepo.applySnapshotIfCurrent(scope, version, () async {
+              ensureActive();
+              await _syncRepo.replaceChatHistory(id, comments);
+              ensureActive();
+            });
             if (applied) break;
             // Если во время GET пришло подтверждение POST, перечитаем только этот чат.
             if (attempt > 0) throw SnapshotSuperseded(scope);
           }
           if (unavailable) {
-            ensureActive();
-            await _syncRepo.replaceChatHistory(id, const [], unavailable: true);
+            await _syncRepo.transaction(() async {
+              ensureActive();
+              await _syncRepo.replaceChatHistory(id, const [], unavailable: true);
+              ensureActive();
+            });
           }
-          rows.add('realtime:chat:$id');
+          if (canReadChat) rows.add('realtime:chat:$id');
         });
       }
     }
@@ -1756,7 +1838,10 @@ class DataSyncService {
     }
   }
 
-  Future<void> _handleComment(String actionType, dynamic entityId, Map<String, dynamic>? entityData) async {
+  // Счётчик и отметка прочтения допустимы только после фиксации данных и курсора.
+  Future<void Function()?> _handleComment(
+    String actionType, dynamic entityId, Map<String, dynamic>? entityData,
+  ) async {
     if (actionType == 'delete') {
       final id = _parseInt(entityId) ?? _parseInt(entityData?['id']);
       if (id != null && id > 0) {
@@ -1765,12 +1850,15 @@ class DataSyncService {
         if (affectedIncidentId == null && incId != null) {
           _syncRepo.invalidateSnapshot('incident_comment:$incId');
         }
-        if (incId != null && (_ref.read(unreadCountsProvider)[incId] ?? 0) > 0) {
-          _ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
+        if (incId != null) {
+          return () {
+            if ((_ref.read(unreadCountsProvider)[incId] ?? 0) > 0) {
+              _ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
+            }
+          };
         }
-        _fireRefreshIfNotBatch();
       }
-      return;
+      return null;
     }
 
     if (entityData != null) {
@@ -1778,14 +1866,12 @@ class DataSyncService {
         final comment = IncidentComment.fromJson(entityData);
         _syncRepo.invalidateSnapshot('incident_comment:${comment.incidentId}');
         await _syncRepo.upsertComments(comment.incidentId, [comment]);
-        _fireRefreshIfNotBatch();
-
         if (actionType == 'create' && !comment.isSystemMessage) {
           // При восстановлении сессии WS может опередить загрузку /users/me.
           final myId = _ref.read(offlineIdentityProvider).user ?? _ref.read(currentUserIdProvider);
           final isFromOtherStaff = myId != null && comment.userId != null && comment.userId != myId;
           if (isFromOtherStaff || comment.residentId != null || comment.isWhatsappComment) {
-            _ref.read(unreadCountsProvider.notifier).handleIncomingComment(comment.incidentId);
+            return () => _ref.read(unreadCountsProvider.notifier).handleIncomingComment(comment.incidentId);
           }
         }
       } catch (e) {
@@ -1793,6 +1879,7 @@ class DataSyncService {
         rethrow;
       }
     }
+    return null;
   }
 
   Future<void> _handlePhoto(
