@@ -158,9 +158,19 @@ class WhatsappBroadcastService {
         'limit': limit,
       },
     );
-    return WhatsappRecipientsPage.fromJson(
-      (resp.data as Map).cast<String, dynamic>(),
-    );
+    final data = (resp.data as Map).cast<String, dynamic>();
+    if (requireFresh) {
+      final rows = data['items'];
+      if (int.tryParse('${data['total']}') == null ||
+          rows is! List ||
+          rows.any((r) => r is! Map ||
+              int.tryParse('${r['account_id']}') == null ||
+              (locationId != null &&
+                  int.tryParse('${r['location_id']}') != locationId))) {
+        throw const FormatException('Не удалось проверить получателей');
+      }
+    }
+    return WhatsappRecipientsPage.fromJson(data);
   }
 
   Future<WhatsappMonthlyReport> fetchMonthlyReport({
@@ -204,6 +214,13 @@ class WhatsappBroadcastService {
         });
   }
 
+  // An omitted account_ids means all matching accounts on the server.
+  static void _validateSelection(List<int>? ids) {
+    if (ids != null && (ids.isEmpty || ids.any((id) => id <= 0))) {
+      throw ArgumentError('Выберите получателей рассылки');
+    }
+  }
+
   Future<WhatsappPreviewResponse> previewCampaign({
     required String messageTemplate,
     String? greetingTemplate,
@@ -237,6 +254,7 @@ class WhatsappBroadcastService {
     bool? allowGisOwnerMatchWithoutConsent,
     int sampleLimit = 5,
   }) async {
+    _validateSelection(accountIds);
     final resp = await _dio.post(
       '/whatsapp/campaigns/preview',
       data: {
@@ -249,8 +267,7 @@ class WhatsappBroadcastService {
           'collect_fields': collectFields,
         'include_extra_phones': includeExtraPhones,
         'sample_limit': sampleLimit,
-        if (accountIds != null && accountIds.isNotEmpty)
-          'account_ids': accountIds,
+        'account_ids': ?accountIds,
         'only_debtors': onlyDebtors,
         'only_not_sent_this_month': onlyNotSentThisMonth,
         'only_missing_dossier': onlyMissingDossier,
@@ -323,6 +340,7 @@ class WhatsappBroadcastService {
     String? previewToken,
     bool startImmediately = true,
   }) async {
+    _validateSelection(accountIds);
     final resp = await _dio.post(
       '/whatsapp/campaigns',
       data: {
@@ -335,8 +353,7 @@ class WhatsappBroadcastService {
         if (collectFields != null && collectFields.isNotEmpty)
           'collect_fields': collectFields,
         'include_extra_phones': includeExtraPhones,
-        if (accountIds != null && accountIds.isNotEmpty)
-          'account_ids': accountIds,
+        'account_ids': ?accountIds,
         'only_debtors': onlyDebtors,
         'only_not_sent_this_month': onlyNotSentThisMonth,
         'only_missing_dossier': onlyMissingDossier,

@@ -7,7 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../database/offline_identity.dart';
+import '../models/announcement_audience.dart';
 import '../models/permission_key.dart';
+import '../services/announcement_recipients.dart';
 import '../models/pulse_review.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/pulse_review_service.dart';
@@ -76,6 +79,8 @@ class WhatsappBroadcastScreen extends ConsumerStatefulWidget {
   final int? initialLocationId;
   final int? initialBoilerHouseId;
   final List<int>? initialAccountIds;
+  final AnnouncementAudience? announcementAudience;
+  final bool Function()? announcementIsCurrent;
   final double? initialDebtMin;
   final double? initialDebtMax;
 
@@ -86,6 +91,8 @@ class WhatsappBroadcastScreen extends ConsumerStatefulWidget {
     this.initialLocationId,
     this.initialBoilerHouseId,
     this.initialAccountIds,
+    this.announcementAudience,
+    this.announcementIsCurrent,
     this.initialDebtMin,
     this.initialDebtMax,
   });
@@ -173,6 +180,22 @@ class _WhatsappBroadcastScreenState
   bool _togglingGisDirect = false;
 
   final _sessionGeneration = TenantService.sessionGeneration;
+  final _audienceRevision = ValueNotifier<int>(0);
+  bool get _fromEditor => widget.announcementAudience != null;
+  bool get _restricted => widget.announcementAudience?.restricted == true;
+  late final OfflineIdentity _owner;
+
+  bool get _currentOwner => mounted &&
+      _sessionGeneration == TenantService.sessionGeneration &&
+      _owner == ref.read(offlineIdentityProvider) &&
+      (widget.announcementIsCurrent?.call() ?? true);
+
+  bool get _canCompose {
+    if (!_currentOwner) return false;
+    return _canReadRecipients &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.announcementCreate);
+  }
+
   final _gisPolicy = ValueNotifier<_GisPolicy>((enabled: false, version: null));
   PulseReviewSummary? _pulseReviewSummary;
   bool _pulseReviewQueueOpen = false;
@@ -225,6 +248,7 @@ class _WhatsappBroadcastScreenState
     final now = DateTime.now();
     _selectedMonth =
         '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}';
+    _owner = ref.read(offlineIdentityProvider);
     _draftTitle = widget.initialTitle;
     _draftMessage = widget.initialMessage;
     _locationId = widget.initialLocationId;
@@ -237,16 +261,31 @@ class _WhatsappBroadcastScreenState
     if (_debtMax != null) {
       _debtMaxCtrl.text = _formatNumInput(_debtMax!);
     }
-    if (widget.initialAccountIds != null &&
+    if (!_fromEditor && widget.initialAccountIds != null &&
         widget.initialAccountIds!.isNotEmpty) {
       _selectAllFiltered = false;
       _selectedAccounts.addEntries(widget.initialAccountIds!.map((id) => MapEntry(id, null)));
     }
 
     ref.listenManual(
-      permissionStateProvider.select((p) => p.hasPermission(PermissionKey.announcementRead)),
-      (_, _) => _loadRecipients(),
+      permissionStateProvider.select((p) => (
+        p.isLoaded,
+        _fromEditor ? p.version : null,
+        p.hasPermission(PermissionKey.scopeAllObjects),
+        p.hasPermission(PermissionKey.announcementRead),
+        p.hasPermission(PermissionKey.announcementCreate),
+      )),
+      (_, _) {
+        _audienceRevision.value++;
+        _loadRecipients();
+      },
     );
+    ref.listenManual(tenantSessionProvider, (_, _) => _audienceRevision.value++);
+    ref.listenManual(offlineIdentityProvider, (_, _) => _audienceRevision.value++);
+    ref.listenManual(isOfflineProvider, (_, _) {
+      _audienceRevision.value++;
+      if (_restricted) _loadRecipients();
+    });
     _loadInitialData();
     _dialogsPollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
       if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
@@ -285,6 +324,8 @@ class _WhatsappBroadcastScreenState
           _loadMonthlyReport(silent: true);
         }
         if (campaign ||
+            (_restricted && (changed('saved_location') ||
+                changed('management_company') || changed('boiler_house'))) ||
             changed('whatsapp_settings') ||
             changed('account') ||
             changed('payment_document')) {
@@ -304,6 +345,7 @@ class _WhatsappBroadcastScreenState
 
   @override
   void dispose() {
+    _audienceRevision.dispose();
     _gisPolicy.dispose();
     _searchDebounce?.cancel();
     _monthlySearchDebounce?.cancel();
@@ -876,11 +918,16 @@ class _WhatsappBroadcastScreenState
   int _versionRecipients = 0;
   Future<void> _loadRecipients({bool silent = false, WhatsappDraft? review}) async {
     final version = ++_versionRecipients;
-    if (!_canReadRecipients) {
+    if (_restricted) _audienceRevision.value++;
+    if (!_currentOwner || !_canReadRecipients ||
+        (_restricted && ref.read(isOfflineProvider))) {
       setState(() {
         _recipientsPage = null;
         _recipientsLoading = false;
-        _recipientsError = 'Нет доступа к списку получателей';
+        _selectedAccounts.clear();
+        _recipientsError = _restricted && ref.read(isOfflineProvider)
+            ? 'Подключитесь к сети, чтобы проверить получателей объявления'
+            : 'Нет доступа к списку получателей';
       });
       return;
     }
@@ -891,31 +938,48 @@ class _WhatsappBroadcastScreenState
       });
       return;
     }
-    if (!silent) {
+    if (!silent || _restricted) {
       setState(() {
         _recipientsLoading = true;
         _recipientsError = null;
+        if (_restricted) _recipientsPage = null;
       });
     }
     try {
-      final page =
-          await ref.read(whatsappBroadcastServiceProvider).fetchRecipients(
-                requireFresh: review != null,
-                onlyWithPhone: _onlyWithPhone,
-                onlyDebtors: _onlyDebtors,
-                onlyNotSentThisMonth: _onlyNotSentThisMonth,
-                onlyMissingDossier: _onlyMissingDossier,
-                debtMin: _debtMin,
-                debtMax: _debtMax,
-                boilerHouseId: _boilerHouseId,
-                locationId: _locationId,
-                search: _searchCtrl.text.trim(),
-                sortBy: _sortBy,
-                limit: 250,
-              );
-      if (!mounted || version != _versionRecipients) return;
+      final service = ref.read(whatsappBroadcastServiceProvider);
+      bool current() => _currentOwner && version == _versionRecipients &&
+          _canReadRecipients && (!_restricted || !ref.read(isOfflineProvider));
+      Future<WhatsappRecipientsPage> fetch(int? locationId, int skip) =>
+          service.fetchRecipients(
+            requireFresh: _restricted || review != null,
+            onlyWithPhone: _onlyWithPhone,
+            onlyDebtors: _onlyDebtors,
+            onlyNotSentThisMonth: _onlyNotSentThisMonth,
+            onlyMissingDossier: _onlyMissingDossier,
+            debtMin: _debtMin,
+            debtMax: _debtMax,
+            boilerHouseId: _boilerHouseId,
+            locationId: locationId,
+            search: _searchCtrl.text.trim(),
+            sortBy: _sortBy,
+            skip: skip,
+            limit: 250,
+          );
+      final page = _restricted
+          ? await announcementRecipients(
+              widget.announcementAudience!,
+              fetch: fetch,
+              current: current,
+            )
+          : await fetch(_locationId, 0);
+      if (!current()) return;
       setState(() {
         _recipientsPage = page;
+        if (_restricted) {
+          final allowed = page.items.where(_canSelectAccount)
+              .map((item) => item.accountId).toSet();
+          _selectedAccounts.removeWhere((id, _) => !allowed.contains(id));
+        }
         for (final item in page.items) {
           if (_selectedAccounts.containsKey(item.accountId)) {
             _selectedAccounts[item.accountId] = item;
@@ -947,7 +1011,10 @@ class _WhatsappBroadcastScreenState
       if (!mounted || version != _versionRecipients) return;
       setState(() {
         _recipientsLoading = false;
-        _recipientsError = isNetworkError(e)
+        if (_restricted) _selectedAccounts.clear();
+        _recipientsError = _restricted && isNetworkError(e)
+            ? 'Связь прервана. Заново проверьте получателей объявления.'
+            : isNetworkError(e)
             ? 'Список по этим фильтрам ещё не сохранён. Обновите его при подключении.'
             : detail ?? humanizeError(e);
       });
@@ -955,11 +1022,14 @@ class _WhatsappBroadcastScreenState
       if (!mounted || version != _versionRecipients) return;
       setState(() {
         _recipientsLoading = false;
+        if (_restricted) _selectedAccounts.clear();
         _recipientsError = 'Ошибка загрузки: $e';
       });
     }
   }
 
+  // A just-created campaign may not be visible in the history GET yet.
+  final _campaignReceipts = <int, WhatsappCampaignItem>{};
   int _versionCampaigns = 0;
   Future<void> _loadCampaigns({bool silent = false}) async {
     final version = ++_versionCampaigns;
@@ -972,9 +1042,12 @@ class _WhatsappBroadcastScreenState
     try {
       final list =
           await ref.read(whatsappBroadcastServiceProvider).listCampaigns();
-      if (!mounted || version != _versionCampaigns) return;
+      if (!_currentOwner || version != _versionCampaigns) return;
       setState(() {
-        _campaigns = list;
+        for (final item in list) {
+          _campaignReceipts.remove(item.id);
+        }
+        _campaigns = [..._campaignReceipts.values.toList().reversed, ...list];
         _campaignsLoading = false;
         _campaignsError = null;
       });
@@ -1047,6 +1120,7 @@ class _WhatsappBroadcastScreenState
   void _scheduleReloadRecipients() {
     _searchDebounce?.cancel();
     ++_versionRecipients;
+    if (_restricted) _audienceRevision.value++;
     setState(() => _recipientsLoading = true);
     _searchDebounce = Timer(const Duration(milliseconds: 320), () {
       if (mounted) _loadRecipients();
@@ -1381,8 +1455,10 @@ class _WhatsappBroadcastScreenState
     }
   }
 
-  bool get _canReadRecipients =>
-      ref.read(permissionStateProvider).hasPermission(PermissionKey.announcementRead);
+  bool get _canReadRecipients {
+    final rights = ref.read(permissionStateProvider);
+    return rights.isLoaded && rights.hasPermission(PermissionKey.announcementRead);
+  }
 
   bool get _canSyncPhones =>
       _sessionGeneration == TenantService.sessionGeneration &&
@@ -1979,6 +2055,7 @@ class _WhatsappBroadcastScreenState
 
   Future<void> _onToggleRecipientCheckbox(WhatsappRecipientItem item, bool checked) async {
     if (!_canSelectAccount(item) || _recipientsLoading) return;
+    if (_restricted && _recipientsPage?.items.contains(item) != true) return;
     if (_selectAllFiltered && !checked) {
       final page = _recipientsPage;
       if (page == null) return;
@@ -2292,7 +2369,8 @@ class _WhatsappBroadcastScreenState
   }
 
   Future<void> _openComposerForMonthlyMissing(List<int> accountIds) async {
-    if (accountIds.isEmpty) return;
+    if (_restricted || accountIds.isEmpty || !_canCompose) return;
+    final revision = _audienceRevision.value;
     final monthLabel = _monthlyReport?.monthLabel ?? _selectedMonth;
     final created = await showModalBottomSheet<WhatsappCampaignItem>(
       context: context,
@@ -2305,10 +2383,14 @@ class _WhatsappBroadcastScreenState
         gisPolicy: _gisPolicy,
         refreshPolicy: _refreshGisPolicy,
         sessionGeneration: _sessionGeneration,
+        audienceRevision: _audienceRevision,
+        initialRevision: revision,
+        canCompose: () => _canCompose,
+        currentOwner: () => _currentOwner,
         initialTitle: 'Доотправка за $monthLabel (${accountIds.length} абон.)',
         initialMessage: _draftMessage,
         initialInstantMode: false,
-        accountIds: accountIds,
+        accountIds: List.unmodifiable(accountIds),
         onlyDebtors: false,
         onlyNotSentThisMonth: false,
         expectedRecipientsCount: accountIds.length,
@@ -2316,7 +2398,7 @@ class _WhatsappBroadcastScreenState
             'Не получали в $monthLabel (${accountIds.length} Л/С)',
       ),
     );
-    if (created != null && mounted) {
+    if (created != null && mounted && _currentOwner && _canReadRecipients) {
       setState(() => _activeTab = 'campaigns');
       _toast(
         created.dryRun
@@ -2343,15 +2425,26 @@ class _WhatsappBroadcastScreenState
 
     if (_recipientsLoading || _recipientsError != null) return;
     if (selective && _hiddenSelection.isNotEmpty && !await _reviewSelected(beforePreview: true)) return;
-    if (!mounted || _sessionGeneration != TenantService.sessionGeneration) return;
-    final selectedIds = selective ? _selectedAccounts.keys.toList() : null;
-    if (selective && (selectedIds == null || selectedIds.isEmpty)) {
+    if (!mounted || !_canCompose || _recipientsLoading || _recipientsError != null ||
+        _hasInvalidDebtRange || selective == _selectAllFiltered) {
+      return;
+    }
+    final verified = _restricted
+        ? _recipientsPage?.items.where(_canSelectAccount)
+            .map((item) => item.accountId).toSet() ?? <int>{}
+        : null;
+    if (verified != null && !verified.containsAll(_selectedAccounts.keys)) {
+      _toast('Обновите список получателей объявления', AppTheme.orange(context));
+      return;
+    }
+    final ids = selective ? _selectedAccounts.keys : verified;
+    final selectedIds = ids == null ? null : List<int>.unmodifiable(ids);
+    if (selectedIds != null && selectedIds.isEmpty) {
       _toast('Выберите хотя бы одного абонента', AppTheme.orange(context));
       return;
     }
 
-    final expectedCount =
-        selective ? selectedIds!.length : _eligibleCount;
+    final expectedCount = selectedIds?.length ?? _eligibleCount;
     if (expectedCount <= 0) {
       _toast(
         'Нет абонентов с указанным телефоном по выбранным фильтрам',
@@ -2368,6 +2461,8 @@ class _WhatsappBroadcastScreenState
             instantMode: instantMode,
           );
 
+    final explicit = selectedIds != null;
+    final revision = _audienceRevision.value;
     final created = await showModalBottomSheet<WhatsappCampaignItem>(
       context: context,
       isScrollControlled: true,
@@ -2379,26 +2474,34 @@ class _WhatsappBroadcastScreenState
         gisPolicy: _gisPolicy,
         refreshPolicy: _refreshGisPolicy,
         sessionGeneration: _sessionGeneration,
+        audienceRevision: _audienceRevision,
+        initialRevision: revision,
+        canCompose: () => _canCompose,
+        currentOwner: () => _currentOwner,
+        fromEditor: _fromEditor,
         initialTitle: defaultTitle,
         initialMessage: _draftMessage,
         initialInstantMode: instantMode,
         accountIds: selectedIds,
-        onlyDebtors: selective ? false : _onlyDebtors,
-        onlyNotSentThisMonth: selective ? false : _onlyNotSentThisMonth,
-        onlyMissingDossier: selective ? false : _onlyMissingDossier,
-        debtMin: selective ? null : _debtMin,
-        debtMax: selective ? null : _debtMax,
-        boilerHouseId: selective ? null : _boilerHouseId,
-        locationId: selective ? null : _locationId,
-        search: selective ? null : _searchCtrl.text.trim(),
+        onlyDebtors: explicit ? false : _onlyDebtors,
+        onlyNotSentThisMonth: explicit ? false : _onlyNotSentThisMonth,
+        onlyMissingDossier: explicit ? false : _onlyMissingDossier,
+        debtMin: explicit ? null : _debtMin,
+        debtMax: explicit ? null : _debtMax,
+        boilerHouseId: explicit ? null : _boilerHouseId,
+        locationId: explicit ? null : _locationId,
+        search: explicit ? null : _searchCtrl.text.trim(),
         expectedRecipientsCount: _needsPhonePreview ? null : expectedCount,
         filterDescription: _buildFilterSummary(selective: selective),
       ),
     );
 
-    if (created != null && mounted) {
+    if (created != null && mounted && _currentOwner && _canReadRecipients) {
       setState(() {
         _activeTab = 'campaigns';
+        _campaignStatusFilter = 'all';
+        _campaignReceipts[created.id] = created;
+        _campaigns = [created, ..._campaigns.where((c) => c.id != created.id)];
         if (!_selectAllFiltered) {
           _selectedAccounts.clear();
         }
@@ -2411,7 +2514,8 @@ class _WhatsappBroadcastScreenState
                 : 'Безопасная рассылка «${created.title}» поставлена в очередь (${created.totalCount} адр.)'),
         created.dryRun ? AppTheme.accent(context) : _kWaDarkGreen,
       );
-      await _loadCampaigns();
+      _syncCampaignPolling();
+      await _loadCampaigns(silent: true);
     }
   }
 
@@ -2443,6 +2547,10 @@ class _WhatsappBroadcastScreenState
   }
 
   String _buildFilterSummary({required bool selective}) {
+    if (_restricted) {
+      final count = selective ? _selectedAccounts.length : _eligibleCount;
+      return '${widget.announcementAudience!.label} · выбрано ЛС: $count';
+    }
     if (selective) {
       return 'Выбрано лицевых счетов — ${_selectedAccounts.length}';
     }
@@ -2562,6 +2670,14 @@ class _WhatsappBroadcastScreenState
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
+    ref.watch(tenantSessionProvider);
+    ref.watch(offlineIdentityProvider);
+    if (_fromEditor && (!_currentOwner || !_canReadRecipients)) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Рассылки WhatsApp')),
+        body: const Center(child: Text('Проверьте права и откройте объявление заново')),
+      );
+    }
     final canCreate = perms.hasPermission(PermissionKey.announcementCreate);
     final canEditPhone = perms.hasPermission(PermissionKey.accountUpdate);
     final activeCount = _campaigns.where((c) => c.isActive).length;
@@ -3167,6 +3283,13 @@ class _WhatsappBroadcastScreenState
                 child: _buildSessionBanner(canCreate: canCreate),
               ),
             ),
+          if (_fromEditor)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Text('Объявление · ${widget.announcementAudience!.label}'),
+              ),
+            ),
           // ── Блок фильтров (объекты + диапазон долга + телефон + поиск) ──
           SliverToBoxAdapter(
             child: Padding(
@@ -3765,7 +3888,7 @@ class _WhatsappBroadcastScreenState
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (_boilerHouses.isNotEmpty)
+              if (!_restricted && _boilerHouses.isNotEmpty)
                 _scopeDropdown<int?>(
                   label: 'Котельная',
                   icon: Icons.local_fire_department_outlined,
@@ -3795,9 +3918,9 @@ class _WhatsappBroadcastScreenState
                     _loadRecipients();
                   },
                 ),
-              if (_locations.length >= houseMenuLimit)
+              if (!_restricted && _locations.length >= houseMenuLimit)
                 _houseFilter()
-              else if (filteredLocations.isNotEmpty)
+              else if (!_restricted && filteredLocations.isNotEmpty)
                 _scopeDropdown<int?>(
                   label: 'Дом',
                   icon: Icons.apartment_rounded,
@@ -7083,7 +7206,7 @@ class _WhatsappBroadcastScreenState
             ),
 
             // ── Баннер доотправки тем, кому не отправляли в этом месяце ──
-            if (canCreate && rep.notSentAccountIds.isNotEmpty) ...[
+            if (!_restricted && canCreate && rep.notSentAccountIds.isNotEmpty) ...[
               const SizedBox(height: 10),
               IosGlassCard(
                 tintColor: warningAccent,
@@ -8477,6 +8600,11 @@ class _WhatsappComposerSheet extends StatefulWidget {
   final Future<void> Function() refreshPolicy;
   final int sessionGeneration;
   final List<int>? accountIds;
+  final ValueListenable<int> audienceRevision;
+  final int initialRevision;
+  final bool Function() canCompose;
+  final bool Function() currentOwner;
+  final bool fromEditor;
   final bool onlyDebtors;
   final bool onlyNotSentThisMonth;
   final bool onlyMissingDossier;
@@ -8499,6 +8627,11 @@ class _WhatsappComposerSheet extends StatefulWidget {
     required this.refreshPolicy,
     required this.sessionGeneration,
     this.accountIds,
+    required this.audienceRevision,
+    required this.initialRevision,
+    required this.canCompose,
+    required this.currentOwner,
+    this.fromEditor = false,
     required this.onlyDebtors,
     this.onlyNotSentThisMonth = false,
     this.onlyMissingDossier = false,
@@ -8606,7 +8739,8 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   bool? _gisOverride;
   bool get _allowGisOwnerMatchWithoutConsent => _effectiveGis ?? _policy.enabled;
   bool get _useGreeting => !_isPayment && _effectiveSendMode == 'two_step' && _forceGreeting;
-  bool get _sameSession => widget.sessionGeneration == TenantService.sessionGeneration;
+  bool get _sameSession => widget.sessionGeneration == TenantService.sessionGeneration &&
+      widget.currentOwner();
 
   Timer? _previewDebounce;
 
@@ -8710,7 +8844,14 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     ('{{missing_dossier_fields}}', 'Недостающие поля досье'),
   ];
 
+  // The list is immutable for the lifetime of the sheet.
+  late final _recipientKey = widget.accountIds?.join(',');
+  bool get _validAudience => widget.initialRevision == widget.audienceRevision.value &&
+      widget.canCompose();
+
   Record get _currentPreviewKey => (
+    _recipientKey,
+    widget.audienceRevision.value,
     _campaignPurpose,
     _effectiveSendMode,
     _useGreeting,
@@ -8785,11 +8926,13 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     _instantMode = widget.initialInstantMode;
     _policy = widget.gisPolicy.value;
     widget.gisPolicy.addListener(_policyChanged);
+    widget.audienceRevision.addListener(_audienceChanged);
+    if (widget.fromEditor) _campaignPurpose = 'announcement';
     _titleCtrl = TextEditingController(text: widget.initialTitle);
     _msgCtrl = TextEditingController(
       text: widget.initialMessage?.trim().isNotEmpty == true
           ? widget.initialMessage!
-          : _templates.first.$2,
+          : widget.fromEditor ? _templates.last.$2 : _templates.first.$2,
     );
     _greetingCtrl = TextEditingController(text: _defaultGreeting);
     _refreshSessionStatus();
@@ -8811,6 +8954,17 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     _preview = null;
     _previewCheckedKey = null;
     _previewLoading = false;
+  }
+
+  static const _audienceError =
+      'Получатели или права изменились. Закройте окно и проверьте список заново.';
+
+  void _audienceChanged() {
+    if (!mounted) return;
+    setState(() {
+      _invalidatePreview();
+      _error = _audienceError;
+    });
   }
 
   void _policyChanged() {
@@ -8841,7 +8995,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
        (_effectiveSendMode != 'two_step' || _greetingCtrl.text.trim().isNotEmpty));
 
   bool get _canLaunch =>
-      _sameSession && !_sending && !_previewLoading && _hasPreviewText &&
+      _sameSession && _validAudience && !_sending && !_previewLoading && _hasPreviewText &&
       (!_isPayment || (_canPay && (_dryRun || _session?.isReady == true))) &&
       (_preview?.activeRecipients ?? 0) > 0 &&
       _previewCheckedKey == _currentPreviewKey && !_hasForbiddenCourtWords;
@@ -8861,6 +9015,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   void dispose() {
     _previewDebounce?.cancel();
     widget.gisPolicy.removeListener(_policyChanged);
+    widget.audienceRevision.removeListener(_audienceChanged);
     _titleCtrl.dispose();
     _paymentTitleCtrl.dispose();
     _msgCtrl.dispose();
@@ -8887,6 +9042,8 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       _invalidatePreview();
       _error = !_sameSession
           ? 'Сеанс изменился. Откройте рассылку заново.'
+          : !_validAudience
+              ? _audienceError
           : _isPayment && !_canPay
               ? 'Нужны права на рассылки и создание лицевых счетов.'
           : !_hasPreviewText
@@ -8930,6 +9087,18 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 allowGisOwnerMatchWithoutConsent: _effectiveGis,
               );
       if (!mounted || version != _previewVersion || !_sameSession) return;
+      if (!_validAudience) {
+        _audienceChanged();
+        return;
+      }
+      if (widget.fromEditor && widget.accountIds != null &&
+          resp.samples.any((s) => !widget.accountIds!.contains(s.accountId))) {
+        setState(() {
+          _invalidatePreview();
+          _error = 'В предпросмотре есть ЛС вне выбранной аудитории.';
+        });
+        return;
+      }
       // A server without payment campaigns must never silently launch an ordinary notice.
       if (_isPayment &&
           (resp.campaignPurpose != _campaignPurpose ||
@@ -8974,6 +9143,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   }
 
   Future<void> _saveDraft() async {
+    if (!_sameSession || !widget.canCompose()) return;
     final owner = widget.ref.read(whatsappDraftsProvider);
     if (owner == null || _sending || _isPayment) return;
     try {
@@ -8995,6 +9165,10 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
         _invalidatePreview();
         _error = 'Сеанс изменился. Откройте рассылку заново.';
       });
+      return;
+    }
+    if (!_validAudience) {
+      _audienceChanged();
       return;
     }
     if (preview == null || !_canLaunch) return;
@@ -9077,7 +9251,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 startImmediately: true,
               );
       if (!mounted || !_sameSession) return;
-      final owner = widget.ref.read(whatsappDraftsProvider);
+      final owner = widget.canCompose() ? widget.ref.read(whatsappDraftsProvider) : null;
       if (owner != null && !_dryRun && !_isPayment) {
         unawaited(owner.removeSent(msg).catchError((Object _) {}));
       }

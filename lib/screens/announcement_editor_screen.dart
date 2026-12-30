@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
+import '../models/announcement_audience.dart';
 import '../models/announcement_models.dart';
+import '../models/permission_key.dart';
+import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../services/announcement_service.dart';
 import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -18,6 +23,7 @@ import '../models/location_models.dart';
 /// Редактор срочного таргетированного объявления жильцам с живым превью телефона.
 class AnnouncementEditorScreen extends ConsumerStatefulWidget {
   final StaffAnnouncementItem? existing;
+  final ValueChanged<StaffAnnouncementItem>? onSaved;
   final String? initialTargetType; // all | location | account
   final int? initialLocationId;
   final String? initialLocationName;
@@ -27,6 +33,7 @@ class AnnouncementEditorScreen extends ConsumerStatefulWidget {
   const AnnouncementEditorScreen({
     super.key,
     this.existing,
+    this.onSaved,
     this.initialTargetType,
     this.initialLocationId,
     this.initialLocationName,
@@ -59,6 +66,30 @@ class _AnnouncementEditorScreenState
   bool _showOnEveryLaunch = true;
   bool _forceFullscreen = true;
   bool _saving = false;
+  final _session = TenantService.sessionGeneration;
+  late final OfflineIdentity _owner;
+
+  bool get _sameOwner => mounted &&
+      _session == TenantService.sessionGeneration &&
+      _owner == ref.read(offlineIdentityProvider);
+
+  AnnouncementAudience? get _audience => AnnouncementAudience.fromTarget(
+    _targetType,
+    locationIds: _selectedLocationIds,
+    accountId: _selectedAccountId,
+  );
+
+  bool _checkAccess(String permission) {
+    final rights = ref.read(permissionStateProvider);
+    if (_sameOwner && rights.isLoaded && rights.hasPermission(permission)) {
+      return true;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Проверьте права доступа и откройте объявление заново'),
+    ));
+    return false;
+  }
+
   LiveConflictController? _conflictCtrl;
   bool _suppressDirty = false;
 
@@ -76,6 +107,7 @@ class _AnnouncementEditorScreenState
   @override
   void initState() {
     super.initState();
+    _owner = ref.read(offlineIdentityProvider);
     final e = widget.existing;
     if (e != null) {
       _titleCtrl.text = e.title;
@@ -742,7 +774,11 @@ class _AnnouncementEditorScreenState
   }
 
   Future<void> _submit() async {
-    if (_conflictCtrl?.hasWarning ?? false) return;
+    if (_saving || (_conflictCtrl?.hasWarning ?? false)) return;
+    final permission = _isEditing
+        ? PermissionKey.announcementUpdate
+        : PermissionKey.announcementCreate;
+    if (!_checkAccess(permission)) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     if (_targetType == 'location' && _selectedLocationIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -756,6 +792,11 @@ class _AnnouncementEditorScreenState
         content: const Text('Выберите лицевой счёт жильца'),
         backgroundColor: AppTheme.orange(context),
       ));
+      return;
+    }
+    final audience = _audience;
+    if (audience == null) {
+      _invalidRecipients();
       return;
     }
     if (!_expiresAt.isAfter(_startsAt)) {
@@ -774,9 +815,9 @@ class _AnnouncementEditorScreenState
         'priority': _priority,
         'target_type': _targetType,
         'target_location_ids':
-            _targetType == 'location' ? _selectedLocationIds : null,
+            _targetType == 'location' ? audience.locationIds : null,
         'target_account_id':
-            _targetType == 'account' ? _selectedAccountId : null,
+            _targetType == 'account' ? audience.accountId : null,
         'starts_at': _startsAt.toUtc().toIso8601String(),
         'expires_at': _expiresAt.toUtc().toIso8601String(),
         'show_on_every_launch': _showOnEveryLaunch,
@@ -784,25 +825,29 @@ class _AnnouncementEditorScreenState
         'is_active': true,
       };
       final svc = ref.read(announcementServiceProvider);
-      if (_isEditing) {
-        await svc.updateAnnouncement(
-          widget.existing!.id,
-          payload,
-          ifUnmodifiedSince: _conflictCtrl?.baseVersion,
-        );
-      } else {
-        await svc.createAnnouncement(payload);
-      }
-      if (!mounted) return;
+      final saved = _isEditing
+          ? await svc.updateAnnouncement(
+              widget.existing!.id,
+              payload,
+              ifUnmodifiedSince: _conflictCtrl?.baseVersion,
+            )
+          : await svc.createAnnouncement(payload);
+      if (!mounted || !_sameOwner || !_checkAccess(permission)) return;
+      widget.onSaved?.call(saved);
+      final message = saved.offlineQueued
+          ? 'Сохранено на устройстве. Ожидает подтверждения'
+          : saved.status == 'scheduled'
+              ? 'Объявление запланировано на ${_fmtDt(saved.startsAt)}'
+              : saved.status == 'expired'
+                  ? 'Срок показа объявления истёк'
+                  : _isEditing ? 'Объявление обновлено' : 'Объявление опубликовано для жильцов';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(_isEditing
-            ? 'Объявление обновлено'
-            : 'Объявление опубликовано для жильцов'),
-        backgroundColor: AppTheme.green(context),
+        content: Text(message),
+        backgroundColor: saved.offlineQueued ? AppTheme.orange(context) : AppTheme.green(context),
       ));
-      Navigator.pop(context, true);
+      if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context, true);
     } catch (e) {
-      if (!mounted) return;
+      if (!_sameOwner) return;
       if (_conflictCtrl?.handleHttpConflict(e) == true) {
         return;
       }
@@ -825,7 +870,19 @@ class _AnnouncementEditorScreenState
     return '$dd.$mm.${dt.year} $hh:$mi';
   }
 
+  void _invalidRecipients() {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Выберите дома или лицевой счёт для объявления'),
+    ));
+  }
+
   void _openInWhatsapp() {
+    if (_saving || !_checkAccess(PermissionKey.announcementRead)) return;
+    final audience = _audience;
+    if (audience == null) {
+      _invalidRecipients();
+      return;
+    }
     final title = _titleCtrl.text.trim();
     final body = _bodyCtrl.text.trim();
     final composed = [
@@ -838,14 +895,8 @@ class _AnnouncementEditorScreenState
         builder: (_) => WhatsappBroadcastScreen(
           initialTitle: title.isNotEmpty ? title : 'Объявление в WhatsApp',
           initialMessage: composed.isNotEmpty ? composed : null,
-          initialLocationId: _targetType == 'location' &&
-                  _selectedLocationIds.length == 1
-              ? _selectedLocationIds.first
-              : null,
-          initialAccountIds:
-              _targetType == 'account' && _selectedAccountId != null
-                  ? [_selectedAccountId!]
-                  : null,
+          announcementAudience: audience,
+          announcementIsCurrent: () => _sameOwner,
         ),
       ),
     );
@@ -875,7 +926,7 @@ class _AnnouncementEditorScreenState
           IconButton(
             key: const Key('announcement_editor_whatsapp_btn'),
             tooltip: 'WhatsApp',
-            onPressed: _openInWhatsapp,
+            onPressed: _saving ? null : _openInWhatsapp,
             icon: Icon(Icons.chat_rounded, color: whatsappColor),
           ),
           Padding(
@@ -899,7 +950,7 @@ class _AnnouncementEditorScreenState
             padding: const EdgeInsets.only(right: 6),
             child: OutlinedButton.icon(
               key: const Key('announcement_editor_whatsapp_btn'),
-              onPressed: _openInWhatsapp,
+              onPressed: _saving ? null : _openInWhatsapp,
               icon: Icon(
                 Icons.chat_rounded,
                 size: 16,
