@@ -46,10 +46,19 @@ class _BankProofCard extends ConsumerWidget {
         .where((e) => e.value == proof?['mime'])
         .firstOrNull
         ?.key;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    if (proof == null && !attach && (name == null || name.isEmpty)) {
+      return const SizedBox.shrink();
+    }
+    return _Panel(
+      tone: ReceiptTone.bank,
+      spacing: 10,
       children: [
-        if (name != null && name.isNotEmpty) Text('Банк · $name'),
+        if (name != null && name.isNotEmpty)
+          ReceiptLabel('Банк · $name', tone: ReceiptTone.bank),
+        if (attach)
+          const Text(
+            'Есть подтверждение из банка? Прикрепите его к этой оплате для сверки.',
+          ),
         if (attach)
           OutlinedButton.icon(
             icon: const Icon(Icons.attach_file),
@@ -205,24 +214,35 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
             number.runes.length <= 100 &&
             payee.isNotEmpty &&
             payee.runes.length <= 160;
-        return ListView(
-          padding: const EdgeInsets.all(16),
+        return _Fields(
           children: [
             FinanceSyncBar(api: api),
-            _amount(
-              row['bank_name'] ?? 'Сумма чека',
-              row['amount_cents'],
-              bold: true,
+            _Panel(
+              tone: ReceiptTone.bank,
+              children: [
+                ReceiptLabel(
+                  row['bank_name'] ?? 'Безналичная оплата',
+                  tone: ReceiptTone.bank,
+                ),
+                _total(context, row['amount_cents']),
+                if (row['candidate_id'] != null)
+                  Text('Банковская сверка № ${row['candidate_id']}'),
+                const Text(_proofNotice),
+              ],
             ),
-            if (row['candidate_id'] != null)
-              Text('Банковская сверка № ${row['candidate_id']}'),
-            const Text(_proofNotice),
+            const Text(
+              'Перенесите реквизиты из подтверждения банка. Сверьте сумму и дату зачисления.',
+            ),
             TextField(
               controller: reference,
               enabled: !sent,
               maxLength: 100,
               onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(labelText: 'Номер документа'),
+              textInputAction: TextInputAction.next,
+              decoration: const InputDecoration(
+                labelText: 'Номер документа',
+                hintText: 'Например, А-42',
+              ),
             ),
             TextField(
               controller: recipient,
@@ -230,7 +250,9 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
               maxLength: 160,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                labelText: 'Получатель платежа',
+                labelText: 'Получатель',
+                hintText: 'Название организации',
+                hintMaxLines: 3,
               ),
             ),
             OutlinedButton.icon(
@@ -257,11 +279,17 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
             ),
             if (future)
               const _Warning('Дата зачисления не может быть в будущем.'),
-            const Text(
-              'Одна приватная копия в PDF, JPG или PNG до 5 МБ. После отправки заменить её нельзя.',
+            const ReceiptHint(
+              'Прикрепите одну копию PDF, JPG или PNG до 5 МБ. После отправки заменить её нельзя.',
+              icon: Icons.lock_outline,
+              tone: ReceiptTone.bank,
             ),
             if (copy != null)
-              Text('Выбран документ ${copy.extension.toUpperCase()}'),
+              ReceiptLabel(
+                'Выбран документ ${copy.extension.toUpperCase()}',
+                tone: ReceiptTone.cash,
+                icon: Icons.task_alt,
+              ),
             if (error != null) _Warning(error!),
             OutlinedButton.icon(
               onPressed: picking || sent ? null : _select,

@@ -7,6 +7,7 @@ import '../../services/permission_service.dart';
 import '../finance_api.dart';
 import '../finance_sync.dart';
 import 'payment_sources.dart';
+import 'receipt_ui.dart';
 
 /// null — пользователь передумал. Пустая карта — исходная операция не
 /// связана с журналом, оставляем прежнюю серверную проверку и формат запроса.
@@ -212,11 +213,18 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal>
 
     return AlertDialog(
       scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      actionsOverflowButtonSpacing: 8,
       title: Text('Оплата №${row['payment_id']} · ${formatMoney(amount)}'),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
+        spacing: 10,
         children: [
+          ReceiptLabel(
+            bank ? 'Безналичная оплата' : 'Наличные',
+            tone: bank ? ReceiptTone.bank : ReceiptTone.cash,
+          ),
           if (offline) const Text('Для подтверждения нужна связь с сервером.'),
           if (denied)
             const Text('Изменились права. Откройте оплату заново.')
@@ -234,34 +242,28 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal>
             ),
           ],
           if (widget.undo && row['status'] == 'posted') ...[
-            Wrap(
-              spacing: 6,
-              children: [
-                ChoiceChip(
-                  label: const Text('Ошибка ввода'),
-                  selected: _action == 'cancel',
-                  onSelected: (_) => setState(() => _action = 'cancel'),
-                ),
-                ChoiceChip(
-                  label: const Text('Без движения денег'),
-                  selected: _action == 'technical',
-                  onSelected: (_) => setState(() => _action = 'technical'),
-                ),
-                if (canRefund)
-                  ChoiceChip(
-                    label: const Text('Возврат жильцу'),
-                    selected: refund,
-                    onSelected: (_) => setState(() => _action = 'refund'),
-                  ),
-              ],
+            ReceiptChoice(
+              text: 'Ошибка ввода',
+              hint:
+                  'Убрать ошибочное поступление из кассы без выдачи наличных.',
+              selected: _action == 'cancel',
+              onTap: () => setState(() => _action = 'cancel'),
             ),
-            Text(switch (_action) {
-              'refund' =>
-                'Подтвердите фактическую выдачу всей суммы из кассы платежа.',
-              'technical' =>
-                'Исправим распределение на лицевом счёте. Поступление останется в кассе, потребуется сверка.',
-              _ => 'Сторнируем ошибочную запись без выдачи наличных.',
-            }),
+            ReceiptChoice(
+              text: 'Без движения денег',
+              hint:
+                  'Исправить распределение на лицевом счёте. Деньги останутся в кассе, потребуется сверка.',
+              selected: _action == 'technical',
+              onTap: () => setState(() => _action = 'technical'),
+            ),
+            if (canRefund)
+              ReceiptChoice(
+                text: 'Возврат жильцу',
+                hint:
+                    'Выдать всю сумму из кассы платежа. Укажите получателя и основание.',
+                selected: refund,
+                onTap: () => setState(() => _action = 'refund'),
+              ),
           ] else if (bank)
             const Text(
               'Данные о платеже уйдут на сверку. Подтверждённое движение банка не изменится.',
@@ -301,7 +303,10 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal>
               initialValue: _recipient,
               maxLength: 160,
               decoration: const InputDecoration(
-                labelText: 'Получатель возврата',
+                labelText: 'Получатель',
+                hintText: 'Кому выдали деньги?',
+                helperText: 'Не менее 2 символов',
+                helperMaxLines: 3,
               ),
               onChanged: (value) => setState(() => _recipient = value),
             ),
@@ -310,7 +315,9 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal>
             initialValue: _reason,
             maxLength: 500,
             decoration: InputDecoration(
-              labelText: mandatory ? 'Основание (от 3 символов)' : 'Основание',
+              labelText: 'Основание',
+              helperText: mandatory ? 'Не менее 3 символов' : 'По желанию',
+              helperMaxLines: 3,
             ),
             onChanged: (value) => setState(() => _reason = value),
           ),
@@ -344,7 +351,7 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal>
                   });
                 }
               : null,
-          child: const Text('Подтвердить'),
+          child: const Text('Подтвердить', textAlign: TextAlign.center),
         ),
       ],
     );
