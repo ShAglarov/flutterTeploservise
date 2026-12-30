@@ -182,11 +182,6 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     }
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   Color _mintAccentColor(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
           ? AppTheme.systemMint
@@ -288,7 +283,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
   }
 
   Widget _buildBody(BuildContext context) {
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     if (_isLoading) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
       return Center(
@@ -419,7 +414,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                   Text(
                     '${b['fio'] ?? ''} · ЛС: ${b['account_number'] ?? ''}',
                     style: TextStyle(
-                        fontSize: 12.5, color: _secondaryTextColor(context)),
+                        fontSize: 12.5, color: AppTheme.secondaryText(context)),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -437,7 +432,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                         'с ${b['effective_from'] ?? '?'}${b['effective_to'] != null ? ' по ${b['effective_to']}' : ''}',
                         style: TextStyle(
                             fontSize: 12.5,
-                            color: _secondaryTextColor(context)),
+                            color: AppTheme.secondaryText(context)),
                       ),
                       if (!isActive)
                         IosStatusPill(label: 'Неактивна', color: red),

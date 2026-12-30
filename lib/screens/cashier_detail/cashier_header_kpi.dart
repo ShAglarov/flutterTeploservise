@@ -424,11 +424,6 @@ class CashierHeaderKpi extends StatelessWidget {
     );
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return dark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   // Системные цвета рассчитаны на заливку, для текста усиливаем контраст.
   Color _onTint(BuildContext context, Color color) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -752,7 +747,7 @@ class CashierHeaderKpi extends StatelessWidget {
     IconData icon,
     String text,
   ) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -881,7 +876,7 @@ class CashierHeaderKpi extends StatelessWidget {
       label,
       style: TextStyle(
         fontSize: compact ? 12 : 12.5,
-        color: _secondaryTextColor(context),
+        color: AppTheme.secondaryText(context),
       ),
     );
     final amount = FittedBox(

@@ -53,11 +53,6 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     super.dispose();
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return dark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _inkColor(BuildContext context, Color color) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Color.alphaBlend(
@@ -69,7 +64,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
@@ -218,7 +213,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     final headerStyle = TextStyle(
       fontSize: 11.5,
       fontWeight: FontWeight.w700,
-      color: _secondaryTextColor(context),
+      color: AppTheme.secondaryText(context),
     );
 
     return Column(
@@ -536,7 +531,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     final compact = widget.compact;
     final onTap = widget.onServiceTap;
     final incomingAdvance = s.debtStart <= -0.005;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final mintInk = _inkColor(context, AppTheme.systemMint);
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

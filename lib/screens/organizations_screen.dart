@@ -41,11 +41,6 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
     super.dispose();
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   Color _readablePillColor(BuildContext context, Color color) {
     if (Theme.of(context).brightness == Brightness.dark) return color;
     return Color.lerp(color, Colors.black, 0.42)!;
@@ -74,7 +69,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isWide = screenWidth >= 840;
     final showHeaderAdd = screenWidth >= 540;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -389,7 +384,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
     final cs = Theme.of(context).colorScheme;
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final titleWidget = Text(
       'Всего организаций:\u00A0$total',
       style: TextStyle(
@@ -500,7 +495,6 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
     final searchBar = IosSearchBar(
       controller: _searchController,
       hintText: 'Поиск по названию или ИНН',
-      hintColor: _secondaryTextColor(context),
       onChanged: (_) => setState(() {}),
       onClear: () => setState(() {}),
     );
@@ -515,7 +509,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
       },
       selected: effectiveFilter,
       columns: segmentColumns,
-      unselectedTextColor: _secondaryTextColor(context),
+      unselectedTextColor: AppTheme.secondaryText(context),
       onChanged: (value) => setState(() => _filter = value),
     );
 

@@ -938,11 +938,6 @@ class _ReceiptGenerationScreenState
     });
   }
 
-  static Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   static Color _readableTone(BuildContext context, Color color) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     if (!isDark) {
@@ -981,7 +976,7 @@ class _ReceiptGenerationScreenState
   Widget _buildConfigForm(BuildContext context, {required bool showActionButtons}) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final accent = AppTheme.accent(context);
 
     return Column(
@@ -1525,7 +1520,7 @@ class _ReceiptGenerationScreenState
     iconColor: AppTheme.red(context),
     title: 'Не удалось загрузить предпросмотр',
     subtitle: _batchError!,
-    subtitleColor: _secondaryTextColor(context),
+    subtitleColor: AppTheme.secondaryText(context),
     action: FilledButton.tonal(
       onPressed: _loadBatchPreview,
       child: const Text('Повторить'),
@@ -1556,7 +1551,7 @@ class _ReceiptGenerationScreenState
                     title: 'Нет квитанций для предпросмотра',
                     subtitle:
                         'Выберите дом или укажите Л/С слева, чтобы увидеть раскладку на листах А4.',
-                    subtitleColor: _secondaryTextColor(context),
+                    subtitleColor: AppTheme.secondaryText(context),
                   ),
                 )
               : PrintPreviewPane(
@@ -1880,7 +1875,7 @@ class _ReceiptGenerationScreenState
   }
 
   Widget _statCol(BuildContext context, String val, String label, Color color) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final tone = _readableTone(context, color);
     return Column(
       children: [

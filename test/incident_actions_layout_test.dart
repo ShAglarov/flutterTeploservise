@@ -2,11 +2,85 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/equipment_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/widgets/equipment/incident_equipment_defects_card.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/incident_header_card.dart';
 
+import 'support/theme_contrast.dart';
+
 void main() {
+  for (final dark in [false, true]) {
+    testWidgets('Контраст остановки котла и потери мощности, тёмная тема $dark', (t) async {
+      final desktop = AppTheme.isDesktopPlatform;
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(desktop ? 1024 : 320, 720);
+      addTearDown(t.view.reset);
+      Future<void> show(IncidentResponse incident) async {
+        await t.pumpWidget(ProviderScope(
+          child: MaterialApp(
+            theme: dark ? AppTheme.darkTheme : AppTheme.lightTheme,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: IncidentEquipmentDefectsCard(
+                  incident: incident,
+                  canAct: false,
+                  onUpdated: () async {},
+                ),
+              ),
+            ),
+          ),
+        ));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+      }
+
+      final warning = find.textContaining('Котёл остановлен');
+      await show(IncidentResponse(
+        id: 21, boilerStopped: true, powerLossPercent: 100,
+        equipmentUnit: const EquipmentUnitBrief(
+          id: 1,
+          localUuid: 'boiler-1',
+          unitType: 'boiler',
+          boilerNumber: 1,
+          name: 'Котёл №1',
+          status: 'faulty',
+        ),
+        equipmentUnitImpacts: const [
+          IncidentEquipmentUnitImpact(
+            boilerNumber: 1, operatingMode: 'stopped', powerLossPercent: 100,
+          ),
+          IncidentEquipmentUnitImpact(
+            boilerNumber: 2, operatingMode: 'reduced_power', powerLossPercent: 25,
+          ),
+        ],
+      ));
+      expect(find.byIcon(Icons.report_problem_rounded), findsOneWidget);
+      expectReadableText(t, warning);
+      expectReadableText(t, find.text('−100%'));
+      for (final label in [
+        'Аварийный останов (−100%)',
+        'Аварийный останов',
+        'Снижена мощность',
+      ]) {
+        final status = find.text(label);
+        expectReadableText(t, status);
+        expect(t.renderObject<RenderParagraph>(status).didExceedMaxLines, isFalse);
+      }
+      expectReadableText(t, find.text('Снижение: −100%'));
+      expectReadableText(t, find.text('Снижение: −25%'));
+      await show(IncidentResponse(id: 21, boilerStopped: true));
+      expectReadableText(t, warning);
+      await show(IncidentResponse(id: 21, powerLossPercent: 25));
+      expect(warning, findsNothing);
+      expectReadableText(t, find.text('−25%'));
+      await show(IncidentResponse(id: 21));
+      expect(find.byKey(const ValueKey('incident_equipment_defects_card')), findsNothing);
+    }, variant: phoneAndDesktop);
+  }
+
   testWidgets('Пустой выбор оставляет участников, явный выбор их не дублирует', (
     tester,
   ) async {

@@ -800,11 +800,6 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     );
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFC7C7CC)
-          : const Color(0xFF42424C);
-
   Color _readableGreen(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
           ? const Color(0xFF4CD964)
@@ -933,7 +928,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     const items = <(String, String)>[
       ('«Внести показания»', 'приём цифр и расчёт Δ'),
       ('«Поверка»', 'продление срока поверки'),
@@ -1009,7 +1004,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     bool canReadings,
   ) {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final res = m.primaryResource;
     final resCode = res?.resource ?? 'cold_water';
     final resColor = MeterUiHelper.resourceColor(resCode);
@@ -1263,7 +1258,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
-                color: _secondaryTextColor(context),
+                color: AppTheme.secondaryText(context),
               ),
             ),
             const SizedBox(height: 4),
@@ -1345,7 +1340,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     final unit = activeRes.shortUnit;
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
 
     Widget buildBarItem(MeterValueModel p) {
       final periodLabel = p.period != null && p.period!.length >= 7
@@ -1475,7 +1470,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   Widget _buildHistoryCard(MeterModel m, bool canReadings) {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final visible = _selectedResourceId == null
         ? _values
         : _values
@@ -1571,7 +1566,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     MeterValueModel v,
     bool canReadings,
   ) {
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final isInactive = v.status != 'active';
     final canCancel = canReadings &&
         v.status == 'active' &&
@@ -1673,7 +1668,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   Widget _buildAuditLogCard() {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     return IosGlassCard(
       key: const Key('meter_detail_audit_card'),
       padding: const EdgeInsets.all(14),
@@ -1743,7 +1738,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
   }
 
   Widget _kv(String label, String value, {double width = 150}) {
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     return SizedBox(
       width: width,
       child: Column(

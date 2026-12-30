@@ -238,11 +238,6 @@ class _GisContactTransferScreenState
     }
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _disabledLabelColor(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFFA8A8B3) : const Color(0xFF52525B);
@@ -281,7 +276,7 @@ class _GisContactTransferScreenState
     final report = _report;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final offlineInk = _offlineInkColor(context);
     final orange = AppTheme.orange(context);
     final isNarrow = MediaQuery.sizeOf(context).width < 360;
@@ -445,7 +440,7 @@ class _GisContactTransferScreenState
   Widget _startCard(bool download, bool enabled) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final disabledColor = _disabledLabelColor(context);
     final bodyStyle = theme.textTheme.bodyMedium?.copyWith(
       fontSize: 14,

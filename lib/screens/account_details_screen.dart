@@ -429,11 +429,6 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     ));
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _readableAccent(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
@@ -449,7 +444,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     required VoidCallback onTap,
   }) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Material(
@@ -516,7 +511,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         child: Text(
           text,
           style: TextStyle(
-            color: _secondaryTextColor(context),
+            color: AppTheme.secondaryText(context),
             fontSize: 13,
             height: 1.38,
           ),
@@ -526,7 +521,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   @override
   Widget build(BuildContext context) {
     if (removedPage case final page?) return page;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final compact = MediaQuery.sizeOf(context).width < 440;
     final canPop = Navigator.of(context).canPop();
     final perms = ref.watch(permissionStateProvider);
@@ -772,7 +767,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.6,
-                color: _secondaryTextColor(context),
+                color: AppTheme.secondaryText(context),
               ),
             ),
             const SizedBox(width: 8),
@@ -817,7 +812,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
             style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: details.isEmpty
             ? null
-            : Text(details, style: TextStyle(color: _secondaryTextColor(context))),
+            : Text(details, style: TextStyle(color: AppTheme.secondaryText(context))),
         trailing: PopupMenuButton<String>(
           onSelected: (value) {
             if (value == 'edit') _editRoom(item);
@@ -867,7 +862,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         subtitle: Text(
           details.isEmpty ? 'нет номера договора' : details,
-          style: TextStyle(color: _secondaryTextColor(context)),
+          style: TextStyle(color: AppTheme.secondaryText(context)),
         ),
         trailing: PopupMenuButton<String>(
           onSelected: (value) {

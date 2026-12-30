@@ -399,11 +399,6 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
     }
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFC7C7CC)
-          : const Color(0xFF42424C);
-
   Color _hintTextColor(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
           ? const Color(0xFFA8A8B2)
@@ -508,7 +503,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
         style: TextStyle(
           fontSize: 12,
           height: 1.38,
-          color: _secondaryTextColor(context),
+          color: AppTheme.secondaryText(context),
         ),
       ),
     );
@@ -529,7 +524,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
     double borderRadius = AppTheme.fieldCornerRadius,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final hintColor = _hintTextColor(context);
     final innerWidth = (maxWidth - 32 - (suffixText != null ? 54 : 0)).clamp(40.0, double.infinity);
     final externalLabel = !_fitsSingleLine(context, label, innerWidth);
@@ -590,7 +585,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final accent = AppTheme.accent(context);
     final readableGreen =
         isDark ? const Color(0xFF4CD964) : const Color(0xFF147A38);

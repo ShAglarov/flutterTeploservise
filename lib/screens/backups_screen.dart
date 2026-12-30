@@ -195,7 +195,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
         final theme = Theme.of(ctx);
         final cs = theme.colorScheme;
         final dark = theme.brightness == Brightness.dark;
-        final secondary = _secondaryTextColor(ctx);
+        final secondary = AppTheme.secondaryText(ctx);
         final hintColor =
             dark ? const Color(0xFFA8A8B3) : const Color(0xFF5A5A64);
         final mq = MediaQuery.of(ctx);
@@ -379,7 +379,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
         final theme = Theme.of(ctx);
         final cs = theme.colorScheme;
         final dark = theme.brightness == Brightness.dark;
-        final secondary = _secondaryTextColor(ctx);
+        final secondary = AppTheme.secondaryText(ctx);
         final mq = MediaQuery.of(ctx);
         final narrow = mq.size.width < 420;
         final shortH = mq.size.height < 420;
@@ -687,11 +687,6 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
     return e.toString();
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   Color _readableGreen(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
           ? AppTheme.green(context)
@@ -885,7 +880,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
                     padding: const EdgeInsets.all(20),
                     child: Text(
                       offline ? 'Сохранённых копий нет.' : 'Копий пока нет. Нажмите «Создать копию».',
-                      style: TextStyle(fontSize: 13, color: _secondaryTextColor(context)),
+                      style: TextStyle(fontSize: 13, color: AppTheme.secondaryText(context)),
                     ),
                   )
                 else
@@ -899,7 +894,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
                     child: Text(
                       'Снимаются автоматически перед каждым откатом. '
                       'Выберите, чтобы отменить откат.',
-                      style: TextStyle(fontSize: 12.5, color: _secondaryTextColor(context)),
+                      style: TextStyle(fontSize: 12.5, color: AppTheme.secondaryText(context)),
                     ),
                   ),
                   ...list.preRestore.map((b) => _tile(b, cs)),
@@ -978,7 +973,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
   }
 
   Widget _buildOfflineBody(ColorScheme cs, {double bottomPadding = 96}) {
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     return Align(
       alignment: Alignment.topCenter,
       child: IosAdaptiveBody(
@@ -1024,7 +1019,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final green = _readableGreen(context);
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final localFg = dark ? const Color(0xFF5CAEFF) : const Color(0xFF005EC4);
     final compactCard = MediaQuery.sizeOf(context).width < 460 ||
         MediaQuery.textScalerOf(context).scale(1.0) > 1.15;
@@ -1246,7 +1241,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
               'Перед откатом текущее состояние сохраняется автоматически.',
               style: TextStyle(
                 fontSize: 13,
-                color: _secondaryTextColor(context),
+                color: AppTheme.secondaryText(context),
                 height: 1.38,
               ),
             ),
@@ -1380,7 +1375,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
       style: TextStyle(
         fontSize: 12.5,
         height: 1.32,
-        color: _secondaryTextColor(context),
+        color: AppTheme.secondaryText(context),
       ),
     );
     final noteWidget = (b.note != null && b.note!.isNotEmpty)
@@ -1390,7 +1385,7 @@ class _BackupsScreenState extends ConsumerState<_BackupPage> {
               fontSize: 12.5,
               height: 1.35,
               fontStyle: FontStyle.italic,
-              color: _secondaryTextColor(context),
+              color: AppTheme.secondaryText(context),
             ),
           )
         : null;

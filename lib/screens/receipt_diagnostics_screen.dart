@@ -395,11 +395,6 @@ class _ReceiptDiagnosticsScreenState
     return item.subReason;
   }
 
-  static Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   static Color _readableTone(BuildContext context, Color color) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     if (!isDark) {
@@ -436,7 +431,7 @@ class _ReceiptDiagnosticsScreenState
     final width = MediaQuery.sizeOf(context).width;
     final narrowBar = width < 500;
     final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -525,7 +520,7 @@ class _ReceiptDiagnosticsScreenState
   }) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final locations = _collectLocations(report);
     final items = _filteredItems(report);
     final checks = report.items.where((item) => item.severity != 'low').length;
@@ -894,7 +889,7 @@ class _ReceiptDiagnosticsScreenState
     required Color color,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final tone = _readableTone(context, color);
     return Container(
       constraints: const BoxConstraints(minWidth: 140),

@@ -11,17 +11,12 @@ import '../widgets/ios_ui.dart';
 class GisExecutorsScreen extends ConsumerWidget {
   const GisExecutorsScreen({super.key});
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(gisExecutorsProvider);
     final hasItems = async.asData?.value.isNotEmpty == true;
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final accent = AppTheme.accent(context);
     final isNarrow = MediaQuery.sizeOf(context).width < 360;
     return Scaffold(

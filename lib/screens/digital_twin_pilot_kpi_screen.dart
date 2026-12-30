@@ -181,16 +181,11 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
     return m > 0 ? '$h ч $m мин' : '$h ч';
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final onSurface = theme.colorScheme.onSurface;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final screenW = MediaQuery.sizeOf(context).width;
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final canPop = ModalRoute.of(context)?.canPop ?? false;
@@ -370,7 +365,7 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
     required Color green,
   }) {
     final theme = Theme.of(context);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final subtitleText = rep != null
         ? 'Подключено котельных: ${rep.connectedBoilerHousesCount} из ${rep.boilerHousesCount}'
         : 'Мониторинг · Обращения · Эксплуатация · Энергоэффективность';

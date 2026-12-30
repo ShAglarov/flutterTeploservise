@@ -162,11 +162,6 @@ class _ResidentsManagementScreenState
     });
   }
 
-  static Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   static Color _readableTone(BuildContext context, Color color) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     if (!isDark) {
@@ -191,7 +186,7 @@ class _ResidentsManagementScreenState
     final narrowBar = size.width < 440;
     final shortScreen = size.height < 500 || widget.residentId != null;
     final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     final headerControls = Column(
       mainAxisSize: MainAxisSize.min,
@@ -219,7 +214,6 @@ class _ResidentsManagementScreenState
             controller: _searchCtrl,
             focusNode: _searchFocus,
             hintText: 'ФИО, логин, адрес, Л/С',
-            hintColor: secondaryColor,
             onChanged: (_) {
               setState(() {});
               _onSearchChanged();

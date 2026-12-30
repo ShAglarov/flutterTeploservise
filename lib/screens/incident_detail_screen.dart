@@ -1520,7 +1520,8 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody>
                         ),
                       ],
                       if (hasRso &&
-                          (incident.equipmentUnit != null ||
+                          (incident.boilerStopped ||
+                              incident.equipmentUnit != null ||
                               incident.equipmentUnitImpacts.isNotEmpty ||
                               incident.equipmentDefects.isNotEmpty ||
                               (incident.powerLossPercent != null &&

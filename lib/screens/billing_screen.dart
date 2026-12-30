@@ -1231,11 +1231,6 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     );
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   Color _mintActionColor(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
           ? const Color(0xFF2CE0D7)
@@ -1334,7 +1329,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                   final orange = _warningActionColor(context);
                   final indigo = _indigoActionColor(context);
                   final mint = _mintActionColor(context);
-                  final secondary = _secondaryTextColor(context);
+                  final secondary = AppTheme.secondaryText(context);
 
                   return <Widget>[
                     if (!offline) ...[
@@ -1652,7 +1647,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   Widget _buildParamsCard(BuildContext context) {
     final accent = AppTheme.accent(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final compactModeTile = MediaQuery.sizeOf(context).width < 430;
     final modeIcon = IosSquircleIcon(
       icon: _copyPrevious
@@ -1779,7 +1774,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   }
 
   Widget _buildServicesCard(BuildContext context) {
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     return IosGlassCard(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       child: Column(
@@ -2498,7 +2493,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final badgeMint = _mintActionColor(context);
     final badgeOrange = _warningActionColor(context);
     final badgeIndigo = _indigoActionColor(context);

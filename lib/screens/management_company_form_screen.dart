@@ -240,11 +240,6 @@ class _ManagementCompanyFormScreenState
     }
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF45454D);
-  }
-
   @override
   Widget build(BuildContext context) {
     final screenSize = MediaQuery.sizeOf(context);
@@ -394,7 +389,7 @@ class _ManagementCompanyFormScreenState
       child: Text(
         title.toUpperCase(),
         style: TextStyle(
-          color: _secondaryTextColor(context),
+          color: AppTheme.secondaryText(context),
           fontSize: 12,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.6,
@@ -428,7 +423,7 @@ class _ManagementCompanyFormScreenState
     int maxLines = 1,
     String? Function(String?)? validator,
   }) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final multilineIconTop = (25.0 * textScale - 3.0).clamp(18.0, 40.0);
     return Padding(

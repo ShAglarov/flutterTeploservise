@@ -166,11 +166,6 @@ class _ManagementCompanyDetailScreenState
     );
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF45454D);
-  }
-
   @override
   Widget build(BuildContext context) {
     if (removedPage case final page?) return page;
@@ -360,7 +355,7 @@ class _ManagementCompanyDetailScreenState
                 Text(
                   'ID: ${_company.id}',
                   style: TextStyle(
-                    color: _secondaryTextColor(context),
+                    color: AppTheme.secondaryText(context),
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                   ),
@@ -379,7 +374,7 @@ class _ManagementCompanyDetailScreenState
       child: Text(
         title.toUpperCase(),
         style: TextStyle(
-          color: _secondaryTextColor(context),
+          color: AppTheme.secondaryText(context),
           fontSize: 12,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.6,
@@ -397,7 +392,7 @@ class _ManagementCompanyDetailScreenState
           child: Text(
             'Нет контактной информации',
             style: TextStyle(
-              color: _secondaryTextColor(context),
+              color: AppTheme.secondaryText(context),
               fontSize: 14.5,
               height: 1.35,
             ),
@@ -437,7 +432,7 @@ class _ManagementCompanyDetailScreenState
                     Text(
                       label,
                       style: TextStyle(
-                        color: _secondaryTextColor(context),
+                        color: AppTheme.secondaryText(context),
                         fontSize: 12.5,
                       ),
                     ),
@@ -455,7 +450,7 @@ class _ManagementCompanyDetailScreenState
               ),
               if (onTap != null)
                 Icon(Icons.copy_rounded,
-                    color: _secondaryTextColor(context), size: 17),
+                    color: AppTheme.secondaryText(context), size: 17),
             ],
           ),
         ),
@@ -507,7 +502,7 @@ class _ManagementCompanyDetailScreenState
                 Text(
                   label,
                   style: TextStyle(
-                    color: _secondaryTextColor(context),
+                    color: AppTheme.secondaryText(context),
                     fontSize: 13.5,
                     fontWeight: FontWeight.w500,
                   ),

@@ -141,11 +141,6 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     };
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF42424A);
-  }
-
   @override
   void initState() {
     super.initState();
@@ -285,7 +280,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     final canEdit = permissions.hasPermission(PermissionKey.accountUpdate) &&
         ref.watch(writeAccessProvider);
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final screenWidth = MediaQuery.sizeOf(context).width;
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final isCompactHeader = screenWidth < 460 || textScale > 1.15;
@@ -578,7 +573,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     final known = _document.containsKey(_reasonKey);
     final version = serverVersionOf(_document);
     final editable = canEdit && known && version != null;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 16),
       child: ListTile(
@@ -717,7 +712,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                     subtitle.join(' · '),
                     style: TextStyle(
                       fontSize: 12.5,
-                      color: _secondaryTextColor(context),
+                      color: AppTheme.secondaryText(context),
                     ),
                   ),
                 ],
@@ -739,7 +734,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
             PopupMenuButton<String>(
               icon: Icon(
                 Icons.more_horiz_rounded,
-                color: _secondaryTextColor(context),
+                color: AppTheme.secondaryText(context),
               ),
               onSelected: (value) {
                 if (value == 'edit') _edit(kind, row);

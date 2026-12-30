@@ -3807,7 +3807,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                           tileDisplay: const TileDisplay.instantaneous(),
                           tileBuilder: tileConfig.needsDarkFilter
                               ? _darkModeTileBuilder
-                              : (Theme.of(context).brightness == Brightness.light
+                              : (tileConfig.needsLightFilter
                                   ? _lightModeTileBuilder
                                   : null),
                         ),

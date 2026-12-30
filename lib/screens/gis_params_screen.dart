@@ -306,16 +306,6 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     return leave == true;
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
-  Color _placeholderTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
-  }
-
   Color _readableAccent(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
@@ -334,7 +324,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final screenSize = MediaQuery.sizeOf(context);
     final screenW = screenSize.width;
     final isShortWindow = screenSize.height < 460;
@@ -508,7 +498,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
               iconColor: AppTheme.orange(context),
               title: 'Ошибка загрузки',
               subtitle: message,
-              subtitleColor: _secondaryTextColor(context),
+              subtitleColor: AppTheme.secondaryText(context),
               action: FilledButton.icon(
                 onPressed: _load,
                 icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -571,7 +561,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
       subtitle: _onlyFilled
           ? 'Снимите фильтр «Заполненные», чтобы увидеть все поля'
           : 'Попробуйте другой поисковый запрос',
-      subtitleColor: _secondaryTextColor(context),
+      subtitleColor: AppTheme.secondaryText(context),
     );
 
     return ListView(
@@ -614,7 +604,6 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     final green = AppTheme.green(context);
     final accent = AppTheme.accent(context);
     final readableAccent = _readableAccent(context);
-    final placeholderColor = _placeholderTextColor(context);
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final total = group.params.length;
     final progress = total == 0 ? 0.0 : filled / total;
@@ -683,7 +672,6 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
           IosSearchBar(
             controller: _searchCtrl,
             hintText: 'Поиск параметра...',
-            hintColor: placeholderColor,
             height: compact ? 40 : (textScale >= 1.35 ? 50 : 44),
             onChanged: (v) => setState(() => _search = v),
             onClear: () => setState(() => _search = ''),
@@ -701,7 +689,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     bool compact = false,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final filled =
         params.where((p) => (_values[p.name] ?? '').isNotEmpty).length;
     final open = forceOpen || _expanded.contains(title);
@@ -759,7 +747,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
   Widget _countBadge(int filled, int total) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final complete = filled == total && total > 0;
     if (filled == 0) {
       return Padding(
@@ -1141,7 +1129,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
             .watch(permissionStateProvider)
             .hasPermission(PermissionKey.savedLocationUpdate) ||
         !ref.watch(writeAccessProvider)) {
-      final secondaryColor = _secondaryTextColor(context);
+      final secondaryColor = AppTheme.secondaryText(context);
       return ListTile(
         title: Text(_fieldLabel(param)),
         subtitle: Text(

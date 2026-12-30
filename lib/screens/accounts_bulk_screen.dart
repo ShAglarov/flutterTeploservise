@@ -340,11 +340,6 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
     return e.toString();
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _placeholderTextColor(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
@@ -357,7 +352,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           style: TextStyle(
             fontSize: 12.5,
             height: 1.4,
-            color: _secondaryTextColor(context),
+            color: AppTheme.secondaryText(context),
           ),
         ),
       );
@@ -368,7 +363,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Создать счета по квартирам')),
@@ -740,7 +735,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           style: TextStyle(
             fontSize: 12.5,
             height: 1.4,
-            color: _secondaryTextColor(context),
+            color: AppTheme.secondaryText(context),
           ),
         ),
         if (_selectedFile != null) ...[
@@ -998,7 +993,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           style: TextStyle(
             fontSize: 12.5,
             height: 1.35,
-            color: _secondaryTextColor(context),
+            color: AppTheme.secondaryText(context),
           ),
         ),
       ),
@@ -1010,7 +1005,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
         child: Text(
           text.toUpperCase(),
           style: TextStyle(
-            color: _secondaryTextColor(context),
+            color: AppTheme.secondaryText(context),
             fontSize: 12,
             fontWeight: FontWeight.w600,
             letterSpacing: 0.6,
@@ -1072,7 +1067,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
   /// Строка «получится: … · N знаков».
   Widget _preview(String label, String template) {
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     if (template.trim().isEmpty) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 10),
@@ -1124,7 +1119,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
             labelText: label,
-            labelStyle: TextStyle(color: _secondaryTextColor(context)),
+            labelStyle: TextStyle(color: AppTheme.secondaryText(context)),
             hintText: hint,
             hintStyle: TextStyle(color: _placeholderTextColor(context)),
             isDense: true,
@@ -1147,7 +1142,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
         isDense: true,
         decoration: InputDecoration(
           labelText: label,
-          labelStyle: TextStyle(color: _secondaryTextColor(context)),
+          labelStyle: TextStyle(color: AppTheme.secondaryText(context)),
           isDense: true,
         ),
         style: dropdownStyle,

@@ -162,11 +162,8 @@ class SettingsGlassGroup extends StatelessWidget {
 }
 
 /// Контрастный вторичный цвет текста настроек для светлой и тёмной тем.
-Color settingsSecondaryTextColor(BuildContext context) {
-  return Theme.of(context).brightness == Brightness.dark
-      ? const Color(0xFFC7C7CC)
-      : const Color(0xFF484850);
-}
+Color settingsSecondaryTextColor(BuildContext context) =>
+    AppTheme.secondaryText(context);
 
 final _settingsCodeHyphenRe = RegExp(
   r'(\d)-([А-ЯЁа-яёA-Za-z0-9])|([А-ЯЁA-Z]{2,})-(\d)',

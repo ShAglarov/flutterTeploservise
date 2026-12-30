@@ -990,11 +990,6 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     );
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
-  }
-
   Color _placeholderTextColor(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
@@ -1029,7 +1024,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                 children: [
                   Text('Дом',
                       style: TextStyle(
-                          fontSize: 12, color: _secondaryTextColor(context))),
+                          fontSize: 12, color: AppTheme.secondaryText(context))),
                   Text(widget.locationName!,
                       style: const TextStyle(
                           fontSize: 14.5, fontWeight: FontWeight.w600)),
@@ -1293,7 +1288,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                         'Мать, отец, брат, родственники, квартирант',
                         style: TextStyle(
                           fontSize: 12,
-                          color: _secondaryTextColor(context),
+                          color: AppTheme.secondaryText(context),
                         ),
                       ),
                   ],
@@ -1387,7 +1382,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                               ep.note!,
                               style: TextStyle(
                                 fontSize: 12,
-                                color: _secondaryTextColor(context),
+                                color: AppTheme.secondaryText(context),
                               ),
                             ),
                         ],
@@ -1607,7 +1602,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   }
 
   Widget _header(String text, {int? filled, int? total}) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final showCounter = filled != null && total != null && total > 0;
     final complete = showCounter && filled == total;
     return Padding(
@@ -1649,7 +1644,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
       );
 
   Widget _hint(String text) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
       child: Row(
@@ -1701,7 +1696,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   }) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final placeholderColor = _placeholderTextColor(context);
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
     final stackRow =
@@ -1864,7 +1859,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                       style: TextStyle(
                           fontSize: 12.5,
                           height: 1.3,
-                          color: _secondaryTextColor(context))),
+                          color: AppTheme.secondaryText(context))),
                 ],
               ),
             ),
@@ -1965,7 +1960,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     String? Function(String?)? validator,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final placeholderColor = _placeholderTextColor(context);
     final screenW = MediaQuery.sizeOf(context).width;
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;

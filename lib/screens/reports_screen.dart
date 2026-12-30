@@ -1190,7 +1190,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       );
     }
     final theme = Theme.of(context);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return NestedScrollView(
       headerSliverBuilder: (context, _) => [
         SliverToBoxAdapter(
@@ -1234,11 +1234,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       body: body,
     );
   }
-
-  static Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
 
   /// Удерживает знак валюты `₽` вместе с числом при переносах, сохраняя исходный текст в семантике.
   static Widget _rubText(
@@ -1298,7 +1293,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     String? subtitle,
     List<String>? subtitleParts,
   }) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final subtitleStyle = TextStyle(
       fontSize: 12.5,
       height: 1.3,
@@ -1720,7 +1715,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                     final docBalAdj = (doc['balance_adjustment'] as num?)?.toDouble() ??
                         (docEnd - (docStart + docCharged + docRecalc - docPaid));
                     final extraCharges = (doc['extra_charges'] as List?) ?? const [];
-                    final secondaryColor = _secondaryTextColor(context);
+                    final secondaryColor = AppTheme.secondaryText(context);
                     final isAdvance = docEnd < -0.005;
                     final endColor = _reportTextColor(
                       docEnd > 0.005 ? AppTheme.red(context) : AppTheme.green(context),
@@ -1965,7 +1960,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
 
   Widget _turnoverSummary(List<Widget> details) {
     if (!_compact) return Column(children: details);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return ExpansionTile(
       iconColor: secondaryColor,
       collapsedIconColor: secondaryColor,
@@ -1983,7 +1978,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: TextStyle(fontSize: 11.5, color: _secondaryTextColor(context))),
+        Text(label, style: TextStyle(fontSize: 11.5, color: AppTheme.secondaryText(context))),
         _rubText(value, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: fg)),
       ],
     );
@@ -2154,7 +2149,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
 
     final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod ?? '') : (_selectedPeriod ?? '');
 
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     return _reportLayout(
       heading: _reportHeader(
@@ -2633,7 +2628,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     final chronicSum = (totals['chronic_debt_sum'] as num?)?.toDouble() ?? 0.0;
     final chronicShare = (totals['chronic_debt_share'] as num?)?.toDouble() ?? 0.0;
 
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final hasRecalc = _n(totals['total_recalc']) != 0;
 
     return _reportLayout(
@@ -2694,7 +2689,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           child: IosSearchBar(
             controller: _houseSummarySearchController,
             hintText: 'Поиск по дому',
-            hintColor: secondaryColor,
             onChanged: (_) => _scheduleSearch('house_summary'),
           ),
         ),
@@ -3018,7 +3012,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     final latestChronicShare = _n(avgSource.firstOrNull?['chronic_debt_share']);
     final totalDebtChange = _monthlyInterval(periods).delta;
 
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     return _reportLayout(
       heading: _reportHeader(
@@ -3362,7 +3356,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                           'Открытый месяц: учитывать только просроченный долг',
                           style: TextStyle(
                             fontSize: 12.5,
-                            color: _secondaryTextColor(context),
+                            color: AppTheme.secondaryText(context),
                           ),
                         ),
                       ),
@@ -3464,7 +3458,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       if (openCurrentCnt > 0 || effectiveFilter == 'open_current') ('open_current', 'Выставлен счёт ($openCurrentCnt)', Colors.blueGrey),
     ];
 
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     final statusFilters = [
       for (final (status, label, color) in chips)
@@ -3497,7 +3491,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           child: IosSearchBar(
             controller: _receiptsSearchController,
             hintText: 'ФИО, адрес или ЛС',
-            hintColor: secondaryColor,
             onChanged: (_) => _scheduleSearch('receipts'),
           ),
         ),
@@ -3864,7 +3857,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     CrossAxisAlignment alignment = CrossAxisAlignment.end,
   }) {
     final fg = _reportTextColor(color);
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     return Column(
       crossAxisAlignment: alignment,
       mainAxisSize: MainAxisSize.min,
@@ -3993,7 +3986,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                           icon: Icons.card_giftcard_outlined,
                           title: 'Нет активных льгот',
                           subtitle: '${_scope.label} · ${_scope.balanceDescription}',
-                          subtitleColor: _secondaryTextColor(context),
+                          subtitleColor: AppTheme.secondaryText(context),
                           action: FilledButton.icon(
                             style: FilledButton.styleFrom(
                               backgroundColor: Colors.blue.shade800,
@@ -4124,7 +4117,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         Text(
           label,
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 12, color: _secondaryTextColor(context)),
+          style: TextStyle(fontSize: 12, color: AppTheme.secondaryText(context)),
         ),
       ],
     );

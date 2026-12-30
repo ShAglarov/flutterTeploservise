@@ -341,15 +341,10 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
     return e.toString();
   }
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 480;
     final textScale = MediaQuery.textScalerOf(context).scale(1);
@@ -561,7 +556,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
 
   Widget _errorState() {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final red = AppTheme.red(context);
 
     return LayoutBuilder(

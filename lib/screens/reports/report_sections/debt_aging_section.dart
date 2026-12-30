@@ -43,11 +43,6 @@ class DebtAgingSection extends StatelessWidget {
     };
   }
 
-  static Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   static Color _readableTone(BuildContext context, Color color) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     if (!isDark) {
@@ -84,7 +79,7 @@ class DebtAgingSection extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
 
     // Поддерживаем новый формат Map (/reports/debt-aging) и старый List.
     final Map<String, dynamic> map = data is Map

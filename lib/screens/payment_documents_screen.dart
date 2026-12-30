@@ -2988,11 +2988,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     if (mounted) _loadDocuments();
   }
 
-  Color _secondaryTextColor(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFD1D1D6)
-          : const Color(0xFF44444C);
-
   Color _readableTone(BuildContext context, Color color) {
     if (Theme.of(context).brightness == Brightness.dark) return color;
     return Color.lerp(color, Colors.black, 0.42)!;
@@ -3217,7 +3212,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     child: IosSearchBar(
                       controller: _searchController,
                       hintText: 'ФИО, ЛС или адрес',
-                      hintColor: _secondaryTextColor(context),
                       height: isWide ? 42 : 40,
                       onChanged: (_) {
                         setState(() {});
@@ -3281,7 +3275,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         iconColor: AppTheme.red(context),
                         title: 'Не удалось загрузить документы',
                         subtitle: _error!,
-                        subtitleColor: _secondaryTextColor(context),
+                        subtitleColor: AppTheme.secondaryText(context),
                         action: FilledButton.icon(
                           icon: const Icon(Icons.refresh_rounded, size: 18),
                           label: const Text('Повторить'),
@@ -3294,7 +3288,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         iconColor: AppTheme.accent(context),
                         title: 'Документы не найдены',
                         subtitle: 'Попробуйте изменить поисковый запрос или фильтры',
-                        subtitleColor: _secondaryTextColor(context),
+                        subtitleColor: AppTheme.secondaryText(context),
                         action: _hasActiveFilters()
                             ? OutlinedButton.icon(
                                 onPressed: _clearFilters,
@@ -3440,7 +3434,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             style: TextStyle(
               fontSize: 12,
               fontFeatures: const [FontFeature.tabularFigures()],
-              color: _secondaryTextColor(context),
+              color: AppTheme.secondaryText(context),
             ),
           ),
           if (_showScrollToTop) ...[
@@ -3625,7 +3619,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Widget _statCard(String label, double value, Color color, IconData icon, {bool isCount = false}) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final amountColor = _readableTone(context, color);
     return IosGlassCard(
       tintColor: color,
@@ -3649,7 +3643,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Widget _buildStatItem(String label, double value, Color color, {bool isCount = false}) {
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final amountColor = _readableTone(context, color);
     return Expanded(
       child: Padding(
@@ -3875,7 +3869,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final effectiveRecalc = rawRecalc + pendingDocRecalc;
     final isDebt = totalDebtEnd > 0.01;
     final isOverpaid = totalDebtEnd < -0.01;
-    final secondaryColor = _secondaryTextColor(context);
+    final secondaryColor = AppTheme.secondaryText(context);
     final debtColor = isDebt
         ? _readableTone(context, red)
         : isOverpaid

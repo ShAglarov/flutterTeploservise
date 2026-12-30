@@ -394,15 +394,10 @@ class _HouseWorkReportsScreenState
 
   // ─────────────── UI ───────────────
 
-  Color _secondaryTextColor(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 480;
     final textScale = MediaQuery.textScalerOf(context).scale(1);
@@ -608,7 +603,7 @@ class _HouseWorkReportsScreenState
 
   Widget _periodSelector() {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final width = MediaQuery.sizeOf(context).width;
     final textScale = MediaQuery.textScalerOf(context).scale(1);
     final compact = width < 420;
@@ -790,7 +785,7 @@ class _HouseWorkReportsScreenState
 
   Widget _errorState() {
     final cs = Theme.of(context).colorScheme;
-    final secondary = _secondaryTextColor(context);
+    final secondary = AppTheme.secondaryText(context);
     final red = AppTheme.red(context);
 
     return LayoutBuilder(
@@ -1854,11 +1849,7 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondary =
-        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
-    final hintColor =
-        isDark ? const Color(0xFFC2C2CA) : const Color(0xFF484852);
+    final secondary = AppTheme.secondaryText(context);
     final screenSize = MediaQuery.sizeOf(context);
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final usableH = screenSize.height - keyboardInset;
@@ -1993,7 +1984,6 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
                   child: IosSearchBar(
                     controller: _queryCtrl,
                     hintText: 'Поиск работ...',
-                    hintColor: hintColor,
                     height: compactVertical ? 40 : 44,
                     onChanged: (v) => setState(() => _query = v.trim()),
                   ),
