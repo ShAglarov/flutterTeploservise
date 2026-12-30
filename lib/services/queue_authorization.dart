@@ -160,10 +160,12 @@ Future<T> guardDelivery<T>(
     dio.interceptors.add(_DeliveryInterceptor());
   }
   final generation = access?._gate.generation;
+  final parent = Zone.current[_deliveryGuard] as bool Function()?;
   return runZoned(
     action,
     zoneValues: {
       _deliveryGuard: () =>
+          (parent == null || parent()) &&
           (access == null ||
               access._gate.isGenerationCurrent(generation!) &&
                   access.canSend) &&

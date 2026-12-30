@@ -272,10 +272,6 @@ class SyncWorker {
           }
           final outcome = await guardDelivery(
             _dio, _authorization, () => asOfflineReplay(() => _processChange(change)),
-            permission: change.entityType == 'incident_comment' ||
-                    change.entityType == 'incident' && change.actionType == 'comment'
-                ? () => commentAccess?.call(null, null)
-                : null,
           );
           if (outcome == _Outcome.sent) {
             sent++;
@@ -447,13 +443,6 @@ class SyncWorker {
       await _repository.updatePendingStatus(change.id, 'pending');
       return _Outcome.deferred;
     } catch (e) {
-      if (comment && deliveryPaused(e)) {
-        final denied = _canSend && commentAccess?.call(null, null) == false;
-        await _repository.holdUnsentComment(
-          original, change, reason: denied ? commentReviewMessage : null,
-        );
-        return denied ? _Outcome.rejected : _Outcome.deferred;
-      }
       if (deliveryPaused(e) ||
           (e is DioException && e.type == DioExceptionType.cancel && !_canSend)) {
         await _repository.updatePendingStatus(change.id, 'pending');
@@ -879,12 +868,22 @@ class SyncWorker {
     if (allowed != true || incidentId == null || incidentId <= 0) {
       throw _CommentNotSent(denied: allowed == false);
     }
-    final real = await _commentService.postComment(
-      incidentId,
-      text,
-      idempotencyKey: _idemKey,
-      clientMessageId: _idemKey,
-    );
+    // У старых записей автор может быть только в локальной реплике.
+    // До самого HTTP используем проверенного автора и организацию записи.
+    final real = await guardDelivery(
+      _dio,
+      null,
+      () => _commentService.postComment(
+        incidentId,
+        text,
+        idempotencyKey: _idemKey,
+        clientMessageId: _idemKey,
+      ),
+      permission: () => _commentAllowed(author, payload),
+    ).onError((Object error, StackTrace stack) {
+      if (!deliveryPaused(error)) Error.throwWithStackTrace(error, stack);
+      throw _CommentNotSent(denied: _canSend && _commentAllowed(author, payload) == false);
+    });
     if (_commentAllowed(author, payload) != true) throw const _DependencyNotReady();
     if (tempId != null) {
       await _repository.replaceOfflineComment(tempId, real);

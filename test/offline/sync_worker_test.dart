@@ -246,14 +246,14 @@ void main() {
     expect(pending.single.retryCount, 0);
   });
 
-  for (final revokeAfterClaim in [false, true]) {
-    test('Запрет до POST не старит ключ за 6 дней, после захвата=$revokeAfterClaim', () async {
+  for (final allowedChecks in [0, 1, 2]) {
+    test('Запрет до POST не старит ключ за 6 дней, успешных проверок=$allowedChecks', () async {
       await repo.addCommentOffline(incidentId: 55, text: 'Ремонт', userId: 7, organizationId: 10);
       final original = (await all()).single;
       final key = SyncRepository.decodePayload(original)[SyncRepository.idempotencyField];
       var checks = 0;
       fixedNow = fixedNow.add(const Duration(milliseconds: 321));
-      mayPost = () => revokeAfterClaim && ++checks == 1;
+      mayPost = () => ++checks <= allowedChecks;
       expect(await worker.syncNow(), 0);
       expect(server.calls, isEmpty);
       final held = (await all()).single;
