@@ -671,6 +671,7 @@ class _OperationState extends State<_Operation>
           _confirmed = false;
         }),
         money: true,
+        optionalMoney: true,
         helper: 'Укажите лимит, если его подтвердила УК.',
       ),
       _Field(
@@ -681,6 +682,7 @@ class _OperationState extends State<_Operation>
           _confirmed = false;
         }),
         money: true,
+        allowZero: true,
         helper:
             'Введите только прошлые оплаты вне Pulse. Остальные платежи по договору учтутся автоматически.',
       ),

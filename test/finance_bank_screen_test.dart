@@ -377,6 +377,30 @@ Future<void> _roundTripDraft(
 }
 
 void main() {
+  testWidgets('3.02 Третья цифра копеек блокирует списание у поля', (tester) async {
+    final bank = _Fixture();
+    await bank.start(tester);
+    await tester.tap(find.byTooltip('Добавить выписку'));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Ввести строку вручную');
+    await _tap(tester, 'Поступление');
+    await _tap(tester, 'Списание');
+    await _type(tester, 'Номер операции банка', '007');
+    await _type(tester, 'Контрагент', 'Банк');
+    await _type(tester, 'Назначение платежа', 'Комиссия');
+    await _type(tester, 'Сумма по выписке', '1,234');
+    final error = find.text('Укажите рубли и до двух знаков копеек');
+    expect(error, findsOneWidget);
+    await _tap(tester, 'Добавить для сверки');
+    expect(error, findsOneWidget);
+    expect(bank.writes, isEmpty);
+    await _type(tester, 'Сумма по выписке', '1,23');
+    await tester.pumpAndSettle();
+    expect(error, findsNothing);
+    await _tap(tester, 'Добавить для сверки');
+    expect(bank.writes.single.data['amount_cents'], -123);
+  });
+
   testWidgets(
     'Сигналы во время запроса догружают список один раз и сохраняют поиск',
     (tester) async {

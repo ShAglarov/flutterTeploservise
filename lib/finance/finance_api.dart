@@ -391,3 +391,29 @@ int? parseMoney(String text) {
   // Общий предел точного целого для Flutter Web и нативных сборок.
   return cents != null && cents <= 9007199254740991 ? cents : null;
 }
+
+/// Обратное преобразование для полей ввода. Направление задаёт операция.
+String formatMoneyInput(int cents, {bool trimZeroCents = false}) {
+  final digits = cents.toString().replaceFirst('-', '').padLeft(3, '0');
+  final split = digits.length - 2;
+  final whole = digits.substring(0, split);
+  final fraction = digits.substring(split);
+  return trimZeroCents && fraction == '00' ? whole : '$whole,$fraction';
+}
+
+String? moneyInputError(
+  String? value, {
+  required int maxCents,
+  int minimumCents = 0,
+  bool optional = false,
+  bool allowZero = false,
+}) {
+  final text = value?.trim() ?? '';
+  if (optional && text.isEmpty) return null;
+  final cents = parseMoney(text);
+  if (cents == null) return 'Укажите рубли и до двух знаков копеек';
+  if (cents > maxCents) return 'Сумма превышает допустимую';
+  if (cents < minimumCents) return 'Минимум ${formatMoney(minimumCents)}';
+  if (cents == 0 && !allowZero) return 'Укажите сумму больше нуля';
+  return null;
+}

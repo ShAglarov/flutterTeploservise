@@ -192,6 +192,81 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('3.02 Новый бюджет проверяет копейки до отправки', (tester) async {
+    final api = _Api();
+    await _show(tester, api, settings: true);
+    await _tap(tester, 'Бюджеты домов');
+    await _tap(tester, 'Утвердить бюджет');
+    await _tap(tester, 'Дом');
+    await _tap(tester, 'Дом 18');
+    await _tap(tester, 'Ответственный');
+    await _tap(tester, 'Инженер · № 12');
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.first, 'Покраска');
+    await tester.enterText(fields.last, 'Утверждено');
+    final amount = fields.at(1);
+    await tester.enterText(amount, '1,234');
+    await tester.pumpAndSettle();
+    final error = find.text('Укажите рубли и до двух знаков копеек');
+    expect(error, findsOneWidget);
+    await _tap(tester, 'Утвердить бюджет');
+    expect(error, findsOneWidget);
+    expect(
+      find.ancestor(
+        of: find.text('Проверьте выделенные суммы.'),
+        matching: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.liveRegion == true,
+        ),
+      ),
+      findsWidgets,
+    );
+    expect(api.calls, isEmpty);
+    await tester.enterText(amount, '1,23');
+    await tester.pumpAndSettle();
+    expect(error, findsNothing);
+    await _tap(tester, 'Утвердить бюджет');
+    expect(api.calls.single.$2['amount_cents'], 123);
+  });
+
+  testWidgets('3.02 Минимум новой версии включает расход и резерв', (tester) async {
+    final api = _Api();
+    await _show(tester, api, settings: true);
+    await _tap(tester, 'Бюджеты домов');
+    await tester.drag(find.byType(ListView), const Offset(0, -490));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Изменить бюджет');
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.last, 'Обновление суммы');
+    await tester.enterText(fields.first, '15999,99');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Минимум'), findsOneWidget);
+    await _tap(tester, 'Утвердить новую версию');
+    expect(api.calls, isEmpty);
+    await tester.enterText(fields.first, '32000,01');
+    await _tap(tester, 'Утвердить новую версию');
+    expect(api.calls.single.$2['amount_cents'], 3200001);
+  });
+
+  testWidgets('3.02 Ровно сумма резерва и расхода допустима', (tester) async {
+    final api = _Api();
+    api.budget['held_cents'] = 1;
+    api.budget['available_cents'] = 1399999;
+    await _show(tester, api, settings: true);
+    await _tap(tester, 'Бюджеты домов');
+    await tester.drag(find.byType(ListView), const Offset(0, -490));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Изменить бюджет');
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.last, 'Включён резерв');
+    await tester.enterText(fields.first, '16000');
+    await _tap(tester, 'Утвердить новую версию');
+    expect(api.calls, isEmpty);
+    expect(find.text('Минимум ${formatMoney(1600001)}'), findsOneWidget);
+    await tester.enterText(fields.first, '16000,01');
+    await _tap(tester, 'Утвердить новую версию');
+    expect(api.calls.single.$2['amount_cents'], 1600001);
+  });
+
   testWidgets('test_acceptance_68_budget_balance_and_version', (tester) async {
     final api = _Api();
     await _show(tester, api, settings: true);
