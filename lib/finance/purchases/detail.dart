@@ -468,10 +468,40 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
           'Решение · ${_day(decision['date'])}',
           [
             ..._decision(decision),
-            if (decision['reserved'] == true &&
+            if (p['reserved_cents'] == null &&
+                decision['reserved'] == true &&
                 p['status'] == 'approved' &&
                 decision['issue'] == null)
               Text('Резерв ${formatMoney(decision['limit_cents'])}'),
+            if ((p['reserved_cents'] ?? 0) > 0) ...[
+              Text('Денежный резерв · ${formatMoney(p['reserved_cents'])}'),
+              if (p['active_reserve_cents'] > 0)
+                Text(
+                  'В резерве сейчас · ${formatMoney(p['active_reserve_cents'])}',
+                ),
+              if (p['released_reserve_cents'] > 0)
+                Text(
+                  'Высвобождено из резерва · ${formatMoney(p['released_reserve_cents'])}',
+                ),
+            ],
+            for (final row in _rows(p['budget_allocations'])) ...[
+              const Divider(),
+              Text(
+                'Дом № ${row['house_id']} · ${row['article']} · версия ${row['version']}',
+              ),
+              Text('${_day(row['starts_on'])} – ${_day(row['ends_on'])}'),
+              Text(
+                'Занято · ${formatMoney(row['held_cents'])}  •  Чистый расход · ${formatMoney(row['spent_cents'] - row['refunded_cents'])}',
+              ),
+              if (row['exception_kind'] != null)
+                _Hint(
+                  row['reviewed'] == true
+                      ? 'Превышение бюджета разобрано.'
+                      : row['review_on'] != null
+                      ? 'Превышение бюджета. Разбор до ${_day(row['review_on'])}.'
+                      : 'Превышение бюджета согласовано отдельно.',
+                ),
+            ],
             for (final field in const {
               'issue': 'Выдано',
               'change': 'Возвращено в кассу',
@@ -509,6 +539,10 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
             for (final line in _rows(actual['items']))
               Text('${_lineName(line)} · ${_lineText(line)}'),
             if (savings > 0) Text('Экономия ${formatMoney(savings)}'),
+            if ((p['released_reserve_cents'] ?? 0) > 0)
+              const Text(
+                'Экономия считается от сметы. Из резерва высвобождается неиспользованная часть выделенных денег.',
+              ),
             if (savings < 0) Text('Сверх сметы ${formatMoney(-savings)}'),
             if (actual['settlement'] case final _Json settlement)
               Text(
