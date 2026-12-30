@@ -635,6 +635,30 @@ void main() {
     },
   );
 
+  testWidgets('2.12. Задачи с одинаковым номером ведут на чек и выплату', (
+    t,
+  ) async {
+    final api = _Api()
+      ..rows = [
+        _receipt,
+        {
+          ..._receipt,
+          'source': 'payment',
+          'id': 'payment-4-review-2',
+          'action': 'Открыть выплату',
+        },
+      ];
+    await _show(t, api);
+    await _tap(t, 'Проверить результат');
+    expect(api.routes.single.name, '/finance/payment');
+    expect(api.routes.single.arguments, 4);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await _tap(t, 'Открыть выплату');
+    expect(api.routes.last.name, '/finance/payout');
+    expect(api.routes.last.arguments, 4);
+  });
+
   testWidgets('Устаревшее решение показывается без повторного подтверждения', (
     tester,
   ) async {

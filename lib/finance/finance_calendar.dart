@@ -6,6 +6,7 @@ import 'finance_api.dart';
 import 'finance_guide.dart';
 import 'finance_links.dart';
 import 'finance_sync.dart';
+import 'route_arguments.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -79,7 +80,7 @@ class _CalendarState extends State<_Calendar> with FinanceLiveState<_Calendar> {
     }
   }
 
-  Future<void> open(String path, [int? id]) async {
+  Future<void> open(String path, [Object? id]) async {
     await Navigator.of(context).pushNamed('/finance/$path', arguments: id);
     if (mounted) await load();
   }
@@ -318,6 +319,15 @@ class _CalendarState extends State<_Calendar> with FinanceLiveState<_Calendar> {
       _ => ('Выплата', 'obligations'),
     };
     final int covered = event['covered_cents'];
+    final id = event['source_id'];
+    final payroll = PayrollSourceKind.values
+        .where((k) => k.name == event['kind'])
+        .firstOrNull;
+    final target = id is! int || id <= 0
+        ? null
+        : payroll == null
+        ? id
+        : (kind: payroll, sourceId: id);
     return ListTile(
       contentPadding: EdgeInsets.zero,
       title: Text(event['title'] ?? label),
@@ -329,8 +339,8 @@ class _CalendarState extends State<_Calendar> with FinanceLiveState<_Calendar> {
           if (covered > 0) 'Из резерва ${_money(covered)}',
         ].join('\n'),
       ),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: () => open(path, event['source_id']),
+      trailing: target == null ? null : const Icon(Icons.chevron_right),
+      onTap: target == null ? null : () => open(path, target),
     );
   }
 }

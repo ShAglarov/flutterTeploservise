@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/activity/screens.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_guide.dart';
+import 'package:teploservice_flutter/finance/finance_home.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
@@ -29,6 +30,7 @@ class _Api extends FinanceApi {
   _Api() : super(Dio());
 
   final years = <int?>[];
+  final journal = <Map<String, dynamic>>[];
   final routes = <RouteSettings>[];
   final exports = <Map<String, dynamic>>[];
   int? missing;
@@ -38,6 +40,10 @@ class _Api extends FinanceApi {
 
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
+    if (path == '/journal/entries') {
+      journal.add(query!);
+      throw StateError('Запрос журнала получен');
+    }
     expect(path, '/activity');
     years.add(query?['year']);
     final year = years.last ?? 2027;
@@ -132,6 +138,9 @@ Future<void> _open(
         ),
         onGenerateRoute: (settings) {
           api.routes.add(settings);
+          if (settings.name == '/finance/journal') {
+            return financeRoute(settings);
+          }
           return MaterialPageRoute<void>(
             settings: settings,
             builder: (_) =>
@@ -153,6 +162,23 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  testWidgets('2.12. Из ФХД за 2024 год открывается журнал за полный год', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _open(tester, api);
+    for (var i = 0; i < 3; i++) {
+      await _tap(tester, find.byTooltip('Предыдущий год'));
+    }
+    await _tap(tester, find.text('Проверить данные'));
+    await _tap(tester, find.text('Журнал операций'));
+    expect(api.journal.first['from_date'], '2024-01-01');
+    expect(api.journal.first['to_date'], '2024-12-31');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(api.years.last, 2024);
+    expect(find.text('Предпросмотр за 2024 год'), findsOneWidget);
+  });
   testWidgets(
     'Год меняется стрелками в пределах даты УК. Pulse AI получает только тему и год',
     (tester) async {

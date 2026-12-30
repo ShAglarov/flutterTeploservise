@@ -13,6 +13,7 @@ import '../../utils/web_download.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
+import '../route_arguments.dart';
 
 part 'data.dart';
 part 'preparation.dart';
@@ -21,7 +22,8 @@ part 'archive.dart';
 part 'evidence.dart';
 
 class ActivityReportScreen extends ConsumerWidget {
-  const ActivityReportScreen({super.key});
+  const ActivityReportScreen({super.key, this.initialYear});
+  final int? initialYear;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -33,7 +35,8 @@ class ActivityReportScreen extends ConsumerWidget {
     }
     final api = ref.watch(financeApiProvider);
     final sync = financeSyncFor(api);
-    Widget page() => _Page(api, org, key: ValueKey((api, org)));
+    Widget page() =>
+        _Page(api, org, initialYear, key: ValueKey((api, org, initialYear)));
     if (sync == null) return page();
     // Статус соединения и отзыв доступа могут прийти без события журнала.
     return ListenableBuilder(
@@ -70,7 +73,8 @@ Widget _denied() => Scaffold(
 );
 
 class _Page extends ConsumerStatefulWidget {
-  const _Page(this.api, this.org, {super.key});
+  const _Page(this.api, this.org, this.initialYear, {super.key});
+  final int? initialYear;
 
   final FinanceApi api;
   final int org;
@@ -92,7 +96,7 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
   void initState() {
     super.initState();
     // Границы года и первоначальный выбор зависят от местной даты УК.
-    _load(null);
+    _load(widget.initialYear);
   }
 
   @override
@@ -268,7 +272,14 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
 
   Future<void> _openSource(String route) async {
     if (_busy || !_allowed()) return;
-    await Navigator.of(context).pushNamed(route);
+    final data = _report;
+    if (data == null) return;
+    await Navigator.of(context).pushNamed(
+      route,
+      arguments: route == '/finance/journal'
+          ? FinancePeriod.year(data.year)
+          : null,
+    );
     // Возврат из журнала и событие от сервера могут прийти одновременно.
     if (_allowed() && !_busy) await _refresh();
   }

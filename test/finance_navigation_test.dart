@@ -5,6 +5,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/destinations.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_home.dart';
+import 'package:teploservice_flutter/finance/payroll/payments.dart';
+import 'package:teploservice_flutter/finance/payroll/screens.dart';
+import 'package:teploservice_flutter/finance/receipts/screens.dart';
+import 'package:teploservice_flutter/finance/route_arguments.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
@@ -109,6 +113,62 @@ Future<ProviderContainer> _show(
 }
 
 void main() {
+  testWidgets('2.12. У чека, выплаты и движения независимые адресаты', (
+    t,
+  ) async {
+    final api = _Api();
+    await _show(
+      t,
+      api,
+      home: const Scaffold(),
+      grants: ['finance.read', 'payroll.read'],
+    );
+    final nav = Navigator.of(t.element(find.byType(Scaffold)));
+    Future<void> open(String suffix, Object value) async {
+      if (nav.canPop()) {
+        nav.pop();
+        await t.pumpAndSettle();
+      }
+      nav.pushNamed('/finance/$suffix', arguments: value);
+      await t.pumpAndSettle();
+    }
+
+    for (final route in ['receipt', 'payment']) {
+      await open(route, 34);
+      expect(
+        t.widget<CashReceiptScreen>(find.byType(CashReceiptScreen)).paymentId,
+        34,
+      );
+    }
+    await open('payout', 34);
+    final payment = t.widget<PayrollScreen>(find.byType(PayrollScreen));
+    expect(payment.paymentId, 34);
+    expect(payment.userId, isNull);
+    await open('payout-entry', 34);
+    final group = t.widget<PayrollPaymentsScreen>(
+      find.byType(PayrollPaymentsScreen),
+    );
+    expect(group.entryId, 34);
+    expect(group.paymentId, isNull);
+    await open('receipt', const ReceiptTarget(34));
+    expect(
+      t.widget<CashReceiptScreen>(find.byType(CashReceiptScreen)).paymentId,
+      34,
+    );
+    for (final (route, value) in <(String, Object)>[
+      ('receipt', const PayoutTarget(34)),
+      ('payout', const PayoutEntryTarget(34)),
+      ('payout-entry', const ReceiptTarget(34)),
+      ('payment', 0),
+      ('receipt', 0),
+      ('payout', 0),
+      ('payout-entry', 0),
+    ]) {
+      await open(route, value);
+      expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+    }
+  });
+
   testWidgets(
     'Вход в годовые формы доступен только в своей УК и зависит от прав',
     (tester) async {

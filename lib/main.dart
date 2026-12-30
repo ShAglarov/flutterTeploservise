@@ -712,7 +712,10 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
             PushDestination.chat => IncidentChatScreen(incidentId: target.id),
             PushDestination.incident => IncidentDetailScreen(incidentId: target.id),
             PushDestination.residentRequests =>
-              const ResidentsManagementScreen(initialStatusFilter: 'PENDING'),
+              ResidentsManagementScreen(
+                initialStatusFilter: 'PENDING',
+                residentId: target.id,
+              ),
             PushDestination.boilerJournal => BoilerDigitalTwinScreen(
               boilerHouseId: target.id,
               initialSection: TwinSection.journal,

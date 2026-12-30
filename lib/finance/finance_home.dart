@@ -12,6 +12,7 @@ import 'bank/screens.dart';
 import 'destinations.dart';
 import 'finance_api.dart';
 import 'finance_calendar.dart';
+import 'route_arguments.dart';
 import 'reports/rso.dart';
 import 'tasks/obligations.dart';
 import 'finance_guide.dart';
@@ -44,7 +45,10 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     );
   }
   final arg = settings.arguments;
-  final id = arg is int && arg > 0 ? arg : null;
+  final record = FinanceRecord.parse(path, arg);
+  final id = arg is int && arg > 0 ? arg : record?.id;
+  final period = arg is FinancePeriod ? arg : null;
+  final calendar = arg is PayrollSource ? arg : null;
   final page = switch (path) {
     '/finance/entry' || '/finance/journal' => MoneyPage.journal,
     '/finance/purchase' || '/finance/purchases' => MoneyPage.purchases,
@@ -99,6 +103,31 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
           return FinanceInsightsScreen(arg);
         }
         if (requiresId && id == null) return const _Denied();
+        if (arg is FinanceRecord && record == null) return const _Denied();
+        if (period != null) {
+          final annual = const {
+            '/finance/annual',
+            '/finance/activity',
+            '/finance/building-year',
+          }.contains(path);
+          if (!period.valid ||
+              (annual && period.year == null) ||
+              (annual && path != '/finance/activity' && period.year! < 2025) ||
+              (!annual &&
+                  !const {
+                    '/finance/journal',
+                    '/finance/overview',
+                    '/finance/reports',
+                  }.contains(path))) {
+            return const _Denied();
+          }
+        }
+        if (calendar != null &&
+            (path != '/finance/payroll' ||
+                calendar.sourceId <= 0 ||
+                !access.hasPermission(PermissionKey.payrollRead))) {
+          return const _Denied();
+        }
         if (path == '/finance/counts' &&
             access.hasPermission(PermissionKey.financeCashier)) {
           return const AccountsScreen();
@@ -120,6 +149,13 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
           return const _Denied();
         }
         if (page == null || !page.allowed(access)) return const _Denied();
+        if (record != null) {
+          return switch (record) {
+            ReceiptTarget(:final id) => CashReceiptScreen(paymentId: id),
+            PayoutTarget(:final id) => PayrollScreen(paymentId: id),
+            PayoutEntryTarget(:final id) => PayrollPaymentsScreen(entryId: id),
+          };
+        }
         return switch (path) {
           '/finance/policy' => const FinancePolicy(),
           '/finance/calendar' => FinanceCalendar(
@@ -127,9 +163,13 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
           ),
           '/finance/obligations' => ObligationsScreen(obligationId: id),
           '/finance/rso' => RsoReconciliationScreen(invoiceId: id),
-          '/finance/annual' => const AnnualReportScreen(),
-          '/finance/activity' => const ActivityReportScreen(),
-          '/finance/building-year' => const BuildingYearScreen(),
+          '/finance/annual' => AnnualReportScreen(initialYear: period?.year),
+          '/finance/activity' => ActivityReportScreen(
+            initialYear: period?.year,
+          ),
+          '/finance/building-year' => BuildingYearScreen(
+            initialYear: period?.year,
+          ),
           '/finance/year' => YearReports(
             canManage: access.hasPermission(PermissionKey.financeManage),
             canExport: access.hasPermission(PermissionKey.financeExport),
@@ -138,12 +178,18 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
           '/finance/bank' => BankScreen(candidateId: id),
           '/finance/cash-year' => const CashYearScreen(),
           '/finance/shifts' => CashShiftsScreen(shiftId: id),
-          '/finance/journal' => JournalScreen(accountId: id),
+          '/finance/journal' => JournalScreen(
+            accountId: id,
+            filters: period?.filters ?? const {},
+          ),
+          '/finance/overview' => OverviewScreen(
+            initial: period?.filters ?? const {},
+          ),
+          '/finance/reports' => finance.ReportsScreen(
+            initial: period?.filters ?? const {},
+          ),
+          '/finance/payroll' => PayrollScreen(source: calendar),
           '/finance/employee' => PayrollScreen(userId: id),
-          '/finance/payout-entry' => PayrollPaymentsScreen(entryId: id),
-          '/finance/payout' => PayrollScreen(paymentId: id),
-          '/finance/payment' ||
-          '/finance/receipt' => CashReceiptScreen(paymentId: id!),
           '/finance/purchase' => PurchasesScreen(purchaseId: id),
           _ => _screen(page, access),
         };

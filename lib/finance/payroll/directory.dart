@@ -305,6 +305,16 @@ class _DirectoryState extends State<_Directory>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         FinanceSyncBar(api: _scope.api),
+        if (_scope.source case final source?)
+          _Panel([
+            PayrollHeading(
+              Icons.event_outlined,
+              '${source.kind.title} №${source.sourceId}',
+            ),
+            const Text(
+              'Основание из календаря. Для сверки выберите договор и месяц.',
+            ),
+          ]),
         FinanceGuide(
           topic: 'payroll',
           title: 'Штат и ГПХ',

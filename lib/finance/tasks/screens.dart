@@ -283,6 +283,7 @@ class _DeskState extends ConsumerState<_Desk>
       'obligation' => '/finance/obligations',
       'purchase' => '/finance/purchase',
       'receipt' => '/finance/payment',
+      'payment' => '/finance/payout',
       'bank' || 'issue' => '/finance/bank',
       'shift' => '/finance/shifts',
       _ => null,
@@ -294,11 +295,10 @@ class _DeskState extends ConsumerState<_Desk>
       );
       return;
     }
-    // The payroll entry point supports a specific employee or payment. A
+    // The payroll entry point supports a specific employee. A
     // contractor's own acts are listed on the unfiltered personal page only.
     final page = switch (row['source']) {
       'period' || 'accrual' => PayrollScreen(userId: row['user_id'] as int?),
-      'payment' => PayrollScreen(paymentId: id),
       'payment_review' => PaymentReviewScreen(reviewId: id),
       'device' => const SyncQueueScreen(),
       _ => throw const FormatException(),

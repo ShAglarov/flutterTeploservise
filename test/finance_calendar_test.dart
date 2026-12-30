@@ -4,6 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_calendar.dart';
+import 'package:teploservice_flutter/finance/finance_home.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
 class _Rights extends PermissionStateNotifier {
@@ -22,8 +25,14 @@ class _Rights extends PermissionStateNotifier {
 class _Api extends FinanceApi {
   _Api() : super(Dio());
   final calls = <int>[];
+  String kind = 'rso';
+  final cards = <Map<String, dynamic>>[];
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
+    if (path == '/payroll/cards') {
+      cards.add(query!);
+      return <String, dynamic>{'today': '2026-03-08'};
+    }
     expect(path, '/calendar');
     calls.add(query!['days']);
     return <String, dynamic>{
@@ -51,7 +60,7 @@ class _Api extends FinanceApi {
           'scenario_cents': 350000,
           'items': [
             <String, dynamic>{
-              'kind': 'rso',
+              'kind': kind,
               'title': 'Отопление',
               'source_id': 42,
               'due_on': '2026-03-08',
@@ -66,6 +75,44 @@ class _Api extends FinanceApi {
 }
 
 void main() {
+  for (final (kind, title) in [
+    ('payroll', 'Начисление'),
+    ('withholding', 'Удержание'),
+    ('contribution', 'Взнос'),
+  ]) {
+    testWidgets(
+      '2.12. Основание $kind не становится сотрудником или выплатой',
+      (tester) async {
+        final api = _Api()..kind = kind;
+        tester.view.physicalSize = const Size(390, 1800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              financeApiProvider.overrideWithValue(api),
+              permissionStateProvider.overrideWith(_Rights.new),
+              currentOrganizationProvider.overrideWithBuild((_, _) => 7),
+              currentOrganizationFunctionProvider.overrideWithBuild(
+                (_, _) => OrganizationFunction.uk,
+              ),
+            ],
+            child: MaterialApp(
+              onGenerateRoute: financeRoute,
+              home: const FinanceCalendar(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Отопление'));
+        await tester.tap(find.text('Отопление'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('$title №42'), findsOneWidget);
+        expect(api.cards.single, isEmpty);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
   testWidgets(
     '№65 и №71. Горизонт и сценарий меняют только прогноз, отзыв права убирает данные',
     (tester) async {

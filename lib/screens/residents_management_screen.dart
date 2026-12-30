@@ -18,10 +18,12 @@ import '../widgets/resident_form_sheet.dart';
 /// Экран управления жильцами — список, создание, редактирование, блокировка
 class ResidentsManagementScreen extends ConsumerStatefulWidget {
   final String initialStatusFilter;
+  final int? residentId;
 
   const ResidentsManagementScreen({
     super.key,
     this.initialStatusFilter = 'all',
+    this.residentId,
   });
 
   @override
@@ -35,6 +37,8 @@ class _ResidentsManagementScreenState
   List<Map<String, dynamic>> _residents = [];
   bool _isLoading = true;
   String? _error;
+  final _searchFocus = FocusNode();
+  Map<String, dynamic>? _requested;
   final _searchCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   Timer? _debounce;
@@ -55,7 +59,21 @@ class _ResidentsManagementScreenState
   }
 
   @override
+  void didUpdateWidget(ResidentsManagementScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.residentId != oldWidget.residentId ||
+        widget.initialStatusFilter != oldWidget.initialStatusFilter) {
+      _statusFilter = widget.initialStatusFilter;
+      _searchCtrl.clear();
+      _onlyCourtDecision = false;
+      _requested = null;
+      _load();
+    }
+  }
+
+  @override
   void dispose() {
+    _searchFocus.dispose();
     _debounce?.cancel();
     _searchCtrl.dispose();
     _scrollCtrl.dispose();
@@ -92,6 +110,17 @@ class _ResidentsManagementScreenState
               .whereType<Map>()
               .map((e) => Map<String, dynamic>.from(e))
               .toList();
+          final id = widget.residentId;
+          _requested = id == null || id <= 0 || _statusFilter != 'PENDING'
+              ? null
+              : _residents.where((row) =>
+                  row['id'] == id &&
+                  row['approval_status']?.toString().toUpperCase() == 'PENDING',
+                ).singleOrNull;
+          if (_requested case final row?) {
+            _residents.remove(row);
+            _residents.insert(0, row);
+          }
           _error = null;
           _isLoading = false;
         });
@@ -154,18 +183,35 @@ class _ResidentsManagementScreenState
         ref.watch(pendingResidentRegistrationsCountProvider).value ?? 0;
     final size = MediaQuery.sizeOf(context);
     final narrowBar = size.width < 440;
-    final shortScreen = size.height < 500;
+    final shortScreen = size.height < 500 || widget.residentId != null;
     final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
     final secondaryColor = _secondaryTextColor(context);
 
     final headerControls = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (!_isLoading && _error == null && widget.residentId != null &&
+            _statusFilter == 'PENDING' && _requested == null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              children: [
+                Text('Заявка №${widget.residentId} не найдена в этом списке. '
+                    'Показано до 500 записей. Уточните ФИО или адрес.'),
+                TextButton.icon(
+                  onPressed: _searchFocus.requestFocus,
+                  icon: const Icon(Icons.search),
+                  label: const Text('Найти заявку'),
+                ),
+              ],
+            ),
+          ),
         // Поиск
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: IosSearchBar(
             controller: _searchCtrl,
+            focusNode: _searchFocus,
             hintText: 'ФИО, логин, адрес, Л/С',
             hintColor: secondaryColor,
             onChanged: (_) {
@@ -539,7 +585,9 @@ class _ResidentsManagementScreenState
     final isApproving = residentId != null && _approvingIds.contains(residentId);
     final hasQrBoundAccount = isPending && account.trim().isNotEmpty;
 
+    final requested = identical(r, _requested);
     return IosGlassCard(
+      key: requested ? ValueKey('resident-push-$residentId') : null,
       margin: const EdgeInsets.symmetric(vertical: 4),
       tintColor: isPending
           ? AppTheme.orange(context)
@@ -565,6 +613,11 @@ class _ResidentsManagementScreenState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (requested)
+                  Text(
+                    'Заявка №$residentId из уведомления',
+                    style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600),
+                  ),
                 Row(
                   children: [
                     Flexible(

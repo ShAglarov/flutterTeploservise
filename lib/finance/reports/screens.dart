@@ -35,7 +35,8 @@ bool _canReadPayroll(PermissionSnapshot rights) => const [
 /// The host route may stay open during an organisation or permission change.
 /// Replace the entire report, including form and scroll state, in that case.
 class ReportsScreen extends ConsumerWidget {
-  const ReportsScreen({super.key});
+  const ReportsScreen({super.key, this.initial = const {}});
+  final Map<String, dynamic> initial;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -49,7 +50,11 @@ class ReportsScreen extends ConsumerWidget {
     final api = ref.watch(financeApiProvider);
     return _Scoped(
       api,
-      _ReportPage(key: ValueKey((api, _canReadPayroll(rights))), api: api),
+      _ReportPage(
+        key: ValueKey((api, _canReadPayroll(rights))),
+        api: api,
+        initial: initial,
+      ),
       root: true,
     );
   }
@@ -162,7 +167,7 @@ class _ReportPageState extends ConsumerState<_ReportPage>
   void initState() {
     super.initState();
     _sync?.addListener(_invalidateOffline);
-    _load(widget.initial, restoring: !widget.details);
+    _load(widget.initial, restoring: !widget.details && widget.initial.isEmpty);
   }
 
   @override

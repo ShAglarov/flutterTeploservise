@@ -14,6 +14,7 @@ import '../../utils/app_theme.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
+import '../route_arguments.dart';
 import 'payments.dart';
 import 'ui.dart';
 
@@ -67,7 +68,8 @@ String _contractLabel(_Row contract) =>
 String _person(_Row row) => '${row['name']} · № ${row['user_id'] ?? row['id']}';
 
 class PayrollScreen extends ConsumerWidget {
-  const PayrollScreen({super.key, this.userId, this.paymentId});
+  const PayrollScreen({super.key, this.userId, this.paymentId, this.source});
+  final PayrollSource? source;
 
   final int? userId;
   final int? paymentId;
@@ -100,7 +102,8 @@ class PayrollScreen extends ConsumerWidget {
     }
     // Уничтожаем весь стек с формами и просмотром актов при смене сеанса.
     return _Workspace(
-      key: ValueKey((api, rights, userId)),
+      key: ValueKey((api, rights, userId, source)),
+      source: source,
       api: api,
       userId: userId,
       manage: rights.manage,
@@ -117,6 +120,7 @@ class _Workspace extends StatefulWidget {
     super.key,
     required this.api,
     required this.userId,
+    required this.source,
     required this.manage,
     required this.report,
     required this.export,
@@ -125,6 +129,7 @@ class _Workspace extends StatefulWidget {
   });
 
   final FinanceApi api;
+  final PayrollSource? source;
   final int? userId;
   final bool manage, report, export, prepare, pay;
 

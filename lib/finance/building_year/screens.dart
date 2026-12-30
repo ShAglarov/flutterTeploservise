@@ -22,7 +22,8 @@ typedef _Row = Map<String, dynamic>;
 const _base = '/building-year';
 
 class BuildingYearScreen extends ConsumerWidget {
-  const BuildingYearScreen({super.key});
+  const BuildingYearScreen({super.key, this.initialYear});
+  final int? initialYear;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -45,7 +46,9 @@ class BuildingYearScreen extends ConsumerWidget {
     }
     final api = ref.watch(financeApiProvider);
     final sync = financeSyncFor(api);
-    if (sync == null) return _Page(api, key: ObjectKey(api));
+    if (sync == null) {
+      return _Page(api, initialYear, key: ValueKey((api, initialYear)));
+    }
     return ListenableBuilder(
       listenable: sync,
       builder: (context, _) => sync.denied
@@ -53,13 +56,14 @@ class BuildingYearScreen extends ConsumerWidget {
               appBar: AppBar(title: const Text('Годовой отчёт по дому')),
               body: ListView(children: [FinanceSyncBar(api: api)]),
             )
-          : _Page(api, key: ObjectKey(api)),
+          : _Page(api, initialYear, key: ValueKey((api, initialYear))),
     );
   }
 }
 
 class _Page extends ConsumerStatefulWidget {
-  const _Page(this.api, {super.key});
+  const _Page(this.api, this.initialYear, {super.key});
+  final int? initialYear;
   final FinanceApi api;
 
   @override
@@ -220,12 +224,22 @@ class _PageState extends ConsumerState<_Page>
         if (!_allowed()) return;
         _houses = (data['houses'] as List).cast<_Row>();
         _lastYear = data['year'];
-        _year = _lastYear > 2025 ? _lastYear - 1 : 2025;
+        _year = widget.initialYear ?? (_lastYear > 2025 ? _lastYear - 1 : 2025);
+        if (_year > _lastYear) {
+          _error =
+              'Для выбранной организации доступны отчёты до $_lastYear года.';
+          return;
+        }
         _house = _houses.length == 1 ? _houses.first['id'] : null;
       }
       if (_house == null) return;
       final years = _archiveYears;
       if (years.isNotEmpty && !years.contains(_year)) {
+        if (widget.initialYear == _year) {
+          _error =
+              'В архиве дома нет отчёта за $_year год. Выберите другой год.';
+          return;
+        }
         _year = years.first;
       }
       final data = await _getReport(version);
@@ -661,7 +675,7 @@ class _PageState extends ConsumerState<_Page>
       padding: const EdgeInsets.only(bottom: 12),
       child: DropdownButtonFormField<int>(
         key: ValueKey('$label-$value-$_epoch'),
-        initialValue: value,
+        initialValue: options.containsKey(value) ? value : null,
         isExpanded: true,
         isDense: false,
         itemHeight: null,
@@ -1062,7 +1076,10 @@ class _PageState extends ConsumerState<_Page>
           _houses.where((row) => row['id'] == _house).firstOrNull?['name']
               as String?,
       reportVersion: _version > 0 ? _version : null,
-      showAi: _houses.isNotEmpty && !_archived && (_house == null || _report != null),
+      showAi:
+          _houses.isNotEmpty &&
+          !_archived &&
+          (_house == null || _report != null),
       steps: [
         'Укажите дом и год. История версий относится только к этому адресу и году.',
         'Откройте список разделов вверху справа. Сверьте данные организации, работы и поступления по документам за год.',

@@ -41,7 +41,8 @@ _Session _session(WidgetRef ref, {bool watch = true}) {
 }
 
 class AnnualReportScreen extends ConsumerWidget {
-  const AnnualReportScreen({super.key});
+  const AnnualReportScreen({super.key, this.initialYear});
+  final int? initialYear;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -69,7 +70,13 @@ class AnnualReportScreen extends ConsumerWidget {
       );
     }
     final sync = financeSyncFor(session.api);
-    if (sync == null) return _Archive(key: ValueKey(session), session: session);
+    if (sync == null) {
+      return _Archive(
+        key: ValueKey((session, initialYear)),
+        session: session,
+        initialYear: initialYear,
+      );
+    }
     return ListenableBuilder(
       listenable: sync,
       builder: (_, _) => sync.denied
@@ -77,7 +84,11 @@ class AnnualReportScreen extends ConsumerWidget {
               appBar: AppBar(title: const Text('Годовая отчётность')),
               body: ListView(children: [FinanceSyncBar(api: session.api)]),
             )
-          : _Archive(key: ValueKey(session), session: session),
+          : _Archive(
+              key: ValueKey((session, initialYear)),
+              session: session,
+              initialYear: initialYear,
+            ),
     );
   }
 }
@@ -154,7 +165,8 @@ const _exportHelp =
     'Файлы для проверки бухгалтером. Подпись, представление в ФНС и размещение в ГИС ЖКХ выполняются отдельно.';
 
 class _Archive extends ConsumerStatefulWidget {
-  const _Archive({super.key, required this.session});
+  const _Archive({super.key, required this.session, this.initialYear});
+  final int? initialYear;
   final _Session session;
   @override
   ConsumerState<_Archive> createState() => _ArchiveState();
@@ -380,7 +392,7 @@ class _ArchiveState extends ConsumerState<_Archive>
         _refreshQueued = false;
         final current = _report;
         if (current == null || _draftBlocked && !current.dirty) {
-          if (!_offline) await _load(current?.year);
+          if (!_offline) await _load(current?.year ?? widget.initialYear);
           break;
         }
         try {
@@ -497,7 +509,7 @@ class _ArchiveState extends ConsumerState<_Archive>
   @override
   void initState() {
     super.initState();
-    _load();
+    _load(widget.initialYear);
   }
 
   @override
@@ -1018,7 +1030,9 @@ class _ArchiveState extends ConsumerState<_Archive>
             else
               IconButton(
                 tooltip: 'Обновить данные',
-                onPressed: _busy ? null : () => _load(report?.year),
+                onPressed: _busy
+                    ? null
+                    : () => _load(report?.year ?? widget.initialYear),
                 icon: const Icon(CupertinoIcons.refresh),
               ),
           ],
@@ -1138,7 +1152,8 @@ class _ArchiveState extends ConsumerState<_Archive>
                   ),
                   if (report == null && !_busy)
                     TextButton.icon(
-                      onPressed: _load,
+                      onPressed: () =>
+                          _load(_report?.year ?? widget.initialYear),
                       icon: const Icon(CupertinoIcons.refresh),
                       label: const Text('Повторить загрузку'),
                     ),

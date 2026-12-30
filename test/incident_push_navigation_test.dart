@@ -1,8 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/screens/residents_management_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/incident_push_navigation.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+
+import 'offline/fake_adapter.dart';
 
 void main() {
   const identity = (user: 8, organization: 17, generation: 1);
@@ -17,6 +23,104 @@ void main() {
     'action_user_id': 3,
     'recipient_ids': [8],
   };
+
+  testWidgets(
+    '2.12. Выделяется только адресат, для следующей заявки вне списка доступен поиск',
+    (t) async {
+      t.view.physicalSize = const Size(360, 780);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      const grant = PermissionSnapshot(
+        isLoaded: true,
+        permissions: {'resident.read': true},
+      );
+      Map<String, Object> row(int id) => {
+        'id': id,
+        'full_name': 'Житель $id',
+        'approval_status': 'PENDING',
+      };
+      final server = FakeAdapter()
+        ..on(
+          'GET',
+          '/api/v1/residents/pending-count',
+          (_) => const FakeReply(200, {'count': 501}),
+        )
+        ..on(
+          'GET',
+          '/api/v1/residents',
+          (request) => FakeReply(
+            200,
+            request.queryParameters['search'] == 'Житель 501'
+                ? [row(501)]
+                : List.generate(500, (index) => row(index + 1)),
+          ),
+        );
+      final dio = fakeDio(server);
+      addTearDown(dio.close);
+      Future<void> open(int id) async {
+        final target = await pushTarget(
+          {
+            'organization_id': 17,
+            'recipient_ids': [8],
+            'type': 'resident_registration_request',
+            'resident_id': id,
+          },
+          desktop: true,
+          session: identity,
+          current: () => true,
+          permissions: () async => grant,
+        );
+        expect(target?.destination, PushDestination.residentRequests);
+        await t.pumpWidget(
+          ProviderScope(
+            overrides: [
+              dioProvider.overrideWithValue(dio),
+              permissionStateProvider.overrideWithBuild((_, _) => grant),
+            ],
+            child: MaterialApp(
+              home: ResidentsManagementScreen(
+                initialStatusFilter: 'PENDING',
+                residentId: target!.id,
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(
+          server.requests
+              .where((r) => r.path.endsWith('/residents'))
+              .last
+              .queryParameters,
+          containsPair('status', 'PENDING'),
+        );
+      }
+
+      await open(500);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('resident-push-500')),
+          matching: find.text('Житель 500'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('из уведомления'), findsOneWidget);
+      expect(find.text('Найти заявку'), findsNothing);
+      await open(501);
+      expect(find.textContaining('из уведомления'), findsNothing);
+      expect(find.textContaining('Заявка №501 не найдена'), findsOneWidget);
+      await t.tap(find.text('Найти заявку'));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
+        isTrue,
+      );
+      await t.enterText(find.byType(EditableText), 'Житель 501');
+      await t.pump(const Duration(milliseconds: 450));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('resident-push-501')), findsOneWidget);
+      expect(find.text('Найти заявку'), findsNothing);
+    },
+  );
 
   Future<IncidentPushTarget?> tap(
     Map<String, dynamic> data, [
@@ -133,10 +237,15 @@ void main() {
 
   test('Чату нужны оба права чтения из загруженного снимка', () async {
     for (final snapshot in const [
-      PermissionSnapshot(isLoaded: true, permissions: {'incident_comment.read': true}),
+      PermissionSnapshot(
+        isLoaded: true,
+        permissions: {'incident_comment.read': true},
+      ),
       PermissionSnapshot(isLoaded: true, permissions: {'incident.read': true}),
       PermissionSnapshot(isLoaded: true, isAdmin: true),
-      PermissionSnapshot(permissions: {'incident.read': true, 'incident_comment.read': true}),
+      PermissionSnapshot(
+        permissions: {'incident.read': true, 'incident_comment.read': true},
+      ),
     ]) {
       expect(await tap(event, snapshot), isNull);
     }

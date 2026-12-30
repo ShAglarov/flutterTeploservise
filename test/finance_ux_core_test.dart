@@ -61,6 +61,7 @@ Future<_Session> _show(
   Size size = const Size(390, 844),
   Map<String, dynamic> updates = const {},
   int status = 200,
+  String? sourcePath,
   Completer<void>? wait,
 }) async {
   t.view.physicalSize = size;
@@ -76,6 +77,31 @@ Future<_Session> _show(
         if (options.path.endsWith('/ai-verification')) {
           handler.resolve(
             Response(requestOptions: options, data: {'state': 'idle'}),
+          );
+          return;
+        }
+        if (sourcePath != null && options.path.endsWith(sourcePath)) {
+          handler.reject(
+            DioException.badResponse(
+              statusCode: 503,
+              requestOptions: options,
+              response: Response(requestOptions: options, statusCode: 503),
+            ),
+          );
+          return;
+        }
+        if (options.path.endsWith('/building-year/houses')) {
+          handler.resolve(
+            Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'year': 2027,
+                'houses': [
+                  {'id': 87, 'name': 'Дом'},
+                ],
+              },
+            ),
           );
           return;
         }
@@ -604,6 +630,55 @@ void main() {
       expect(s.calls, isEmpty);
     },
   );
+  for (final (topic, path) in [
+    ('reports', '/reports'),
+    ('overview', '/journal/overview'),
+    ('journal', '/journal/entries'),
+    ('annual', '/annual'),
+    ('activity', '/activity'),
+    ('building_year', '/building-year/87/2025'),
+  ]) {
+    testWidgets(
+      '2.12. Первый запрос раздела из анализа сохраняет период $topic',
+      (t) async {
+        final session = await _show(
+          t,
+          home: const Scaffold(),
+          sourcePath: path,
+        );
+        final annual = const {
+          'annual',
+          'activity',
+          'building_year',
+        }.contains(topic);
+        Navigator.of(t.element(find.byType(Scaffold))).pushNamed(
+          FinanceInsightRequest.route,
+          arguments: FinanceInsightRequest(
+            topic,
+            fromMenu: true,
+            from: annual ? null : DateTime(2025, 9, 2),
+            to: annual ? null : DateTime(2025, 9, 26),
+            year: annual ? 2025 : null,
+          ),
+        );
+        await t.pumpAndSettle();
+        final key = topic == 'building_year'
+            ? 'finance-select-house'
+            : 'finance-open-source';
+        await _tap(t, find.byKey(Key(key)));
+        final source = session.calls.firstWhere((r) => r.path.endsWith(path));
+        if (topic == 'building_year') {
+          expect(source.path, endsWith('/87/2025'));
+        } else if (annual) {
+          expect(source.queryParameters['year'], 2025);
+        } else {
+          expect(source.queryParameters['from_date'], '2025-09-02');
+          expect(source.queryParameters['to_date'], '2025-09-26');
+        }
+      },
+    );
+  }
+
   testWidgets('Анализ из отчёта сохраняет точные даты без клиентских сумм', (
     t,
   ) async {

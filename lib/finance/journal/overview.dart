@@ -1,7 +1,8 @@
 part of 'screens.dart';
 
 class OverviewScreen extends ConsumerWidget {
-  const OverviewScreen({super.key});
+  const OverviewScreen({super.key, this.initial = const {}});
+  final Map<String, dynamic> initial;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -10,6 +11,7 @@ class OverviewScreen extends ConsumerWidget {
       return const _Unavailable('Нет доступа к обзору денег.');
     }
     return _Overview(
+      initial,
       key: ValueKey((
         ref.watch(financeApiProvider),
         _canViewPayouts(rights.hasPermission),
@@ -19,13 +21,14 @@ class OverviewScreen extends ConsumerWidget {
 }
 
 class _Overview extends ConsumerStatefulWidget {
-  const _Overview({required super.key});
+  const _Overview(this.initial, {required super.key});
+  final _Data initial;
   @override
   ConsumerState<_Overview> createState() => _OverviewState();
 }
 
 class _OverviewState extends _ReadState<_Overview> {
-  _Data dates = {};
+  late _Data dates = widget.initial;
 
   @override
   Future<_Data> fetch() async =>

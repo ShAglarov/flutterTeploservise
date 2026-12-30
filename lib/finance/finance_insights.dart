@@ -15,6 +15,7 @@ import '../widgets/google_verification_pane.dart';
 import '../widgets/ios_ui.dart';
 import 'destinations.dart';
 import 'finance_guide.dart';
+import 'route_arguments.dart';
 import 'finance_links.dart';
 
 /// Mounted only inside the finance session boundary. The outer route is
@@ -330,6 +331,14 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
   }
 
   // Only app-owned destinations, never instructions or links from model text.
+  FinancePeriod? _sourcePeriod() {
+    if (_annual && _year != null) return FinancePeriod.year(_year!);
+    if (_flow && _from != null && _to != null) {
+      return FinancePeriod.range(_from!, _to!);
+    }
+    return null;
+  }
+
   String? _sourceRoute() {
     if (!widget.request.fromMenu) return null;
     final page = switch (_topic) {
@@ -692,7 +701,10 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
                         onPressed: () => widget.request.fromMenu
                             ? Navigator.of(
                                 context,
-                              ).pushNamed('/finance/building-year')
+                              ).pushNamed(
+                                '/finance/building-year',
+                                arguments: _sourcePeriod(),
+                              )
                             : Navigator.of(context).maybePop(),
                         icon: const Icon(CupertinoIcons.house),
                         label: const Text('Выбрать один дом'),
@@ -700,8 +712,9 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
                     else if (source != null && !loading)
                       OutlinedButton.icon(
                         key: const Key('finance-open-source'),
-                        onPressed: () =>
-                            Navigator.of(context).pushNamed(source),
+                        onPressed: () => Navigator.of(
+                          context,
+                        ).pushNamed(source, arguments: _sourcePeriod()),
                         icon: const Icon(CupertinoIcons.arrow_up_right_square),
                         label: Text('Открыть раздел «${_entry.$1}»'),
                       ),
