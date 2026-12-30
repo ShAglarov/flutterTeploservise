@@ -1,18 +1,24 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../providers/offline_edit_permission.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
+import '../../utils/app_theme.dart';
 import '../../utils/network_errors.dart';
+import '../../widgets/ios_ui.dart';
 import '../destinations.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
 import '../payroll/screens.dart';
 import '../payroll/payments.dart';
 
+part 'forms.dart';
 part 'schedule.dart';
 part 'summary.dart';
 
@@ -79,6 +85,7 @@ class _DeskState extends ConsumerState<_Desk>
     await _load();
   }
 
+  final _scroll = ScrollController();
   late final Timer _timer;
   _Row? _data;
   String? _error;
@@ -107,6 +114,7 @@ class _DeskState extends ConsumerState<_Desk>
   @override
   void dispose() {
     _timer.cancel();
+    _scroll.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -138,12 +146,19 @@ class _DeskState extends ConsumerState<_Desk>
     if (_pending && _dialogChanged == null && !_denied) await _load();
   }
 
+  void _reportDecision(String message) {
+    setState(() => _decision = message);
+    // Keep an expired task's result visible even when the user selected it
+    // far down the queue. Live refreshes leave the scroll position alone.
+    if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
+  }
+
   // A snapshot is suitable for the list, never proof of current source access.
   Future<void> _load({_Row? open}) async {
     if (_busy || !_active || _denied) return;
     final local = open?['source'] == 'device';
     if (open != null && !local && _offline) {
-      setState(() => _decision = _onlineOnly);
+      _reportDecision(_onlineOnly);
       return;
     }
     final revision = ++_revision;
@@ -166,14 +181,16 @@ class _DeskState extends ConsumerState<_Desk>
         return;
       }
       final fresh =
-          await widget.api.get(
-                '/tasks',
-                query: open == null || local ? null : {'check': open['id']},
-              )
+          (open == null
+                  ? await widget.api.get('/tasks')
+                  : await widget.api.getFresh(
+                      '/tasks',
+                      query: local ? null : {'check': open['id']},
+                    ))
               as _Row;
       if (!_current(revision) || _denied) return;
       if (open != null && !local && _snapshot) {
-        setState(() => _decision = _onlineOnly);
+        _reportDecision(_onlineOnly);
         return;
       }
       final entries = (fresh['items'] as List).cast<_Row>();
@@ -203,10 +220,10 @@ class _DeskState extends ConsumerState<_Desk>
           ? _deviceTask(fresh, watch: false)
           : entries.where((t) => t['id'] == open['id']).firstOrNull;
       if (!sameOwner || task == null || task['id'] != open['id']) {
-        setState(() {
-          _decision = sameOwner ? fresh['decision'] as String? : null;
-          _decision ??= 'Задача выполнена, передана или больше недоступна.';
-        });
+        final result = sameOwner ? fresh['decision'] as String? : null;
+        _reportDecision(
+          result ?? 'Задача выполнена, передана или больше недоступна.',
+        );
         return;
       }
       // A newer signal arrived during verification. Read the queue again,
@@ -225,16 +242,23 @@ class _DeskState extends ConsumerState<_Desk>
       }
     } catch (error) {
       if (_current(revision)) {
+        if (open != null && !_denied && isNetworkError(error)) {
+          _reportDecision(_onlineOnly);
+          return;
+        }
         setState(() {
           if (_offline && !_denied && isNetworkError(error)) {
-            if (_data != null) {
-              _decision = open == null ? null : _onlineOnly;
-            } else {
-              _missingSnapshot = true;
+            _missingSnapshot = _data == null;
+            if (_missingSnapshot) {
               _error =
                   'На устройстве пока нет сводки. Обновите её при подключении.';
             }
           } else {
+            _missingSnapshot =
+                _offline &&
+                !_denied &&
+                error is FinanceOfflineException &&
+                ref.read(canReadOfflineProvider);
             _data = _scheduleDraft = null;
             _error = financeError(error);
           }
@@ -349,7 +373,7 @@ class _DeskState extends ConsumerState<_Desk>
           ? 'Результат операции кассы пока неизвестен'
           : 'Есть неотправленные операции кассы',
       'note': 'На этом устройстве · ${items.length}',
-      'action': failed
+      'action': failed || _offline
           ? 'Проверить очередь отправки'
           : 'Синхронизировать и сверить',
     };
@@ -372,12 +396,12 @@ class _DeskState extends ConsumerState<_Desk>
               listenable: updates,
               builder: (_, _) {
                 if (!mounted || !same || sync?.denied == true) {
-                  return AlertDialog(
-                    content: const Text(
-                      'Доступ изменился. Откройте раздел заново.',
-                    ),
-                    actions: [
-                      TextButton(
+                  return _TaskDialog(
+                    icon: Icons.lock_outline_rounded,
+                    title: 'Проверка доступа',
+                    children: [
+                      const Text('Доступ изменился. Откройте раздел заново.'),
+                      FilledButton(
                         onPressed: () => Navigator.pop(context),
                         child: const Text('Закрыть'),
                       ),
@@ -432,10 +456,10 @@ class _DeskState extends ConsumerState<_Desk>
     setState(() => _busy = true);
     try {
       final result =
-          await widget.api.get('/receipts/operation/$number') as _Row;
+          await widget.api.getFresh('/receipts/operation/$number') as _Row;
       if (!mounted || !_current(revision) || _denied) return;
       if (_snapshot) {
-        setState(() => _decision = _onlineOnly);
+        _reportDecision(_onlineOnly);
         return;
       }
       if (!_pending) {
@@ -446,14 +470,20 @@ class _DeskState extends ConsumerState<_Desk>
       if (_current(revision)) _pending = true;
     } catch (error) {
       if (_current(revision)) {
-        setState(() {
-          if (_offline && !_denied && isNetworkError(error)) {
-            _decision = _onlineOnly;
-          } else {
+        if (!_denied && isNetworkError(error)) {
+          _reportDecision(_onlineOnly);
+        } else if (!_denied &&
+            error is DioException &&
+            error.response?.statusCode == 404) {
+          _reportDecision(
+            'Оплата не найдена. Сверьте номер прихода в «Движениях кассы» и нажмите «Найти оплату» ещё раз.',
+          );
+        } else {
+          setState(() {
             _data = null;
             _error = financeError(error);
-          }
-        });
+          });
+        }
       }
     } finally {
       await _finish(revision);
@@ -475,24 +505,16 @@ class _DeskState extends ConsumerState<_Desk>
       appBar: AppBar(
         title: const Text('Мои задачи'),
         actions: [
-          if (lookup)
-            IconButton(
-              tooltip: 'Проверить операцию по номеру',
-              onPressed: _busy || _offline || data == null ? null : _operation,
-              icon: const Icon(Icons.manage_search),
+          if (!_denied)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: IosCircleIconButton(
+                tooltip: 'Обновить',
+                onPressed: _busy ? null : _load,
+                icon: Icons.refresh_rounded,
+                size: 44,
+              ),
             ),
-          IconButton(
-            tooltip: 'Рабочие часы',
-            onPressed: _busy || data == null || _draftError != null
-                ? null
-                : _edit,
-            icon: const Icon(Icons.schedule),
-          ),
-          IconButton(
-            tooltip: 'Обновить',
-            onPressed: _busy || _denied ? null : _load,
-            icon: const Icon(Icons.refresh),
-          ),
         ],
       ),
       body: SafeArea(
@@ -508,36 +530,38 @@ class _DeskState extends ConsumerState<_Desk>
                     children: [
                       FinanceSyncBar(api: widget.api),
                       if (_sync?.denied != true)
-                        Text(
+                        _Notice(
                           _denied
                               ? 'Недостаточно прав для этой операции.'
                               : _error!,
-                          textAlign: TextAlign.center,
+                          icon: _denied
+                              ? Icons.lock_outline_rounded
+                              : Icons.info_outline_rounded,
+                          warning: !_missingSnapshot,
                         ),
                       if (deviceOnly != null)
-                        ListTile(
-                          title: Text(deviceOnly['title'] as String),
-                          subtitle: Text(deviceOnly['note'] as String),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: _busy ? null : () => _load(open: deviceOnly),
+                        _DeviceQueueCard(
+                          deviceOnly,
+                          _busy ? null : () => _load(open: deviceOnly),
                         ),
                       if (!_denied)
-                        TextButton(
+                        OutlinedButton.icon(
                           onPressed: _load,
-                          child: const Text('Обновить очередь'),
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('Обновить очередь'),
                         ),
                     ],
                   )
                 : data == null
                 ? const CircularProgressIndicator()
-                : _list(data),
+                : _list(data, lookup: lookup),
           ),
         ),
       ),
     );
   }
 
-  Widget _list(_Row data) {
+  Widget _list(_Row data, {required bool lookup}) {
     final local = _deviceTask(data, watch: true);
     final unchecked =
         data['cashier'] == true &&
@@ -550,6 +574,7 @@ class _DeskState extends ConsumerState<_Desk>
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView.builder(
+        controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
         itemCount: 1 + (visible.isEmpty ? 1 : visible.length),
@@ -560,12 +585,25 @@ class _DeskState extends ConsumerState<_Desk>
               children: [
                 FinanceSyncBar(api: widget.api),
                 if (_busy) const LinearProgressIndicator(),
-                if (_draftError != null) Text(_draftError!),
+                if (_decision != null) _Notice(_decision!),
+                if (_draftError != null) _Notice(_draftError!, warning: true),
                 if (_scheduleDraft != null && _draftError == null)
-                  TextButton(
+                  OutlinedButton.icon(
                     onPressed: _busy ? null : _edit,
-                    child: const Text('Проверить черновик расписания'),
+                    icon: const Icon(Icons.edit_calendar_outlined),
+                    label: const Text('Проверить черновик расписания'),
                   ),
+                const FinanceGuide(
+                  topic: 'tasks',
+                  title: 'Что требует решения',
+                  hint: 'Откройте задачу, чтобы перейти к источнику.',
+                  steps: [
+                    'Выберите срок. Начните с просроченных задач.',
+                    'Нажмите на карточку и проверьте данные в открывшемся разделе. Для проверки прав нужна сеть.',
+                    'Выполните действие и вернитесь назад. Список обновится, а решённая задача исчезнет.',
+                    'Нажмите «Напоминания», чтобы выбрать рабочие дни и время сводки.',
+                  ],
+                ),
                 _Summary(
                   _snapshot
                       ? {...data, 'daily': false, 'in_hours': false}
@@ -573,99 +611,42 @@ class _DeskState extends ConsumerState<_Desk>
                   local != null,
                   _filter,
                   (value) => setState(() => _filter = value),
+                  edit: _busy || _draftError != null ? null : _edit,
+                  lookup: lookup,
+                  findPayment: _busy || _offline ? null : _operation,
+                  offline: _offline,
                 ),
                 if (unchecked)
-                  const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: Text(
-                      'Очередь кассы на этом устройстве ещё не проверена',
-                    ),
-                  ),
-                if (_decision != null)
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Semantics(
-                        liveRegion: true,
-                        child: Text(_decision!),
-                      ),
-                    ),
+                  const _Notice(
+                    'Очередь кассы на этом устройстве ещё не проверена',
+                    icon: Icons.sync_rounded,
                   ),
               ],
             );
           }
           if (visible.isEmpty) {
-            return Padding(
-              padding: const EdgeInsets.all(24),
-              child: Text(
-                items.isEmpty
-                    ? (unchecked
-                          ? 'На сервере нет открытых задач'
-                          : 'Открытых задач нет')
-                    : 'Нет задач за выбранный срок',
-                textAlign: TextAlign.center,
-              ),
+            return _EmptyQueue(
+              title: items.isEmpty
+                  ? (unchecked
+                        ? 'На сервере нет открытых задач'
+                        : 'Открытых задач нет')
+                  : 'Нет задач за выбранный срок',
+              snapshot: _snapshot,
+              showAll: items.isEmpty
+                  ? null
+                  : () => setState(() => _filter = _Filter.all),
             );
           }
           final row = visible[index - 1];
-          return _TaskCard(
-            row,
-            today,
-            _busy
-                ? null
-                : () => _load(
-                    open: {...row, 'organization_id': data['organization_id']},
-                  ),
-          );
+          final open = _busy
+              ? null
+              : () => _load(
+                  open: {...row, 'organization_id': data['organization_id']},
+                );
+          if (row['source'] == 'device') return _DeviceQueueCard(row, open);
+          return _TaskCard(row, today, open, requiresNetwork: _offline);
         },
       ),
     );
   }
-}
-
-class _Lookup extends StatefulWidget {
-  const _Lookup(this.changed, this.offline);
-  final bool changed, offline;
-  @override
-  State<_Lookup> createState() => _LookupState();
-}
-
-class _LookupState extends State<_Lookup> {
-  int? number;
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    scrollable: true,
-    title: const Text('Проверить результат'),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (widget.changed) const Text(_changed),
-        if (widget.offline) const Text(_onlineOnly),
-        const Text(
-          'Если ответ не получен, сверьте статус оплаты. Не передавайте деньги повторно.',
-        ),
-        TextField(
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: 'Номер операции кассы'),
-          onChanged: (value) => setState(() => number = int.tryParse(value)),
-        ),
-      ],
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Отмена'),
-      ),
-      FilledButton(
-        onPressed:
-            widget.offline ||
-                number == null ||
-                number! < 1 ||
-                number! > 2147483647
-            ? null
-            : () => Navigator.pop(context, number),
-        child: const Text('Проверить'),
-      ),
-    ],
-  );
 }
