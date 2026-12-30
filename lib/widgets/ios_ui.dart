@@ -1129,6 +1129,9 @@ Future<bool> showIosConfirmDialog(
     context: context,
     barrierDismissible: barrierDismissible,
     builder: (ctx) => AlertDialog(
+      // На узком экране предупреждение может быть выше окна. Кнопки
+      // остаются доступны, пока пользователь дочитывает сообщение.
+      scrollable: true,
       title: Row(
         children: [
           if (icon != null) ...[

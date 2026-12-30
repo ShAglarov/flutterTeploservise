@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +17,7 @@ import 'package:teploservice_flutter/services/full_dump_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/sync_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/widgets/auto_dismiss_scaffold_messenger.dart';
 
 import 'offline/fake_adapter.dart';
@@ -92,7 +95,7 @@ void main() {
     await TenantService.setOrganization(null);
   });
 
-  Future<void> open(WidgetTester t) async {
+  Future<void> open(WidgetTester t, {ThemeData? theme}) async {
     final dio = fakeDio(api)..transformer = SyncTransformer();
     addTearDown(dio.close);
     await t.pumpWidget(
@@ -108,6 +111,7 @@ void main() {
           syncServiceProvider.overrideWithValue(sync),
         ],
         child: MaterialApp(
+          theme: theme,
           builder: (_, child) => AutoDismissScaffoldMessenger(child: child!),
           home: ValueListenableBuilder<int>(
             valueListenable: target,
@@ -138,6 +142,99 @@ void main() {
   Future<void> confirm(WidgetTester t) async {
     await t.tap(find.text('Откатить'));
     await t.pumpAndSettle();
+  }
+
+  for (final dark in [false, true]) {
+    testWidgets(
+      '4.09. Отмена после поворота и возврата из фона, тёмная тема $dark',
+      (t) async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = const Size(320, 568);
+        addTearDown(t.view.reset);
+        t.platformDispatcher.textScaleFactorTestValue = 1.6;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        t.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(accessibleNavigation: true);
+        addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+        await open(t, theme: dark ? AppTheme.darkTheme : AppTheme.lightTheme);
+        await t.ensureVisible(find.text('Откатить'));
+        await t.pumpAndSettle();
+        await confirm(t);
+        final undo = find.widgetWithText(TextButton, 'Вернуть как было');
+        final label = find.text('Вернуть как было');
+        for (final size in const [
+          Size(320, 568),
+          Size(568, 320),
+          Size(1120, 780),
+        ]) {
+          t.view.physicalSize = size;
+          await t.pumpAndSettle();
+          await t.ensureVisible(undo);
+          await t.pumpAndSettle();
+          expect(t.takeException(), isNull);
+          expect(undo.hitTestable(), findsOneWidget);
+          expect(
+            Theme.of(t.element(undo)).brightness,
+            dark ? Brightness.dark : Brightness.light,
+          );
+        }
+
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await t.pump(const Duration(seconds: 30));
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pumpAndSettle();
+        expect(undo.hitTestable(), findsOneWidget);
+        bool focused() => Focus.of(t.element(label)).hasFocus;
+        for (var i = 0; i < 15 && !focused(); i++) {
+          await t.sendKeyEvent(LogicalKeyboardKey.tab);
+          await t.pumpAndSettle();
+        }
+        expect(focused(), isTrue);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(find.text('Вернуть как было?'), findsOneWidget);
+        for (final size in const [Size(320, 568), Size(568, 320)]) {
+          t.view.physicalSize = size;
+          await t.pumpAndSettle();
+          expect(t.takeException(), isNull);
+          final notice = find.textContaining('будут заменены данные');
+          await Scrollable.ensureVisible(t.element(notice), alignment: 1);
+          await t.pumpAndSettle();
+          final paragraph = t.renderObject<RenderParagraph>(notice);
+          expect(paragraph.didExceedMaxLines, isFalse);
+          final length = paragraph.text.toPlainText().length;
+          final last = paragraph
+              .getBoxesForSelection(
+                TextSelection(baseOffset: length - 1, extentOffset: length),
+              )
+              .last;
+          expect(
+            last.bottom,
+            lessThanOrEqualTo(paragraph.size.height + 1),
+            reason: 'Последняя строка предупреждения должна быть видна',
+          );
+          final viewport = find
+              .ancestor(
+                of: notice,
+                matching: find.byType(SingleChildScrollView),
+              )
+              .first;
+          final lastLine = paragraph.localToGlobal(last.toRect().center);
+          expect(t.getRect(viewport).contains(lastLine), isTrue);
+          expect(lastLine.dy, lessThan(t.getTopLeft(find.text('Отмена')).dy));
+          expect(find.text('Отмена').hitTestable(), findsOneWidget);
+          expect(find.text('Восстановить').hitTestable(), findsOneWidget);
+        }
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pumpAndSettle();
+        expect(find.text('Вернуть как было?'), findsNothing);
+        await t.ensureVisible(undo);
+        await t.pumpAndSettle();
+        expect(undo.hitTestable(), findsOneWidget);
+        expect(applied, ['copy-1']);
+        expect(t.takeException(), isNull);
+      },
+    );
   }
 
   testWidgets(
