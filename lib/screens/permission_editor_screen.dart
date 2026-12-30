@@ -185,7 +185,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       final nextValues = Map<String, bool>.from(rawPerms);
       if (mergeDirty && _hasChanges) {
         for (final entry in _values.entries) {
-          if (rawPerms.containsKey(entry.key) && rawPerms[entry.key] != entry.value &&
+          if ((rawPerms.containsKey(entry.key) || PermissionKey.advanceKeys.contains(entry.key)) &&
+              rawPerms[entry.key] != entry.value &&
               _originalValues[entry.key] != entry.value) {
             // Сохраняем несохранённый пользовательский выбор для изменённых ключей,
             // одновременно тихо обновляя незатронутые (clean) тумблеры с сервера.
@@ -237,7 +238,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     if (delta.isEmpty) return;
 
     String? reason;
-    if (delta.keys.any(PermissionKey.financeKeys.contains)) {
+    if (delta.keys.any(PermissionKey.financialAssignments.contains)) {
       final original = _originalValues;
       final request = _request;
       final dio = ref.read(dioProvider);
@@ -355,7 +356,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         return;
       }
       final target = Map<String, bool>.from(permissions);
-      for (final key in PermissionKey.financeKeys) {
+      for (final key in PermissionKey.financialAssignments) {
         target[key] = original[key] ?? false;
       }
       final keys = {...original.keys, ...target.keys}.toList()..sort();
@@ -376,6 +377,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
               Text('Пресет: $role'),
               if (ref.read(currentOrganizationFunctionProvider).hasUk)
                 const Text('Сохранённые права на финансы, закупки и выплаты останутся прежними.'),
+              const Text('Назначения по подотчёту сохранятся.'),
               const SizedBox(height: 12),
               if (changes.isEmpty)
                 const Text('Сохранённые права уже соответствуют пресету.')
@@ -493,7 +495,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                   final perms = (p['permissions'] as Map?)
                                           ?.map((k, v) => MapEntry(k.toString(), v == true)) ??
                                       <String, bool>{};
-                                  perms.removeWhere((key, _) => PermissionKey.financeKeys.contains(key));
+                                  perms.removeWhere((key, _) => PermissionKey.financialAssignments.contains(key));
                                   final enabledCount = perms.values.where((v) => v).length;
                                   final displayName = p['display_name']?.toString() ?? p['role_key']?.toString() ?? '';
                                   final desc = p['description']?.toString() ?? '';
@@ -566,12 +568,18 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     final snapshot = ref.watch(permissionStateProvider);
     // Не подставляем права вошедшего сотрудника для чужой карточки.
     // Для другого сотрудника можно показать лишь уже открытую матрицу.
-    final saved = own && snapshot.isLoaded
+    final rawSaved = own && snapshot.isLoaded
         ? snapshot.permissions
         : snapshot.hasPermission(PermissionKey.userManagePermissions)
             ? _originalValues
             : const <String, bool>{};
-    final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
+    final mode = ref.watch(currentOrganizationFunctionProvider);
+    final hasUk = mode.hasUk;
+    final saved = {
+      ...rawSaved,
+      for (final key in PermissionKey.effectiveAdvanceRights(rawSaved, mode.apiValue))
+        key: true,
+    };
     final keys = saved.keys
         .where((key) => hasUk || !PermissionKey.financeKeys.contains(key))
         .toList()..sort();
@@ -781,7 +789,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   Widget _buildContent(ThemeData theme) {
     final accent = AppTheme.accent(context);
     final orange = AppTheme.orange(context);
-    final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
+    final mode = ref.watch(currentOrganizationFunctionProvider);
+    final hasUk = mode.hasUk;
+    final advances = PermissionKey.effectiveAdvanceRights(_values, mode.apiValue);
     final sections = _sections.where((section) =>
         hasUk || !section.items.any((item) => PermissionKey.financeKeys.contains(item.key)));
 
@@ -884,12 +894,22 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                             fontSize: 12,
                             color: theme.colorScheme.onSurface.withAlpha(135),
                           )),
-                      value: _values[item.key] ?? false,
+                      value: _values[item.key] ?? advances.contains(item.key),
                       activeThumbColor: Colors.white,
                       activeTrackColor: AppTheme.green(context),
                       onChanged: _isSaving
                           ? null
-                          : (val) => setState(() => _values[item.key] = val),
+                          : (val) => setState(() {
+                              if (PermissionKey.advanceKeys.contains(item.key) &&
+                                  !_originalValues.containsKey(item.key)) {
+                                _values.remove(item.key);
+                                final inherited = PermissionKey.effectiveAdvanceRights(
+                                  _values, mode.apiValue,
+                                );
+                                if (inherited.contains(item.key) == val) return;
+                              }
+                              _values[item.key] = val;
+                            }),
                     ),
                 ],
               ),
@@ -919,6 +939,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   static String _localizedCategory(String category) {
     return switch (category) {
+      'advance' => 'Подотчёт и документы',
       'finance' => 'Доходы и расходы',
       'purchase' => 'Закупки по инцидентам',
       'payroll' => 'Зарплата и ГПХ',
@@ -955,6 +976,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     return switch (category) {
       'finance' => Icons.account_balance_wallet_outlined,
       'purchase' => Icons.shopping_cart_outlined,
+      'advance' => Icons.receipt_long_outlined,
       'payroll' => Icons.payments_outlined,
       'boiler_house' => Icons.local_fire_department,
       'saved_location' => Icons.location_on,
@@ -987,6 +1009,17 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   static String _localizedAction(String key) {
     const financialTitles = {
+      PermissionKey.advanceCreate: 'Создание заявок',
+      PermissionKey.advanceBuy: 'Покупки и свои отчёты',
+      PermissionKey.advanceApprove: 'Согласование и подпись',
+      PermissionKey.advanceCash: 'Кассир подотчёта',
+      PermissionKey.advanceAccount: 'Проверка бухгалтером',
+      PermissionKey.advanceBank: 'Банковские перечисления',
+      PermissionKey.advanceRead: 'Аудит подотчёта',
+      PermissionKey.advanceMaterial: 'Приёмка материалов',
+      PermissionKey.advanceRecords: 'Акты и переписка',
+      PermissionKey.advanceExport: 'Пакеты документов',
+      PermissionKey.advanceManage: 'Правила и назначения',
       PermissionKey.qrPaymentsReconcile: 'Сверка переводов по QR',
       PermissionKey.financeRead: 'Журнал и остатки',
       PermissionKey.financeManage: 'Настройка касс и счетов',
