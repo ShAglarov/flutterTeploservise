@@ -2573,6 +2573,12 @@ class SyncRepository {
     return _db.transaction(() async {
       final row = await getPendingChangeById(id);
       if (row == null || row.syncStatus != 'pending') return null;
+      if (row.entityType == 'account' && row.actionType == 'update') {
+        // Не обгонять более раннюю правку, которая ждёт разбора.
+        final older = await (accountChanges(row.entityId)..where((t) => t.id.isSmallerThanValue(id))
+              ..limit(1)).getSingleOrNull();
+        if (older != null) return null;
+      }
       Value<Uint8List?> data = const Value.absent();
       if (row.actionType == 'create') {
         final body = decodePayload(row);
@@ -2591,6 +2597,7 @@ class SyncRepository {
       final changed = await (_db.update(_db.pendingChanges)
             ..where((t) => t.id.equals(id) & t.syncStatus.equals('pending')))
           .write(update);
+      if (changed == 1 && row.entityType == 'account') return getPendingChangeById(id);
       return changed == 1 ? row.copyWithCompanion(update) : null;
     });
   }
@@ -2651,6 +2658,43 @@ class SyncRepository {
 
   Future<void> deletePendingChange(int id) async {
     await (_db.delete(_db.pendingChanges)..where((t) => t.id.equals(id))).go();
+  }
+
+  SimpleSelectStatement<$PendingChangesTable, PendingChangeDb> accountChanges([int? id]) {
+    _ensureActive();
+    final query = _db.select(_db.pendingChanges)
+      ..where((t) => t.entityType.equals('account') & t.syncStatus.isNotIn(const ['synced', 'resolved']))
+      ..orderBy([(t) => OrderingTerm.asc(t.id)]);
+    if (id != null) query.where((t) => t.entityId.equals(id));
+    return query;
+  }
+
+  /// Базовые значения хранятся только в кэше, пока есть правки. Отмена
+  /// одной команды не должна сбрасывать более поздние изменения.
+  static Map<String, dynamic> accountBase(Map<String, dynamic> local) => {
+    ...local,
+    ...?local['_account_previous'] as Map<String, dynamic>?,
+  }..remove('_account_previous')..remove('_offline_pending');
+
+  Future<void> projectAccount(int id, Map<String, dynamic> base) async {
+    final store = OfflineCacheStore(_db);
+    final next = {...base, 'id': id};
+    final previous = <String, dynamic>{};
+    final pending = await accountChanges(id).get();
+    for (final change in pending) {
+      if (change.actionType == 'delete') return store.deleteRecord('account', '$id');
+      for (final entry in decodePayload(change).entries) {
+        if (entry.key.startsWith('_')) continue;
+        if (change.actionType == 'update') previous[entry.key] = base[entry.key];
+        next[entry.key] = entry.value;
+      }
+    }
+    if (pending.isNotEmpty) next['_offline_pending'] = true;
+    if (previous.isNotEmpty) next['_account_previous'] = previous;
+    await store.putRecords('account', [
+      OfflineRecord('$id', next, parentId: OfflineCacheStore.parentFor('account', next)),
+    ]);
+    _ensureActive();
   }
 
   Future<PendingChangeDb?> accountCreation(int tempId) {
@@ -2745,6 +2789,19 @@ class SyncRepository {
         }
     }
     await deletePendingChange(current.id);
+    if (current.entityType == 'account' && current.actionType == 'update') {
+      final store = OfflineCacheStore(_db);
+      final local = await store.getRecord('account', '$id');
+      if (local != null) {
+        if (id > 0 && !local.containsKey('_account_previous')) {
+          // У старой очереди нет снимка до правки. Не выдавать отменённую
+          // запись за подтверждённую, следующий GET восстановит её.
+          if ((await accountChanges(id).get()).isEmpty) await store.deleteRecord('account', '$id');
+        } else {
+          await projectAccount(id, accountBase(local));
+        }
+      }
+    }
     return true;
   });
 
@@ -2953,12 +3010,30 @@ class SyncRepository {
 
   /// Временный id заменён настоящим в отложенных действиях
   /// (для сущностей без своей таблицы в Drift, например лицевых счетов).
-  Future<void> remapPendingEntityId(String entityType, int tempId, int realId) async {
+  Future<void> remapPendingEntityId(String entityType, int tempId, int realId, {
+    int? userId,
+    int? organizationId,
+  }) async {
     await _db.transaction(() async {
       await (_db.update(_db.pendingChanges)
             ..where((t) => t.entityType.equals(entityType) & t.entityId.equals(tempId)))
           .write(PendingChangesCompanion(entityId: Value(realId)));
-      await OfflineOutboxRepository(_db).resolveOutboxId(tempId, realId);
+      if (entityType == 'account') {
+        // Другие команды ссылаются на ЛС полем account_id, а не entityId.
+        final linked = await (_db.select(_db.pendingChanges)
+              ..where((t) => t.syncStatus.equals('pending') & t.lastAttemptAt.isNull() &
+                  t.payload.cast<String>().contains('$tempId'))).get();
+        for (final row in linked) {
+          final body = decodePayload(row);
+          if ('${body['account_id']}' != '$tempId') continue;
+          body['account_id'] = realId;
+          await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(row.id)))
+              .write(PendingChangesCompanion(payload: Value(encodePayload(body))));
+        }
+      }
+      await OfflineOutboxRepository(_db).resolveOutboxId(
+        tempId, realId, userId: userId, organizationId: organizationId,
+      );
     });
   }
 

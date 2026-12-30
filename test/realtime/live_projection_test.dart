@@ -29,6 +29,10 @@ import 'package:teploservice_flutter/services/sync_service.dart';
 final _ref = Provider<Ref>((ref) => ref);
 
 class _Permissions extends PermissionStateNotifier {
+  void allowAccountEdit() {
+    state = state.copyWith(permissions: {...state.permissions, PermissionKey.accountUpdate: true});
+  }
+
   void accountAccess(bool value) {
     state = state.copyWith(
       permissions: {...state.permissions, PermissionKey.accountRead: value},
@@ -884,6 +888,7 @@ void main() {
   testWidgets(
     'Конфликт сравнивается на экране и повторяется только с проверенной версией',
     (tester) async {
+      (container.read(permissionStateProvider.notifier) as _Permissions).allowAccountEdit();
       const version = '2026-01-01T00:00:00.826534Z';
       final row = await tester.runAsync(() async {
         await repo.enqueueChange(

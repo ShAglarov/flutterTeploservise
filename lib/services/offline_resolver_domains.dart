@@ -674,6 +674,7 @@ abstract final class OfflineResolverDomains {
     OfflineCacheStore store,
     Map<String, String> q, {
     bool page = false,
+    Set<int>? ids,
   }) async {
     final location = _int(q['location_id']);
     final balance = q['off_balance'] ?? (location == null ? 'exclude' : 'all');
@@ -703,12 +704,14 @@ abstract final class OfflineResolverDomains {
       LEFT JOIN saved_locations h ON h.is_stub=0 AND
         h.backend_id=coalesce(a.parent_id,json_extract(a.body,'\$.location_id'))
       WHERE a.collection='account' AND json_valid(a.body)
+        ${ids == null ? '' : 'AND a.record_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))'}
         ${location == null ? '' : 'AND a.parent_id=?'}
         ${balance == 'all' ? '' : 'AND off = ${balance == 'only' ? 1 : 0}'}
         AND ${search.whereClause}
       ORDER BY ${search.orderBy}, cast(a.record_id AS INTEGER)
       ${page ? 'LIMIT ? OFFSET ?' : ''}
     ''', variables: [
+      if (ids != null) Variable.withString(jsonEncode(ids.toList())),
       if (location != null) Variable.withInt(location),
       ...search.whereArgs, ...search.orderArgs,
       if (page) ...[Variable.withInt(_limit(q)), Variable.withInt(_offset(q))],

@@ -434,6 +434,48 @@ void main() {
       },
     );
 
+    for (final house in [null, 10]) {
+      testWidgets('Старый GET сохраняет локальные ЛС и ФИО без дублей, дом $house', (tester) async {
+        tester.view.physicalSize = const Size(1280, 1300);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final adapter = FakeAdapter();
+        final dio = _buildFullOfflineDio(adapter: adapter, store: store, isOffline: () => false);
+        final repo = SyncRepository(db);
+        final accounts = OfflineAccounts(repo, store);
+        await tester.runAsync(() async {
+          await _seedOnlineAndWarm(db: db, store: store, adapter: adapter, dio: dio);
+          await accounts.update(101, AccountUpdate(fio: 'Правка на устройстве'));
+          await accounts.create(AccountCreate(locationId: 10, accountNumber: '007', fio: 'Новый абонент'));
+          await accounts.create(AccountCreate(locationId: 11, accountNumber: '008', fio: 'Другой дом'));
+        });
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            dioProvider.overrideWithValue(dio),
+            offlineCacheStoreProvider.overrideWithValue(store),
+            syncRepositoryProvider.overrideWithValue(repo),
+            offlineAccountsProvider.overrideWithValue(accounts),
+            isOfflineProvider.overrideWithValue(false),
+            canEditOfflineProvider.overrideWithValue(true),
+            currentUserProvider.overrideWith((_) async => _offlineUser()),
+            permissionStateProvider.overrideWith(() => _FixedPermissionsNotifier(_fullPerms())),
+            serverReachabilityProvider.overrideWith(
+              () => _FixedReachabilityNotifier(ServerReachability.reachable),
+            ),
+            syncActivityProvider.overrideWith((_) => const Stream<SyncActivity>.empty()),
+          ],
+          child: MaterialApp(home: AccountsListScreen(locationId: house)),
+        ));
+        await tester.pumpAndSettle();
+        expect(find.text('Правка на устройстве'), findsOneWidget);
+        expect(find.text('Новый абонент'), findsOneWidget);
+        expect(find.text('Другой дом'), house == null ? findsOneWidget : findsNothing);
+        expect(find.text('Иванов Пётр Сергеевич'), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
     testWidgets(
       'AccountsListScreen (и по дому, и все ЛС) открывается офлайн, редактирует ЛС и ГИС-поля в pending_changes, и переоткрывает созданный офлайн ЛС без TypeError',
       (tester) async {

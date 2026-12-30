@@ -9,6 +9,7 @@ import '../models/whatsapp_broadcast_models.dart';
 import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
+import '../services/tenant_service.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../repositories/offline_accounts.dart';
 import '../providers/connectivity_provider.dart';
@@ -63,6 +64,8 @@ class AccountFormScreen extends ConsumerStatefulWidget {
 class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     with RealtimeScreenMixin<AccountFormScreen> {
   final _formKey = GlobalKey<FormState>();
+  late final OfflineAccounts _accounts;
+  final _session = TenantService.sessionGeneration;
 
   late final TextEditingController _number;
   late final TextEditingController _fio;
@@ -123,6 +126,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   @override
   void initState() {
     super.initState();
+    _accounts = ref.read(offlineAccountsProvider);
     final a = widget.account;
     _number = TextEditingController(text: a?.premiseTitle == null ? a?.accountNumber : null);
     _fio = TextEditingController(text: a?.fio ?? '');
@@ -299,7 +303,17 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     setState(() => _saving = true);
     try {
       final service = ref.read(locationServiceProvider);
-      final offlineAccounts = ref.read(offlineAccountsProvider);
+      void ensureCurrent() {
+        if (!mounted || _session != TenantService.sessionGeneration ||
+            !identical(_accounts, ref.read(offlineAccountsProvider))) {
+          throw StateError('Сеанс изменился. Откройте лицевые счета заново.');
+        }
+        final key = _isEditing ? PermissionKey.accountUpdate : PermissionKey.accountCreate;
+        if (!ref.read(permissionStateProvider).hasPermission(key)) {
+          throw StateError('Нет права на запись лицевого счёта.');
+        }
+      }
+      ensureCurrent();
       final WriteOutcome outcome;
 
       if (_isEditing) {
@@ -349,12 +363,13 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           preferQueue: true,
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
-          online: () => service.updateAccount(
-            widget.account!.id,
-            update,
-            ifUnmodifiedSince: _conflictCtrl?.baseVersion,
-          ),
-          offline: () => offlineAccounts.update(widget.account!.id, update),
+          online: () async {
+            final target = await _accounts.onlineTarget(previous.id, _conflictCtrl?.baseVersion);
+            ensureCurrent();
+            await service.updateAccount(target.id, update, ifUnmodifiedSince: target.version);
+          },
+          offline: () => _accounts.update(previous.id, update,
+              baseVersion: _conflictCtrl?.baseVersion, original: previous.toJson()),
         );
       } else {
         final create = AccountCreate(
@@ -382,7 +397,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
           online: () => service.createAccount(create),
-          offline: () => offlineAccounts.create(create, locationName: widget.locationName),
+          offline: () => _accounts.create(create, locationName: widget.locationName),
         );
       }
 
@@ -419,6 +434,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   }
 
   String _errorText(Object e) {
+    if (e is StateError) return e.message;
     final serverMessage = serverErrorWithReference(e);
     if (serverMessage != null) return serverMessage;
     if (e is OfflineWriteNotPermitted) return offlineNotPermittedMessage;
