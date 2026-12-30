@@ -2,23 +2,30 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'finance_guide.dart';
 import 'finance_setup.dart' show FinanceSettingEditor;
 import 'finance_sync.dart';
 
 const _rules = {
   'funds': (
     'Использование средств',
-    'Какие суммы собственные, агентские или целевые?',
+    'Какие суммы можно тратить на нужды организации, какие перечисляют другим, а какие идут на конкретную цель?',
   ),
-  'purchases': ('Оплата закупки', 'Кто подтверждает покупку и из какой кассы?'),
-  'act': ('Назначение акта', 'Какой документ разрешает покупку?'),
+  'purchases': (
+    'Оплата закупки',
+    'Кто согласует закупку и из какой кассы или с какого счёта её оплачивают?',
+  ),
+  'act': (
+    'Назначение акта',
+    'Какой документ служит основанием для покупки и кто его подписывает?',
+  ),
   'net_pay': (
     'Сумма к выдаче',
     'Как бухгалтер определяет сумму после удержаний?',
   ),
   'gph': (
     'Вознаграждение по ГПХ',
-    'Когда возникает долг и как определить срок выплаты?',
+    'Когда возникает обязанность оплатить работу по договору и как определить срок выплаты?',
   ),
 };
 
@@ -32,6 +39,13 @@ class _PolicyState extends ConsumerState<FinancePolicy>
     with FinanceLiveState<FinancePolicy>, FinanceSettingEditor<FinancePolicy> {
   final fields = {for (final k in _rules.keys) k: TextEditingController()};
   final form = GlobalKey<FormState>();
+  final sections = {for (final k in _rules.keys) k: GlobalKey()};
+  bool _checked = false;
+  bool _complete(String? value) => (value ?? '').trim().length >= 3;
+  String _dateLabel(String value) => value.split('-').reversed.join('.');
+  bool get _beforeLatest =>
+      versions.isNotEmpty &&
+      day!.isBefore(DateTime.parse(versions.first['effective_on']));
   List<Map> versions = [];
   int? active;
   DateTime? day;
@@ -68,6 +82,7 @@ class _PolicyState extends ConsumerState<FinancePolicy>
 
   @override
   void fill(Map<String, dynamic> values) {
+    _checked = false;
     day = DateTime.parse(values['effective_on']);
     _inputVersion = values['version'] as int;
     for (final f in fields.entries) {
@@ -98,24 +113,45 @@ class _PolicyState extends ConsumerState<FinancePolicy>
     final first = versions.isEmpty
         ? DateTime(1900)
         : DateTime.parse(versions.first['effective_on']);
+    final selected = day;
     final date = await showDatePicker(
       context: context,
+      helpText: 'С какого дня применять правила?',
       initialDate: day!.isBefore(first) ? first : day,
       firstDate: first,
       lastDate: DateTime(9999, 12, 31),
     );
-    if (date != null && mounted) setState(() => day = date);
+    if (date != null && validSession && !busy && selected == day) {
+      setState(() => day = date);
+    }
   }
 
   Future<void> submit() async {
-    if (busy || !form.currentState!.validate()) return;
+    if (!canSubmit || _beforeLatest) return;
+    if (!form.currentState!.validate()) {
+      setState(() => _checked = true);
+      final missing = fields.entries.firstWhere(
+        (e) => !_complete(e.value.text),
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final section = sections[missing.key]?.currentContext;
+        if (section != null && mounted) {
+          Scrollable.ensureVisible(
+            section,
+            duration: const Duration(milliseconds: 220),
+          );
+        }
+      });
+      return;
+    }
     final proposed = inputs;
     final agreed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Утвердить правила?'),
         content: Text(
-          'Ваше имя и дата применения $iso сохранятся в истории организации. Для исправления потребуется новая версия.',
+          'Дата начала действия — ${_dateLabel(iso)}. Ваше имя и все пять решений сохранятся в истории. Для исправления понадобится новая редакция.',
         ),
         actions: [
           TextButton(
@@ -141,12 +177,102 @@ class _PolicyState extends ConsumerState<FinancePolicy>
     );
   }
 
+  Widget _decision(String id, int number) {
+    final theme = Theme.of(context);
+    final (label, hint) = _rules[id]!;
+    return Card(
+      key: sections[id],
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('$number. $label', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              hint,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Semantics(
+              label: label,
+              child: TextFormField(
+                controller: fields[id],
+                onChanged: (_) => setState(() {}),
+                enabled: !busy,
+                maxLength: 1000,
+                minLines: 2,
+                maxLines: 6,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  hintText: 'Ваше решение',
+                  hintMaxLines: 2,
+                  errorMaxLines: 3,
+                  border: OutlineInputBorder(),
+                ),
+                autovalidateMode: _checked
+                    ? AutovalidateMode.always
+                    : AutovalidateMode.disabled,
+                validator: (v) => _complete(v) ? null : 'Заполните решение',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _history(ThemeData theme) => [
+    const SizedBox(height: 22),
+    Text('История утверждений', style: theme.textTheme.titleMedium),
+    const SizedBox(height: 6),
+    Text(
+      'Нажмите на редакцию, чтобы прочитать решения.',
+      style: theme.textTheme.bodyMedium?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    ),
+    for (final row in versions)
+      Card(
+        margin: const EdgeInsets.only(top: 10),
+        clipBehavior: Clip.antiAlias,
+        child: ExpansionTile(
+          key: ValueKey(row['version']),
+          shape: const Border(),
+          title: Text(
+            '№${row["version"]} · с ${_dateLabel(row["effective_on"])}',
+          ),
+          subtitle: Text('Утвердил(а) ${row["approved_name"]}'),
+          children: [
+            for (final r in _rules.entries)
+              ListTile(title: Text(r.value.$1), subtitle: Text(row[r.key])),
+          ],
+        ),
+      ),
+  ];
+
   @override
   Widget build(BuildContext context) {
     watchFinance(api, load);
     final theme = Theme.of(context);
+    final completed = fields.values.where((c) => _complete(c.text)).length;
     return Scaffold(
-      appBar: AppBar(title: const Text('Правила организации')),
+      appBar: AppBar(
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('Правила организации'),
+        ),
+        actions: [
+          IconButton(
+            onPressed: busy ? null : load,
+            tooltip: 'Обновить правила',
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
+      ),
       body: syncedBody(
         () => SafeArea(
           child: Align(
@@ -154,7 +280,7 @@ class _PolicyState extends ConsumerState<FinancePolicy>
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                 child: Form(
                   key: form,
                   child: Column(
@@ -162,86 +288,80 @@ class _PolicyState extends ConsumerState<FinancePolicy>
                     children: [
                       if (busy) const LinearProgressIndicator(),
                       if (day != null) ...[
-                        Text(
-                          active == null
+                        FinanceGuide(
+                          topic: 'overview',
+                          showAi: false,
+                          title: active == null
                               ? 'Пока нет действующей версии'
                               : 'Действует версия №$active',
-                          style: theme.textTheme.titleLarge,
+                          hint:
+                              'Укажите дату и пять решений. Права сотрудников, ограничения на счетах и условия договоров настраиваются отдельно.',
+                          steps: const [
+                            'Установите день, с которого сотрудники будут применять эти правила. Можно выбрать будущую дату.',
+                            'Запишите решения вашей организации по каждому вопросу. Если редакция уже есть, сначала проверьте заполненные поля.',
+                            'Нажмите «Утвердить редакцию» и проверьте дату. Решения сохранятся в истории после подтверждения.',
+                            'Ищите предыдущие версии в разделе «История утверждений» под формой.',
+                          ],
                         ),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Зафиксируйте пять решений для сотрудников организации. Права, ограничения на счетах и условия договоров настраиваются отдельно.',
-                        ),
-                        for (final row in versions)
-                          ExpansionTile(
-                            tilePadding: EdgeInsets.zero,
-                            title: Text(
-                              '№${row["version"]} · с ${row["effective_on"]}',
-                            ),
-                            subtitle: Text(
-                              'Утвердил(а) ${row["approved_name"]}',
-                            ),
-                            children: [
-                              for (final r in _rules.entries)
-                                ListTile(
-                                  title: Text(r.value.$1),
-                                  subtitle: Text(row[r.key]),
-                                ),
-                            ],
-                          ),
-                        const Divider(height: 32),
                         Text(
                           'Новая редакция',
-                          style: theme.textTheme.titleMedium,
+                          style: theme.textTheme.titleLarge,
                         ),
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.event_outlined),
-                          title: Text('Применять с $iso'),
-                          onTap: busy ? null : pickDate,
+                        const SizedBox(height: 6),
+                        Text(
+                          'Заполнено $completed из ${fields.length} · от 3 символов в каждом решении',
                         ),
-                        for (final r in _rules.entries)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 16),
-                            child: TextFormField(
-                              controller: fields[r.key],
-                              onChanged: (_) => setState(() {}),
-                              enabled: !busy,
-                              maxLength: 1000,
-                              minLines: 2,
-                              maxLines: 6,
-                              decoration: InputDecoration(
-                                labelText: r.value.$1,
-                                helperText: r.value.$2,
-                                helperMaxLines: 4,
-                                alignLabelWithHint: true,
-                                border: const OutlineInputBorder(),
-                              ),
-                              validator: (v) => (v ?? '').trim().length < 3
-                                  ? 'Заполните решение'
+                        Card(
+                          margin: const EdgeInsets.symmetric(vertical: 14),
+                          child: ListTile(
+                            title: Text('Применять с ${_dateLabel(iso)}'),
+                            subtitle: Text(
+                              versions.isEmpty
+                                  ? 'Нажмите, чтобы изменить дату'
+                                  : 'Не раньше ${_dateLabel(versions.first["effective_on"])}',
+                              style: _beforeLatest
+                                  ? TextStyle(color: theme.colorScheme.error)
                                   : null,
                             ),
+                            trailing: Icon(
+                              Icons.calendar_today_rounded,
+                              color: theme.colorScheme.primary,
+                            ),
+                            onTap: busy ? null : pickDate,
                           ),
+                        ),
+                        for (final (index, id) in _rules.keys.indexed)
+                          _decision(id, index + 1),
                         ...localControls,
+                        if (_beforeLatest) ...[
+                          Text(
+                            'Дата в черновике раньше последней версии. Выберите другую дату в начале формы.',
+                            style: TextStyle(color: theme.colorScheme.error),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
                         FilledButton(
-                          onPressed: canSubmit ? submit : null,
+                          onPressed: canSubmit && !_beforeLatest
+                              ? submit
+                              : null,
                           child: const Text('Утвердить редакцию'),
                         ),
                       ],
                       if (error != null) ...[
+                        const SizedBox(height: 10),
                         Text(
                           error!,
                           style: TextStyle(color: theme.colorScheme.error),
                         ),
-                        TextButton(
+                        const SizedBox(height: 8),
+                        OutlinedButton(
                           onPressed: busy ? null : load,
                           child: Text(
-                            day == null
-                                ? 'Повторить'
-                                : 'Загрузить сохранённую версию заново',
+                            day == null ? 'Повторить' : 'Обновить историю',
                           ),
                         ),
                       ],
+                      if (versions.isNotEmpty) ..._history(theme),
                     ],
                   ),
                 ),
