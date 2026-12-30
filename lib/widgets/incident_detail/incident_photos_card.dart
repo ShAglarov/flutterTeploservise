@@ -13,7 +13,7 @@ import '../../providers/connectivity_provider.dart';
 import '../../providers/offline_edit_permission.dart';
 import '../../repositories/sync_repository.dart';
 import '../../services/incident_service.dart';
-import '../../services/permission_service.dart';
+import '../session_action_guard.dart';
 import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/media_permission_helper.dart';
@@ -38,7 +38,8 @@ class IncidentPhotosCard extends ConsumerStatefulWidget {
   ConsumerState<IncidentPhotosCard> createState() => _IncidentPhotosCardState();
 }
 
-class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
+class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard>
+    with SessionActionGuard<IncidentPhotosCard> {
   bool _isUploading = false;
   bool _emptyExpanded = false;
   final Set<int> _deletingPhotoIds = {};
@@ -54,8 +55,9 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   Future<void> _pickAndUpload() async {
     final incidentId = widget.incidentId;
     final session = TenantService.sessionGeneration;
-    bool active() => mounted && session == TenantService.sessionGeneration &&
-        incidentId == widget.incidentId;
+    bool active() => mayAct(PermissionKey.photoCreate) &&
+        session == TenantService.sessionGeneration && incidentId == widget.incidentId;
+    if (!active() || _isUploading) return;
     debugPrint('[Photos] Starting _pickAndUpload');
     final picker = ImagePicker();
 
@@ -134,10 +136,9 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       final service = ref.read(incidentServiceProvider);
       final repository = ref.read(syncRepositoryProvider);
       final isOffline = ref.read(isOfflineProvider) || widget.incidentId < 0;
-      final allowed = ref.read(canEditOfflineProvider) &&
-          ref.read(permissionStateProvider).hasPermission(PermissionKey.photoCreate);
       final bytes = await image.readAsBytes();
       if (!active()) return;
+      final allowed = ref.read(canEditOfflineProvider);
       final name = image.name.isEmpty ? 'photo.jpg' : image.name;
       final key = const Uuid().v4();
       final outcome = await offlineAwareWrite(
@@ -180,6 +181,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   }
 
   Future<void> _deletePhoto(int photoId) async {
+    if (!mayAct(PermissionKey.photoDelete)) return;
     final incidentId = widget.incidentId;
     final session = TenantService.sessionGeneration;
     if (photoId >= 0) {
@@ -209,7 +211,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!ok || !mounted || incidentId != widget.incidentId ||
+    if (!ok || !mayAct(PermissionKey.photoDelete) || incidentId != widget.incidentId ||
         session != TenantService.sessionGeneration) {
       return;
     }
@@ -226,12 +228,6 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       return;
     }
 
-    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.photoDelete)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Нет прав на удаление фото')),
-      );
-      return;
-    }
     setState(() => _deletingPhotoIds.add(photoId));
     try {
       final service = ref.read(incidentServiceProvider);
@@ -307,11 +303,9 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final onSurface = theme.colorScheme.onSurface;
-    final perms = ref.watch(permissionStateProvider);
-    final canUpload =
-        !perms.isLoaded || perms.hasPermission(PermissionKey.photoCreate);
-    final canDelete =
-        !perms.isLoaded || perms.hasPermission(PermissionKey.photoDelete);
+    final perms = watchActionRights();
+    final canUpload = perms.allowsAction(PermissionKey.photoCreate);
+    final canDelete = perms.allowsAction(PermissionKey.photoDelete);
     final isEmptyState = widget.photos.isEmpty;
     final collapsedEmpty = isEmptyState && !_emptyExpanded;
     final secondaryInk = isDark
@@ -685,7 +679,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   }) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDeleting = _deletingPhotoIds.contains(photo.id);
-    final showDelete = !isDeleting && (photo.id < 0 || canDelete);
+    final showDelete = !isDeleting && canDelete;
     final imageUrl =
         (photo.thumbnailUrl != null && photo.thumbnailUrl!.isNotEmpty)
             ? photo.thumbnailUrl!

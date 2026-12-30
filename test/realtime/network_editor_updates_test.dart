@@ -11,6 +11,8 @@ import 'package:teploservice_flutter/providers/network_editor_controller.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 
+import '../support/action_rights.dart';
+
 void main() {
   late ProviderContainer client;
   late SyncRepository repo;
@@ -37,11 +39,39 @@ void main() {
     client = ProviderContainer(
       overrides: [
         syncRepositoryProvider.overrideWithValue(repo),
+        permissionStateProvider.overrideWith(
+          () => ActionRights({PermissionKey.heatingNetworkWrite}),
+        ),
         isOfflineProvider.overrideWithValue(true),
       ],
     );
     addTearDown(client.dispose);
     editor = client.read(networkEditorProvider.notifier);
+  });
+
+  test('Отзыв права записи сохраняет исходные вершины и пустую очередь', () async {
+    editor.startEditVertices(saved);
+    editor.insertIntermediateVertex(0, proposed);
+    (client.read(permissionStateProvider.notifier) as ActionRights)
+        .change({PermissionKey.heatingNetworkRead});
+    final changed = await editor.commitEditedVertices();
+    expect((await repo.activeSegment(saved.localUuid))?.coordinates, saved.coordinates);
+    expect(await repo.hasPendingHeatingNetworkBatch(), isFalse);
+    expect(changed, isNull);
+  });
+
+  test('Отзыв в конце транзакции откатывает и Drift, и пакет отправки', () async {
+    var checks = 0;
+    await expectLater(repo.saveLocalNetworkMutation(
+      upsertSegments: [saved.copyWith(dnSupplyMm: 90)],
+      expectedSegment: saved,
+      ensureWriteAllowed: () {
+        if (++checks == 2) throw StateError('Права отозваны');
+      },
+    ), throwsStateError);
+    expect(checks, 2);
+    expect((await repo.activeSegment(saved.localUuid))?.dnSupplyMm, saved.dnSupplyMm);
+    expect(await repo.hasPendingHeatingNetworkBatch(), isFalse);
   });
 
   test(

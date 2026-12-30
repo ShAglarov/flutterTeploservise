@@ -10,6 +10,7 @@ import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart' as access;
 
 void main() {
   const endpoint = '/api/v1/permissions/42';
@@ -69,6 +70,9 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          access.permissionStateProvider.overrideWith(
+            () => access.ActionRights({access.PermissionKey.userManagePermissions}),
+          ),
           dioProvider.overrideWithValue(fakeDio(server)),
           currentUserIdProvider.overrideWithValue(1),
           isOfflineProvider.overrideWithValue(false),
@@ -99,6 +103,25 @@ void main() {
       }
     },
   );
+
+  testWidgets('Отзыв управления правами во время подтверждения не вызывает PUT', (tester) async {
+    await open(tester, OrganizationFunction.uk);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(PermissionEditorScreen)));
+    await tester.tap(find.byKey(payroll));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)),
+      'Основание',
+    );
+    (scope.read(access.permissionStateProvider.notifier) as access.ActionRights).change({});
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Применить права'));
+    await tester.pumpAndSettle();
+    expect(server.requests.where((r) => r.method == 'PUT'), isEmpty);
+    expect(find.text('Нет доступа к управлению правами'), findsOneWidget);
+  });
 
   testWidgets('УК назначает только явно выбранное право из старой матрицы', (
     tester,

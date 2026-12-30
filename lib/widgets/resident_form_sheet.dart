@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
+import 'session_action_guard.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/ru_phone_formatter.dart';
@@ -40,7 +42,9 @@ class ResidentFormSheet extends ConsumerStatefulWidget {
   ConsumerState<ResidentFormSheet> createState() => _ResidentFormSheetState();
 }
 
-class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
+class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet>
+    with SessionActionGuard<ResidentFormSheet> {
+  String get _writeKey => widget.isNew ? PermissionKey.residentCreate : PermissionKey.residentUpdate;
   final _formKey = GlobalKey<FormState>();
   final _scrollCtrl = ScrollController();
   late final TextEditingController _usernameCtrl;
@@ -398,6 +402,8 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
   }
 
   Future<void> _submit() async {
+    if (_isSaving || !mayAct(_writeKey)) return;
+    if (widget.isNew && _promiseToPay && !mayAct(PermissionKey.residentUpdate)) return;
     if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
     setState(() {
       _submittedOnce = true;
@@ -435,6 +441,15 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
         // POST /residents не принимает promise_to_pay — сохраняем следом через PUT.
         final newId = saved['id'];
         if (_promiseToPay && newId != null) {
+          if (!mayAct(PermissionKey.residentUpdate)) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text('Жилец создан. Недостаточно прав для записи обещания оплаты.'),
+              ));
+              Navigator.pop(context, saved);
+            }
+            return;
+          }
           final putResp = await dio.put('/residents/$newId', data: {
             'promise_to_pay': true,
             'promise_date': ?promiseDateIso,
@@ -496,6 +511,9 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
     final bottomInset = media.viewInsets.bottom;
 
     final isNew = widget.isNew;
+    final rights = watchActionRights();
+    final canSave = rights.allowsAction(_writeKey) &&
+        (!isNew || !_promiseToPay || rights.allowsAction(PermissionKey.residentUpdate));
     final existingUsername = widget.existing?['username']?.toString() ?? '';
     final title = isNew ? 'Новый жилец' : 'Редактировать жильца';
     final subtitle = isNew
@@ -1063,7 +1081,8 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
                                     Switch.adaptive(
                                       value: _promiseToPay,
                                       activeThumbColor: AppTheme.orange(context),
-                                      onChanged: _isSaving
+                                      onChanged: _isSaving || (!_promiseToPay &&
+                                              !rights.allowsAction(PermissionKey.residentUpdate))
                                           ? null
                                           : (v) => setState(
                                               () => _promiseToPay = v),
@@ -1180,7 +1199,7 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
                 child: SafeArea(
                   top: false,
                   child: FilledButton.icon(
-                    onPressed: _isSaving ? null : _submit,
+                    onPressed: _isSaving || !canSave ? null : _submit,
                     style: FilledButton.styleFrom(
                       backgroundColor: submitBg,
                       foregroundColor: Colors.white,

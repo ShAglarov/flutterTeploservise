@@ -23,6 +23,7 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart' as access;
 
 void main() {
   group('Очередь синхронизации', () {
@@ -384,6 +385,9 @@ void main() {
 
     Widget editor([String name = 'Анна Иванова']) => ProviderScope(
       overrides: [
+        permissionStateProvider.overrideWith(
+          () => access.ActionRights({PermissionKey.userManagePermissions}),
+        ),
         dioProvider.overrideWithValue(fakeDio(server)),
         currentUserIdProvider.overrideWithValue(1),
         isOfflineProvider.overrideWithValue(false),
@@ -456,6 +460,19 @@ void main() {
         expect(find.text('Сохранить'), findsNothing);
       },
     );
+
+    testWidgets('Отзыв права при подтверждении запрещает сброс пресета', (tester) async {
+      await tester.pumpWidget(editor());
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(tester.element(find.byType(PermissionEditorScreen)));
+      await tester.tap(find.text('Сбросить'));
+      await tester.pumpAndSettle();
+      (scope.read(permissionStateProvider.notifier) as access.ActionRights).change({});
+      await tester.pump();
+      await tester.tap(find.text('Сбросить права'));
+      await tester.pumpAndSettle();
+      expect(server.calls, isNot(contains('POST $reset')));
+    });
 
     testWidgets('Без пресета сброс на сервер не отправляется', (tester) async {
       server.on(

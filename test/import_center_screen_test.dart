@@ -22,6 +22,7 @@ import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
+import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/sync_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
@@ -934,6 +935,11 @@ void main() {
       ProviderScope(
         overrides: [
           authServiceProvider.overrideWithValue(_FakeAuthService()),
+          offlineAuthVaultProvider.overrideWithValue(OfflineAuthVaultService(
+            read: (_) async => null,
+            write: (_, _) async {},
+            delete: (_) async {},
+          )),
           permissionStateProvider.overrideWith(
             () => _FixedPermissions(
               const PermissionSnapshot(

@@ -12,6 +12,7 @@ import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/session_action_guard.dart';
 
 /// Текст ошибки от сервера, а не `DioException.message`.
 ///
@@ -52,7 +53,8 @@ class PermissionEditorScreen extends ConsumerStatefulWidget {
 }
 
 class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
-    with RealtimeScreenMixin<PermissionEditorScreen> {
+    with RealtimeScreenMixin<PermissionEditorScreen>, SessionActionGuard<PermissionEditorScreen> {
+  bool get _canManage => mayAct(PermissionKey.userManagePermissions);
   bool _isLoading = true;
   int _request = 0;
   List<_RegistryItem>? _registry;
@@ -120,7 +122,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   // ─── Load ───
 
   Future<void> _load({bool silent = false, bool mergeDirty = false}) async {
-    if (ref.read(isOfflineProvider)) return;
+    if (!_canManage || ref.read(isOfflineProvider)) return;
     final request = ++_request;
     if (!silent) {
       setState(() { _isLoading = true; _error = null; });
@@ -139,7 +141,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
           .toList();
 
       // 2. User permissions
-      if (!mounted || request != _request) return;
+      if (!_canManage || request != _request) return;
       _registry = registryItems;
       final permResp = await dio.get('/permissions/${widget.userId}');
       final permData = permResp.data as Map<String, dynamic>;
@@ -180,7 +182,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       }).toList()
         ..sort((a, b) => a.title.compareTo(b.title));
 
-      if (!mounted || request != _request) return;
+      if (!_canManage || request != _request) return;
       bool preservedDirty = false;
       final nextValues = Map<String, bool>.from(rawPerms);
       if (mergeDirty && _hasChanges) {
@@ -228,7 +230,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   // ─── Save ───
 
   Future<void> _save() async {
-    if (_isSaving || ref.read(isOfflineProvider)) return;
+    if (_isSaving || !_canManage || ref.read(isOfflineProvider)) return;
     final delta = <String, bool>{};
     for (final entry in _values.entries) {
       if (_originalValues[entry.key] != entry.value) {
@@ -274,6 +276,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         return;
       }
     }
+    if (!_canManage || ref.read(isOfflineProvider)) return;
     setState(() => _isSaving = true);
 
     try {
@@ -318,7 +321,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   // ─── Reset ───
 
   Future<void> _resetToPreset() async {
-    if (_isSaving || ref.read(isOfflineProvider)) return;
+    if (_isSaving || !_canManage || ref.read(isOfflineProvider)) return;
     final request = _request;
     final original = _originalValues;
     final dio = ref.read(dioProvider);
@@ -329,7 +332,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       _ => _roleKey,
     };
     bool stillCurrent() {
-      if (!mounted) return false;
+      if (!_canManage) return false;
       if (_request == request && identical(original, _originalValues) &&
           identical(dio, ref.read(dioProvider)) && !ref.read(isOfflineProvider)) {
         return true;
@@ -565,12 +568,12 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   Widget _savedPermissions() {
     final own = ref.watch(currentUserIdProvider) == widget.userId;
-    final snapshot = ref.watch(permissionStateProvider);
+    final snapshot = watchActionRights();
     // Не подставляем права вошедшего сотрудника для чужой карточки.
     // Для другого сотрудника можно показать лишь уже открытую матрицу.
     final rawSaved = own && snapshot.isLoaded
         ? snapshot.permissions
-        : snapshot.hasPermission(PermissionKey.userManagePermissions)
+        : _canManage
             ? _originalValues
             : const <String, bool>{};
     final mode = ref.watch(currentOrganizationFunctionProvider);
@@ -691,6 +694,16 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   @override
   Widget build(BuildContext context) {
+    final canManage = watchActionRights().allowsAction(PermissionKey.userManagePermissions);
+    ref.listen(permissionStateProvider.select(
+      (value) => value.allowsAction(PermissionKey.userManagePermissions),
+    ), (_, allowed) {
+      if (!allowed) {
+        ++_request;
+      } else {
+        _load(mergeDirty: true);
+      }
+    });
     ref.listen(currentOrganizationFunctionProvider, (_, org) {
       if (!org.hasUk && _hasChanges) {
         setState(() {
@@ -708,6 +721,12 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         _load(mergeDirty: true);
       }
     });
+    if (!canManage && !ref.watch(isOfflineProvider)) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Права')),
+        body: const Center(child: Text('Нет доступа к управлению правами')),
+      );
+    }
     return PopScope(
       canPop: !_isSaving && !_hasChanges,
       onPopInvokedWithResult: (didPop, _) async {

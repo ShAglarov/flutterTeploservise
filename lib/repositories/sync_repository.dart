@@ -3919,6 +3919,7 @@ class SyncRepository {
   /// При сдвиге существующего узла (изменение lat/lon) автоматически подтягивает
   /// крайние координаты и длину всех примыкающих активных сегментов в той же транзакции.
   Future<String> saveLocalNetworkMutation({
+    void Function()? ensureWriteAllowed,
     List<NetworkNodeModel> upsertNodes = const [],
     List<PipeSegmentModel> upsertSegments = const [],
     List<String> deleteNodeUuids = const [],
@@ -3990,6 +3991,7 @@ class SyncRepository {
         }
       }
 
+      ensureWriteAllowed?.call();
       await _db.batch((batch) {
         for (final node in upsertNodes) {
           batch.insert(
@@ -4085,6 +4087,8 @@ class SyncRepository {
         await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(existingTask.id)))
             .write(PendingChangesCompanion(payload: Value(encodePayload(payload))));
       }
+      // Отзыв во время batch откатывает и геометрию, и задание очереди.
+      ensureWriteAllowed?.call();
       return nowIso;
     });
   }
@@ -4093,6 +4097,7 @@ class SyncRepository {
   /// копируя свойства исходного участка, и ставит всё одним пакетом в `PendingChanges`.
   Future<({List<NetworkNodeModel> createdNodes, List<PipeSegmentModel> createdSegments})>
       splitSegmentOffline({
+    void Function()? ensureWriteAllowed,
     required PipeSegmentModel segment,
     required List<LatLng> cutPoints,
     List<NetworkNodeType>? cutNodeTypes,
@@ -4217,6 +4222,7 @@ class SyncRepository {
     }
 
     await saveLocalNetworkMutation(
+      ensureWriteAllowed: ensureWriteAllowed,
       upsertNodes: [...createdNodes, ...reboundEndpointNodes],
       upsertSegments: createdSegments,
       deleteSegmentUuids: [segment.localUuid],

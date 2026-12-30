@@ -19,7 +19,7 @@ import '../../repositories/sync_repository.dart';
 import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/location_service.dart';
-import '../../services/permission_service.dart';
+import '../session_action_guard.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../utils/realtime_list_patcher.dart';
 import '../../utils/app_theme.dart';
@@ -41,14 +41,17 @@ class HousePhotosCard extends ConsumerStatefulWidget {
   ConsumerState<HousePhotosCard> createState() => _HousePhotosCardState();
 }
 
-class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
+class _HousePhotosCardState extends ConsumerState<HousePhotosCard>
+    with SessionActionGuard<HousePhotosCard> {
   bool _uploading = false;
   final Set<int> _deletingPhotoIds = {};
 
   bool get _isDesktop => AppPlatform.isDesktop;
 
   Future<void> _pickAndUpload() async {
-    if (_uploading) return;
+    final locationId = widget.location.id;
+    bool active() => mayAct(PermissionKey.photoCreate) && widget.location.id == locationId;
+    if (_uploading || !active()) return;
 
     UploadFile? upload;
 
@@ -105,7 +108,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
           ),
         );
 
-        if (source == null || !mounted) return;
+        if (source == null || !active()) return;
 
         final picker = ImagePicker();
         final image = await picker.pickImage(
@@ -117,7 +120,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
         }
       }
 
-      if (upload == null || !mounted) return;
+      if (upload == null || !active()) return;
 
       setState(() => _uploading = true);
 
@@ -133,6 +136,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
         saved = await locationService.uploadLocationPhoto(
           widget.location.id,
           upload.path!,
+          canUpload: active,
         );
       }
 
@@ -154,7 +158,8 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
   }
 
   Future<void> _deletePhoto(int photoId) async {
-    if (_deletingPhotoIds.contains(photoId)) return;
+    final locationId = widget.location.id;
+    if (_deletingPhotoIds.contains(photoId) || !mayAct(PermissionKey.photoDelete)) return;
 
     final confirm = await showIosConfirmDialog(
       context,
@@ -164,7 +169,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!confirm || !mounted) return;
+    if (!confirm || !mayAct(PermissionKey.photoDelete) || widget.location.id != locationId) return;
 
     setState(() => _deletingPhotoIds.add(photoId));
     try {
@@ -240,11 +245,9 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
         widget.location.photos ??
         const <PhotoInfo>[];
 
-    final perms = ref.watch(permissionStateProvider);
-    final canUpload =
-        !perms.isLoaded || perms.hasPermission(PermissionKey.photoCreate);
-    final canDelete =
-        !perms.isLoaded || perms.hasPermission(PermissionKey.photoDelete);
+    final perms = watchActionRights();
+    final canUpload = perms.allowsAction(PermissionKey.photoCreate);
+    final canDelete = perms.allowsAction(PermissionKey.photoDelete);
     final pinkText =
         isDark ? const Color(0xFFFF6B8A) : const Color(0xFFD11F47);
 

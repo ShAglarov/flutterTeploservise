@@ -58,6 +58,13 @@ class PermissionSnapshot {
   /// операций вроде полной очистки данных), но доступ к функциям не даёт.
   bool hasPermission(String key) => permissions[key] ?? false;
 
+  /// Изменения требуют загруженной матрицы даже при наличии старых ключей.
+  bool allowsAction(String key) => isLoaded && hasPermission(key);
+
+  bool get canRunBoilerSimulation =>
+      allowsAction(PermissionKey.equipmentWrite) ||
+      allowsAction(PermissionKey.boilerHouseUpdate);
+
   /// Старое полномочие банковской сверки действует только в режиме УК.
   bool canReviewQrPayments({required bool hasUk}) =>
       hasPermission(PermissionKey.accountCreate) &&

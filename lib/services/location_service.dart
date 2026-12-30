@@ -739,10 +739,17 @@ class LocationService {
     return response.data as Map<String, dynamic>;
   }
 
-  Future<PhotoInfo> uploadLocationPhoto(int locationId, String filePath) async {
+  Future<PhotoInfo> uploadLocationPhoto(
+    int locationId,
+    String filePath, {
+    bool Function()? canUpload,
+  }) async {
     final formData = FormData.fromMap({
       'file': await MultipartFile.fromFile(filePath),
     });
+    if (canUpload != null && !canUpload()) {
+      throw StateError('Нет права добавлять фото дома');
+    }
     return _uploadLocationPhotoFormData(locationId, formData);
   }
 

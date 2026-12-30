@@ -20,11 +20,14 @@ import '../database/offline_identity.dart';
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../repositories/sync_repository.dart';
 import '../services/heating_network_service.dart';
+import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/sync_worker.dart';
+import '../services/tenant_service.dart';
 import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
 
@@ -559,10 +562,22 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   // Riverpod сохраняет экземпляр Notifier при смене зависимости. Запрос
   // прежнего сотрудника не должен продолжать правку в следующей сессии.
   int _session = 0;
+  int _tenant = -1;
+
+  void _requireWrite(int session) {
+    if (!ref.mounted || session != _session || _tenant != TenantService.sessionGeneration) {
+      throw StateError('Сессия редактора завершена');
+    }
+    if (!ref.read(currentOrganizationFunctionProvider).hasRso ||
+        !ref.read(permissionStateProvider).allowsAction(PermissionKey.heatingNetworkWrite)) {
+      throw StateError('Нет права изменять тепловую сеть');
+    }
+  }
 
   @override
   NetworkEditorState build() {
     ref.watch(offlineIdentityProvider);
+    _tenant = ref.watch(tenantSessionProvider);
     final session = _session;
     ref.onDispose(() => _session++);
     endInteractiveDrag();
@@ -1423,7 +1438,9 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         updatedAt: DateTime.now().toUtc().toIso8601String(),
       );
 
+      _requireWrite(session);
       final localVersion = await repo.saveLocalNetworkMutation(
+        ensureWriteAllowed: () => _requireWrite(session),
         upsertNodes: upsertNodes,
         upsertSegments: [normalized],
         expectedSegment: segment.backendId == null ? null : segment,
@@ -1688,6 +1705,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     final session = _session;
     targetSegment = await _currentGeometry(targetSegment);
     if (session != _session) return null;
+    _requireWrite(session);
     final isOffline = _isOfflineSafe();
     if (!isOffline && !targetSegment.isPendingSync &&
         targetSegment.backendId != null && targetSegment.backendId! > 0) {
@@ -1719,6 +1737,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     }
     final repo = ref.read(syncRepositoryProvider);
     final res = await repo.splitSegmentOffline(
+      ensureWriteAllowed: () => _requireWrite(session),
       segment: targetSegment,
       cutPoints: [cutPoint],
       cutNodeTypes: const [NetworkNodeType.tee],
@@ -1742,7 +1761,9 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         syncStatus: 'pending',
         updatedAt: DateTime.now().toUtc().toIso8601String(),
       );
+      _requireWrite(session);
       final localVersion = await repo.saveLocalNetworkMutation(
+        ensureWriteAllowed: () => _requireWrite(session),
         upsertNodes: [normalized],
         expectedNode: node.backendId == null ? null : node,
       );
@@ -1760,7 +1781,9 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   Future<void> deleteSegment(PipeSegmentModel segment) async {
     final session = _session;
     final repo = ref.read(syncRepositoryProvider);
+    _requireWrite(session);
     await repo.saveLocalNetworkMutation(
+      ensureWriteAllowed: () => _requireWrite(session),
       deleteSegmentUuids: [segment.localUuid],
       expectedSegment: segment.backendId == null ? null : segment,
     );
@@ -1782,7 +1805,9 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       throw StateError('Сначала удалите подключённые к узлу участки (${attached.length} шт.)');
     }
     final repo = ref.read(syncRepositoryProvider);
+    _requireWrite(session);
     await repo.saveLocalNetworkMutation(
+      ensureWriteAllowed: () => _requireWrite(session),
       deleteNodeUuids: [node.localUuid],
       expectedNode: node.backendId == null ? null : node,
     );
@@ -1965,6 +1990,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         state = state.copyWith(isSaving: false);
         return null;
       }
+      _requireWrite(session);
       final isOffline = _isOfflineSafe();
       late ({List<NetworkNodeModel> createdNodes, List<PipeSegmentModel> createdSegments}) res;
 
@@ -1987,6 +2013,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       } else {
         final repo = ref.read(syncRepositoryProvider);
         res = await repo.splitSegmentOffline(
+          ensureWriteAllowed: () => _requireWrite(session),
           segment: seg,
           cutPoints: state.scissorsCuts,
           cutNodeTypes: List.filled(state.scissorsCuts.length, cutNodeType),

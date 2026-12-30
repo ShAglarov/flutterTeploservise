@@ -17,6 +17,7 @@ import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
+import '../session_action_guard.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../services/retry_interceptor.dart' show offlineSkipFallbackExtraKey;
 import '../../services/tenant_service.dart';
@@ -57,7 +58,8 @@ class IncidentAttachmentsCard extends ConsumerStatefulWidget {
 }
 
 class _IncidentAttachmentsCardState
-    extends ConsumerState<IncidentAttachmentsCard> {
+    extends ConsumerState<IncidentAttachmentsCard>
+    with SessionActionGuard<IncidentAttachmentsCard> {
   static final DateFormat _dateFormat = DateFormat('dd.MM.yyyy HH:mm');
 
   List<Map<String, dynamic>> _items = const [];
@@ -152,8 +154,9 @@ class _IncidentAttachmentsCardState
   Future<void> _add() async {
     final incidentId = widget.incidentId;
     final session = TenantService.sessionGeneration;
-    bool active() => mounted && session == TenantService.sessionGeneration &&
-        incidentId == widget.incidentId;
+    bool active() => mayAct(PermissionKey.photoCreate) &&
+        session == TenantService.sessionGeneration && incidentId == widget.incidentId;
+    if (!active() || _busy) return;
     // Те же форматы, что принимает сервер. PNG и WEBP тоже можно: при
     // выгрузке они переводятся в JPEG, потому что портал их не берёт.
     final picked = await FilePicker.pickFiles(
@@ -214,6 +217,12 @@ class _IncidentAttachmentsCardState
   Future<void> _remove(Map<String, dynamic> item) async {
     final session = TenantService.sessionGeneration;
     final pretrial = item['gis_pretrial'] == true;
+    bool allowed() => mayAct(PermissionKey.photoDelete) &&
+        (!pretrial || (mayAct(PermissionKey.accountRead) &&
+            mayAct(PermissionKey.incidentUpdate) &&
+            widget.gisPretrialStatus == 'draft' &&
+            item['id'] == widget.gisPretrialAttachmentId));
+    if (!allowed()) return;
     final incidentId = widget.incidentId;
     final ok = await showDialog<bool>(
       context: context,
@@ -239,7 +248,7 @@ class _IncidentAttachmentsCardState
         ],
       ),
     );
-    if (ok != true || !mounted || incidentId != widget.incidentId ||
+    if (ok != true || !allowed() || incidentId != widget.incidentId ||
         session != TenantService.sessionGeneration) {
       return;
     }
@@ -437,11 +446,9 @@ class _IncidentAttachmentsCardState
     final onSurface = theme.colorScheme.onSurface;
     final accent = AppTheme.accent(context);
     final actionBlue = IncidentDarkActions.actionBlue(context);
-    final perms = ref.watch(permissionStateProvider);
-    final canUpload =
-        !perms.isLoaded || perms.hasPermission(PermissionKey.photoCreate);
-    final canDelete =
-        !perms.isLoaded || perms.hasPermission(PermissionKey.photoDelete);
+    final perms = watchActionRights();
+    final canUpload = perms.allowsAction(PermissionKey.photoCreate);
+    final canDelete = perms.allowsAction(PermissionKey.photoDelete);
     final items = perms.hasPermission(PermissionKey.accountRead)
         ? _items
         : _items.where((item) => item['gis_pretrial'] != true).toList();

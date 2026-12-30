@@ -21,6 +21,8 @@ import 'package:teploservice_flutter/services/import_center_service.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/telemetry_service.dart';
 
+import '../support/action_rights.dart' as access;
+
 class _Identity extends OfflineIdentityNotifier {
   void select({
     String server = 'one',
@@ -62,6 +64,7 @@ class _Network extends Fake implements SyncRepository {
 
   @override
   Future<String> saveLocalNetworkMutation({
+    void Function()? ensureWriteAllowed,
     List<NetworkNodeModel> upsertNodes = const [],
     List<PipeSegmentModel> upsertSegments = const [],
     List<String> deleteNodeUuids = const [],
@@ -132,6 +135,9 @@ void main() {
         offlineIdentityProvider.overrideWith(_Identity.new),
         isOfflineProvider.overrideWithValue(true),
         syncRepositoryProvider.overrideWithValue(network),
+        access.permissionStateProvider.overrideWith(
+          () => access.ActionRights({access.PermissionKey.heatingNetworkWrite}),
+        ),
         backupServiceProvider.overrideWithValue(_Backups()),
         importCenterServiceProvider.overrideWithValue(imports),
         realtimeServiceProvider.overrideWithValue(socket),

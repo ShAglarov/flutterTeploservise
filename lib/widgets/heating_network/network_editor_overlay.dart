@@ -1343,6 +1343,14 @@ class NetworkEditorOverlay extends StatelessWidget {
   }
 
   Widget _buildBottomActions(BuildContext context, Color onSurface) {
+    if (!canEditNetwork && const {
+      NetworkEditorTool.editVertices,
+      NetworkEditorTool.drawSegment,
+      NetworkEditorTool.placeChamber,
+      NetworkEditorTool.splitScissors,
+    }.contains(state.tool)) {
+      return const Text('Нет права изменять тепловую сеть. Доступен просмотр.');
+    }
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;

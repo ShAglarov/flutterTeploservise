@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/telemetry_models.dart';
 import 'package:teploservice_flutter/providers/boiler_digital_twin_provider.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/screens/digital_twin_pilot_kpi_screen.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/telemetry_service.dart';
@@ -14,6 +16,8 @@ import 'package:teploservice_flutter/widgets/boiler_house/boiler_map_telemetry.d
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_events_journal_tab.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_training_network.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_node_popover.dart';
+
+import 'support/action_rights.dart' as access;
 
 class _Database extends Fake implements AppDatabase {}
 
@@ -42,6 +46,7 @@ BoilerTelemetryLatestModel _reading({String? scenario, double supply = 60}) =>
 class _Backend extends Fake implements TelemetryService {
   String? scenario;
   final offsets = <int>[];
+  final ticks = <int>[];
   final slowPage = Completer<TelemetryEventsJournalModel>();
   (int, int)? escalated;
   bool unreachable = false;
@@ -87,6 +92,7 @@ class _Backend extends Fake implements TelemetryService {
     int seedDays = 1,
     double outdoorTempC = 7.0,
   }) async {
+    ticks.add(tickIndex);
     if (tickIndex == 0) scenario = scenarioCode == 'stop' ? null : scenarioCode;
     return (activeScenarioCode: scenario, latest: _reading(scenario: scenario));
   }
@@ -169,15 +175,93 @@ void main() {
     },
   );
 
+  testWidgets('Пауза, отзыв обеих прав и один таймер при возобновлении', (tester) async {
+    final socket = _Socket();
+    final service = _Backend();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final rights = access.ActionRights({access.PermissionKey.boilerHouseUpdate});
+    final container = ProviderContainer(overrides: [
+      isOfflineProvider.overrideWithValue(false),
+      realtimeServiceProvider.overrideWithValue(socket),
+      telemetryServiceProvider.overrideWithValue(service),
+      access.permissionStateProvider.overrideWith(() => rights),
+    ]);
+    final provider = boilerDigitalTwinProvider(42);
+    container.listen(provider, (_, _) {});
+    await tester.pump();
+    final twin = container.read(provider.notifier);
+    await twin.startScenario('normal');
+    expect(service.ticks, [0]);
+    void pause() {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    }
+    void resume() {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+    pause();
+    await tester.pump(const Duration(seconds: 10));
+    expect(service.ticks, [0]);
+    resume();
+    rights.change({access.PermissionKey.equipmentWrite});
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(seconds: 5));
+    expect(service.ticks, [0, 1, 2]);
+    twin.toggleAutoTick();
+    pause();
+    resume();
+    await tester.pump(const Duration(seconds: 10));
+    expect(service.ticks, [0, 1, 2]);
+    twin.toggleAutoTick();
+    rights.change({});
+    await twin.startScenario('normal');
+    await twin.stopScenario();
+    await tester.pump(const Duration(seconds: 10));
+    expect(service.ticks, [0, 1, 2]);
+    expect(container.read(provider).simulatorAutoTick, isFalse);
+    rights.change({access.PermissionKey.equipmentWrite}, loaded: false);
+    twin.toggleAutoTick();
+    await tester.pump(const Duration(seconds: 10));
+    expect(service.ticks, [0, 1, 2]);
+    rights.change({access.PermissionKey.equipmentWrite});
+    twin.toggleAutoTick();
+    await tester.pump(const Duration(seconds: 5));
+    expect(service.ticks, [0, 1, 2, 3]);
+    final gate = container.read(backgroundProcessGateProvider);
+    gate.transitionTo(BackgroundProcessMode.offline);
+    await tester.pump(const Duration(seconds: 10));
+    expect(service.ticks, [0, 1, 2, 3]);
+    gate.transitionTo(BackgroundProcessMode.active);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    expect(service.ticks, [0, 1, 2, 3, 4]);
+    gate.transitionTo(BackgroundProcessMode.transitioning, reason: 'logout');
+    gate.transitionTo(BackgroundProcessMode.active);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    expect(service.ticks, [0, 1, 2, 3, 4]);
+    expect(container.read(provider).simulatorAutoTick, isFalse);
+    container.dispose();
+    await socket.frames.close();
+  });
+
   testWidgets(
     'Смена сценария и поздние кадры WS не подменяют текущий источник',
     (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final socket = _Socket();
       final service = _Backend();
       final container = ProviderContainer(
         overrides: [
+          isOfflineProvider.overrideWithValue(false),
           realtimeServiceProvider.overrideWithValue(socket),
           telemetryServiceProvider.overrideWithValue(service),
+          access.permissionStateProvider.overrideWith(
+            () => access.ActionRights({access.PermissionKey.equipmentWrite}),
+          ),
         ],
       );
       final provider = boilerDigitalTwinProvider(42);

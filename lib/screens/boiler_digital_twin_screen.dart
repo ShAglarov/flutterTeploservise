@@ -18,6 +18,7 @@ import '../models/permission_key.dart';
 import '../models/telemetry_models.dart';
 import '../providers/boiler_digital_twin_provider.dart';
 import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/boiler_house/digital_twin/boiler_digital_twin_canvas.dart';
 import '../widgets/boiler_house/digital_twin/ios_telemetry_trend_sheet.dart';
@@ -147,8 +148,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     final state = ref.watch(boilerDigitalTwinProvider(boilerHouseId));
     final notifier = ref.read(boilerDigitalTwinProvider(boilerHouseId).notifier);
     final perms = ref.watch(permissionStateProvider);
-    final canWrite = perms.hasPermission(PermissionKey.equipmentWrite) ||
-        perms.hasPermission(PermissionKey.boilerHouseUpdate);
+    final canWrite = perms.canRunBoilerSimulation;
     final canCreateIncident = perms.hasPermission(PermissionKey.incidentCreate);
 
     final theme = Theme.of(context);
@@ -1202,6 +1202,10 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     BoilerDigitalTwinState state,
     BoilerDigitalTwinNotifier notifier,
   ) {
+    final session = TenantService.sessionGeneration;
+    bool allowed() => mounted && session == TenantService.sessionGeneration &&
+        ref.read(permissionStateProvider).canRunBoilerSimulation;
+    if (!allowed()) return;
     final activeCode = state.twin?.config.activeScenarioCode;
     int diurnalDays = 1;
     showModalBottomSheet<void>(
@@ -1209,7 +1213,14 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       constraints: const BoxConstraints(maxWidth: 580),
-      builder: (ctx) {
+      builder: (ctx) => Consumer(builder: (ctx, sheetRef, _) {
+        if (sheetRef.watch(tenantSessionProvider) != session ||
+            !sheetRef.watch(permissionStateProvider).canRunBoilerSimulation) {
+          return const Material(child: SafeArea(child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text('Нет доступа к управлению тренажёром'),
+          )));
+        }
         return StatefulBuilder(
           builder: (ctx, setModalState) {
             final theme = Theme.of(ctx);
@@ -1276,6 +1287,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                                     ? AppTheme.accent(ctx)
                                     : (sc.severity == 'critical' ? AppTheme.red(ctx) : null),
                                 onTap: () {
+                                  if (!allowed()) return;
                                   HapticFeedback.selectionClick();
                                   Navigator.of(ctx).pop();
                                   notifier.startScenario(
@@ -1342,6 +1354,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                             const SizedBox(height: 4),
                             OutlinedButton.icon(
                               onPressed: () {
+                                if (!allowed()) return;
                                 Navigator.of(ctx).pop();
                                 notifier.stopScenario();
                               },
@@ -1358,7 +1371,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
             );
           },
         );
-      },
+      }),
     );
   }
 }
