@@ -18,6 +18,7 @@ import 'offline_cache_store.dart';
 import 'offline_document_files.dart';
 import 'permission_service.dart';
 import 'retry_interceptor.dart';
+import 'user_service.dart' show currentUserProvider;
 
 const offlineQueuedExtraKey = 'offline_queued';
 const offlineReplayExtraKey = 'offline_replay';
@@ -397,6 +398,23 @@ class _Route {
   }
 }
 
+/// Оба значения зависят от профиля, а профиль загружается тем же Dio.
+/// Читаем их при обработке операции через отдельный Ref без подписки Dio
+/// на своих потребителей. Между запросами и после await не кэшируем
+/// ни владельца, ни право записи.
+final outboxRequestAccessProvider = Provider((ref) {
+  OutboxActorScope actor() {
+    // Профиль запрашивает Auth._warmCurrentUser. Холодный запрос файла
+    // не должен сам запускать /users/me или открывать чужую очередь.
+    if (!ref.exists(currentUserProvider) && !ref.exists(outboxActorScopeProvider)) {
+      return const OutboxActorScope(organizationId: 0, userId: 0);
+    }
+    return ref.read(outboxActorScopeProvider);
+  }
+
+  return (actor: actor, canEdit: () => ref.read(canEditOfflineProvider));
+});
+
 class OfflineMutationInterceptor extends Interceptor {
   final OfflineOutboxRepository Function() repository;
   final OfflineCacheStore Function() cache;
@@ -425,9 +443,9 @@ class OfflineMutationInterceptor extends Interceptor {
         preferQueue: true,
         repository: () => ref.read(offlineOutboxRepositoryProvider),
         cache: () => ref.read(offlineCacheStoreProvider),
-        actor: () => ref.read(outboxActorScopeProvider),
+        actor: () => ref.read(outboxRequestAccessProvider).actor(),
         offline: () => ref.read(isOfflineProvider),
-        canEdit: () => ref.mounted && ref.read(canEditOfflineProvider),
+        canEdit: () => ref.mounted && ref.read(outboxRequestAccessProvider).canEdit(),
         isAdmin: () => ref.read(permissionStateProvider).isAdmin,
         hasPermission: (key) =>
             ref.read(permissionStateProvider).hasPermission(key),

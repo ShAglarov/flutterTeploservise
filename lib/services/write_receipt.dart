@@ -4,7 +4,6 @@ import 'package:uuid/uuid.dart';
 
 import '../database/database.dart';
 import '../providers/connectivity_provider.dart';
-import '../providers/offline_edit_permission.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../utils/delivery_retry.dart';
 import '../utils/offline_write.dart';
@@ -30,9 +29,9 @@ class WriteReceiptInterceptor extends Interceptor {
 
   factory WriteReceiptInterceptor.fromRef(Ref ref) => WriteReceiptInterceptor(
     repository: () => ref.read(offlineOutboxRepositoryProvider),
-    actor: () => ref.read(outboxActorScopeProvider),
+    actor: () => ref.read(outboxRequestAccessProvider).actor(),
     online: () => ref.mounted && !ref.read(isOfflineProvider),
-    allowReplay: () => ref.read(canEditOfflineProvider),
+    allowReplay: () => ref.read(outboxRequestAccessProvider).canEdit(),
   );
 
   static const _ticket = 'foreground_receipt';
