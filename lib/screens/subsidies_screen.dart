@@ -6,6 +6,7 @@ import '../services/base_api_service.dart';
 import '../services/list_revalidation.dart';
 import '../widgets/house_selection_dialog.dart';
 import '../utils/app_theme.dart';
+import '../utils/offset_page.dart';
 import '../utils/billing_input.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart' show formatDateRu;
@@ -13,6 +14,7 @@ import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/controlled_dialog.dart';
+import '../widgets/incomplete_list_prompt.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
 import '../widgets/live_conflict_guard.dart';
@@ -29,7 +31,9 @@ class SubsidiesScreen extends ConsumerStatefulWidget {
 
 class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     with RealtimeScreenMixin<SubsidiesScreen> {
-  List<Map<String, dynamic>> _items = [];
+  var _page = const OffsetPage<Map<String, dynamic>>();
+  List<Map<String, dynamic>> get _items => _page.items;
+  int get _total => _page.total;
   Map<String, dynamic> _stats = {};
   Map<String, String> _sources = const {
     'budget': 'Бюджет',
@@ -94,10 +98,10 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
             }
             current = patched;
           }
-          if (ok && !_isLoading) {
+          if (ok && !_isLoading && !_isLoadingMore) {
             _listRead?.cancel();
             ++_loadVersion;
-            setState(() => _items = current);
+            setState(() => _page = _page.patched(current));
             _loadStatsOnly();
             return;
           }
@@ -161,14 +165,12 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
   }
 
   static const int _pageSize = 100;
-  int _total = 0;
   bool _isLoadingMore = false;
   String? _loadMoreError;
   ListRevalidation? _listRead;
-  int _localDelta = 0;
   int _loadVersion = 0;
   Future<void> _load({bool silent = false, bool append = false}) async {
-    if (append && (_isLoadingMore || _isLoading || _items.length >= _total)) {
+    if (append && (_isLoadingMore || _isLoading || !_page.canLoadMore)) {
       return;
     }
     _listRead?.cancel();
@@ -190,7 +192,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{
-        'skip': append ? (_items.length - _localDelta).clamp(0, 1 << 30) : 0,
+        'skip': append ? _page.nextOffset : 0,
         'limit': _pageSize,
       };
       if (_searchQuery.isNotEmpty) params['search'] = _searchQuery;
@@ -203,16 +205,13 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
         final page = List<Map<String, dynamic>>.from(resp.data['items']);
         final total = (resp.data['total'] as num?)?.toInt();
         setState(() {
-          if (append) {
-            final existingIds = _items.map((e) => e['id']).toSet();
-            final deduped =
-                page.where((e) => !existingIds.contains(e['id'])).toList();
-            _items = [..._items, ...deduped];
-          } else {
-            _items = page;
-            _localDelta = refresh.localDelta;
-          }
-          _total = total == null ? _items.length : total + _localDelta;
+          _page = _page.merge(
+            page,
+            serverTotal: total,
+            idOf: (item) => item['id'],
+            reset: !append,
+            localDelta: refresh.localDelta,
+          );
           _isLoading = false;
           _isLoadingMore = false;
           _loadMoreError = null;
@@ -390,7 +389,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                           ),
                         ),
                       )
-                    : _items.isEmpty
+                    : _items.isEmpty && !_page.incomplete
                     ? LayoutBuilder(
                         builder: (context, constraints) => SingleChildScrollView(
                           child: ConstrainedBox(
@@ -428,11 +427,14 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                                   padding:
                                       const EdgeInsets.fromLTRB(16, 2, 16, 88),
                                   itemCount: _items.length +
-                                      (_items.length < _total ? 1 : 0),
+                                      (_page.incomplete ? 1 : 0),
                                   separatorBuilder: (_, _) =>
                                       const SizedBox(height: 8),
                                   itemBuilder: (_, i) {
                                     if (i >= _items.length) {
+                                      if (_page.stalled) {
+                                        return IncompleteListPrompt(onRefresh: _load);
+                                      }
                                       return Padding(
                                         padding: const EdgeInsets.symmetric(
                                             vertical: 8),

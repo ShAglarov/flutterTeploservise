@@ -24,9 +24,12 @@ import '../../services/meter_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/network_errors.dart';
+import '../../utils/offset_page.dart';
 import '../../utils/realtime_list_patcher.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/house_selection_dialog.dart';
+import '../../widgets/incomplete_list_prompt.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_form_sheet.dart';
 import '../../widgets/meters/meter_gis_exchange_sheet.dart';
@@ -56,10 +59,12 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   final ScrollController _kpiScrollCtrl = ScrollController();
   Timer? _searchDebounce;
 
-  List<MeterModel> _items = const [];
-  int _total = 0;
+  var _page = const OffsetPage<MeterModel>();
+  List<MeterModel> get _items => _page.items;
+  int get _total => _page.total;
   bool _loading = true;
   bool _loadingMore = false;
+  bool _pageUnavailable = false;
   String? _error;
 
   String _searchQuery = '';
@@ -73,7 +78,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
 
   static const int _pageSize = 50;
   ListRevalidation? _listRead;
-  int _localDelta = 0;
   int _loadSeq = 0;
   bool _refreshing = false;
 
@@ -133,8 +137,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
           if (patchedOk && mounted && (current.length >= _items.length || _total == _items.length)) {
             _listRead?.cancel();
             setState(() {
-              _total += current.length - _items.length;
-              _items = current;
+              _page = _page.patched(current);
               _selectedIds.removeWhere(
                 (id) => !current.any((m) => m.id == id),
               );
@@ -179,16 +182,20 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   }
 
   Future<void> _load({bool reset = false, bool silent = false}) async {
+    if (!reset && (_refreshing || _loading || _loadingMore || !_page.canLoadMore)) {
+      return;
+    }
     _listRead?.cancel();
     // Перечитывание нескольких страниц после события должно быть цельным.
     final refresh = _listRead = reset && !silent ? ListRevalidation() : null;
     final seq = ++_loadSeq;
     _refreshing = true;
-    final target = silent && reset ? _items.length : _pageSize;
-    final offset = reset ? 0 : (_items.length - _localDelta).clamp(0, 1 << 30);
+    final target = _page.nextOffset;
+    final offset = reset ? 0 : _page.nextOffset;
 
     if (!silent) {
       setState(() {
+        _pageUnavailable = false;
         if (reset) {
           _loading = true;
           _error = null;
@@ -216,41 +223,51 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         offset: start,
       );
 
-      var page = await loadPage(offset);
-      final rows = [...page.items];
-      while (mounted && seq == _loadSeq && silent && reset &&
-          page.items.isNotEmpty && rows.length < target && rows.length < page.total) {
-        page = await loadPage(rows.length);
-        rows.addAll(page.items);
+      OffsetPage<MeterModel> merge(MeterListPage response) => _page.merge(
+        response.items,
+        serverTotal: response.total,
+        idOf: (item) => item.id,
+        reset: reset,
+        localDelta: refresh?.localDelta ?? 0,
+      );
+
+      var next = merge(await loadPage(offset));
+      while (mounted && seq == _loadSeq && tab == _tabController.index &&
+          silent && reset && next.canLoadMore && next.nextOffset < target) {
+        final page = await loadPage(next.nextOffset);
+        next = next.merge(
+          page.items,
+          serverTotal: page.total,
+          idOf: (item) => item.id,
+          reset: false,
+        );
       }
-      void apply(List<MeterModel> rows, int total) {
+      void apply(OffsetPage<MeterModel> result) {
         if (!mounted || seq != _loadSeq || tab != _tabController.index) return;
         setState(() {
-          final unique = <int, MeterModel>{
-            if (!reset) for (final item in _items) item.id: item,
-            for (final item in rows) item.id: item,
-          };
-          _items = unique.values.toList();
-          _selectedIds.retainAll(unique.keys);
-          if (reset) _localDelta = refresh?.localDelta ?? 0;
-          _total = total + _localDelta;
+          _page = result;
+          _pageUnavailable = false;
+          _selectedIds.retainAll(_items.map((item) => item.id));
           _loading = false;
           _loadingMore = false;
           _error = null;
         });
       }
 
-      apply(rows, page.total);
+      apply(next);
       refresh?.listen((response) {
-        final next = MeterListPage.fromJson(response.data as Map<String, dynamic>);
-        apply(next.items, next.total);
+        apply(merge(MeterListPage.fromJson(response.data as Map<String, dynamic>)));
       });
     } catch (e) {
       if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
         _loadingMore = false;
-        if (!silent || _items.isEmpty) _error = extractMeterError(e).message;
+        if (!reset && isNetworkError(e)) {
+          _pageUnavailable = true;
+        } else if (!silent || _items.isEmpty) {
+          _error = extractMeterError(e).message;
+        }
       });
     } finally {
       if (seq == _loadSeq) _refreshing = false;
@@ -500,7 +517,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                               child: const Text('Повторить'),
                             ),
                           ))
-                        : _items.isEmpty
+                        : _items.isEmpty && !_page.incomplete
                             ? SingleChildScrollView(child: IosEmptyState(
                                 icon: Icons.speed_rounded,
                                 iconColor: AppTheme.accent(context),
@@ -529,11 +546,16 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                                     28,
                                   ),
                                   itemCount: _items.length +
-                                      (_items.length < _total ? 1 : 0),
+                                      (_page.incomplete ? 1 : 0),
                                   separatorBuilder: (_, _) =>
                                       const SizedBox(height: 8),
                                   itemBuilder: (_, idx) {
                                     if (idx >= _items.length) {
+                                      if (_page.stalled) {
+                                        return IncompleteListPrompt(
+                                          onRefresh: () => _load(reset: true),
+                                        );
+                                      }
                                       return Center(
                                         child: Padding(
                                           padding: const EdgeInsets.all(10),
@@ -544,7 +566,9 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                                             child: Text(
                                               _loadingMore
                                                   ? 'Загрузка…'
-                                                  : 'Загрузить ещё (${_total - _items.length})',
+                                                  : _pageUnavailable
+                                                      ? 'Нет связи. Загрузить ещё раз'
+                                                      : 'Загрузить ещё (${_total - _items.length})',
                                             ),
                                           ),
                                         ),

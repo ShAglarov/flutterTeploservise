@@ -66,7 +66,7 @@ class IncidentFilterSheet extends ConsumerWidget {
                 iconColor: accent,
                 actionColor: actionBlue,
                 dividerColor: dividerColor,
-                onReset: () => filterNotifier.reset(showAll: true),
+                onReset: () => filterNotifier.reset(),
                 onClose: () => Navigator.pop(context),
               ),
             Flexible(
@@ -262,7 +262,7 @@ class IncidentFilterSheet extends ConsumerWidget {
                   ? Row(
                       children: [
                         OutlinedButton(
-                          onPressed: () => filterNotifier.reset(showAll: true),
+                          onPressed: () => filterNotifier.reset(),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: actionBlue,
                             side: BorderSide(

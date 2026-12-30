@@ -5,9 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../utils/app_theme.dart';
+import '../utils/offset_page.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/incomplete_list_prompt.dart';
 import '../widgets/ios_ui.dart';
 
 /// Экран архива начислений — аналог arh*.DBF / zaparh из FoxPro.
@@ -344,13 +346,14 @@ class _PeriodDetailSheet extends StatefulWidget {
 
 class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
   static const int _pageSize = 200;
-  List<Map<String, dynamic>> _items = [];
+  var _page = const OffsetPage<Map<String, dynamic>>();
+  List<Map<String, dynamic>> get _items => _page.items;
+  int get _total => _page.total;
   bool _isLoading = true;
   bool _isLoadingMore = false;
   String? _loadError;
   String? _loadMoreError;
   bool _isExporting = false;
-  int _total = 0;
 
   @override
   void initState() {
@@ -360,7 +363,7 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
 
   Future<void> _load({bool append = false}) async {
     if (append) {
-      if (_isLoadingMore || _items.length >= _total) return;
+      if (_isLoading || _isLoadingMore || !_page.canLoadMore) return;
       setState(() {
         _isLoadingMore = true;
         _loadMoreError = null;
@@ -379,17 +382,19 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
         '/archives/by-period',
         queryParameters: {
           'period': widget.periodKey,
-          'skip': append ? _items.length : 0,
+          'skip': append ? _page.nextOffset : 0,
           'limit': _pageSize,
         },
       );
       if (mounted) {
         final page = List<Map<String, dynamic>>.from(resp.data['items']);
-        final total = (resp.data['total'] as num?)?.toInt() ??
-            (append ? _items.length + page.length : page.length);
         setState(() {
-          _items = append ? [..._items, ...page] : page;
-          _total = total;
+          _page = _page.merge(
+            page,
+            serverTotal: (resp.data['total'] as num?)?.toInt(),
+            idOf: (document) => document['id'],
+            reset: !append,
+          );
           _isLoading = false;
           _isLoadingMore = false;
           _loadMoreError = null;
@@ -418,7 +423,7 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
     final amountRed = dark ? const Color(0xFFFF7A73) : const Color(0xFFC81E1E);
     final amountGreen = dark ? green : const Color(0xFF116D30);
     final metaColor = dark ? const Color(0xFFC7C7CC) : const Color(0xFF48484F);
-    final hasMore = _items.length < _total;
+    final hasMore = _page.incomplete;
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.82,
@@ -497,7 +502,7 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
                       ),
                     ),
                   )
-                : _items.isEmpty
+                : _items.isEmpty && !_page.incomplete
                     ? const IosEmptyState(
                         icon: Icons.inbox_rounded,
                         iconColor: AppTheme.systemIndigo,
@@ -509,6 +514,9 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
                         itemBuilder: (_, i) {
                           if (i >= _items.length) {
+                            if (_page.stalled) {
+                              return IncompleteListPrompt(onRefresh: _load);
+                            }
                             return Padding(
                               padding: const EdgeInsets.symmetric(vertical: 8),
                               child: Column(

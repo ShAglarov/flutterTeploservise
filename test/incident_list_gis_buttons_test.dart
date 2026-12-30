@@ -264,6 +264,57 @@ void main() {
     });
   }
 
+  for (final (source, width) in [('список', 900.0), ('узкая панель', 360.0), ('широкая панель', 900.0)]) {
+    testWidgets('Сброс фильтров сохраняет Мои и дом — $source', (tester) async {
+      tester.view.physicalSize = Size(width, 960);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _openJournal(tester, OrganizationFunction.uk, Stream.value([
+        IncidentResponse(id: 1, affectedHouseIds: [17], assignedTo: 1, gisTopic: 'Вода', title: 'Подвал'),
+        IncidentResponse(id: 2, affectedHouseIds: [17], assignedTo: 1, gisTopic: 'Тепло'),
+        IncidentResponse(id: 3, affectedHouseIds: [17], assignedTo: 2, gisTopic: 'Вода'),
+        IncidentResponse(id: 4, affectedHouseIds: [21], assignedTo: 2, gisTopic: 'Тепло'),
+      ]), locationId: 17);
+      final ref = ProviderScope.containerOf(tester.element(find.byType(IncidentListScreen)));
+      await tester.tap(find.text('Мои'));
+      ref.read(incidentFilterProvider.notifier).setGisTopic('Вода');
+      await tester.enterText(find.byType(TextField), 'подвал');
+      await tester.pumpAndSettle();
+      expect(ref.read(filteredIncidentsProvider).requireValue.single.id, 1);
+      if (source != 'список') {
+        await tester.tap(find.byTooltip('Фильтры'));
+        await tester.pumpAndSettle();
+      }
+      final reset = find.text('Сбросить').last;
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      if (source != 'список') {
+        await tester.tap(find.text('Применить'));
+        await tester.pumpAndSettle();
+      }
+      final filter = ref.read(incidentFilterProvider);
+      expect(filter.quickFilter, IncidentQuickFilter.assignedToMe);
+      expect(filter.gisTopic, isEmpty);
+      expect(filter.searchQuery, isEmpty);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+      expect(ref.read(filteredIncidentsProvider).requireValue.map((e) => e.id), unorderedEquals([1, 2]));
+      expect(find.text('Все 3'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'нет совпадений');
+      await tester.pumpAndSettle();
+      final all = find.text('Показать все инциденты');
+      await tester.ensureVisible(all);
+      await tester.pumpAndSettle();
+      await tester.tap(all);
+      await tester.pumpAndSettle();
+      expect(ref.read(incidentFilterProvider).quickFilter, IncidentQuickFilter.all);
+      expect(ref.read(incidentFilterProvider).searchQuery, isEmpty);
+      expect(find.text('Все 4'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('Показать все инциденты снимает фильтр Мои и поиск', (tester) async {
     tester.view.physicalSize = const Size(320, 568);
     tester.view.devicePixelRatio = 1;

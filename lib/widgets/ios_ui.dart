@@ -461,10 +461,14 @@ class IosSearchBar extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<TextEditingValue>(
+    valueListenable: controller,
+    builder: (context, value, _) => _buildBar(context, value.text.isNotEmpty),
+  );
+
+  Widget _buildBar(BuildContext context, bool hasText) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final hasText = controller.text.isNotEmpty;
     final fontSize = height <= 40 ? 14.0 : 15.0;
 
     return Container(
