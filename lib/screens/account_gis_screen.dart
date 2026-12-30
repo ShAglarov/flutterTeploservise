@@ -911,12 +911,10 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
             // обоих листов.
             _dropdown(
               'Тип помещения/блок',
-              gisPremisesTypes.contains(_premisesType.text.trim())
-                  ? _premisesType.text.trim()
-                  : null,
+              normalizeGisPremisesType(_premisesType.text),
               gisPremisesTypes,
               (v) => setState(() => _premisesType.text = v ?? ''),
-              emptyHint: 'по умолчанию — жилое',
+              emptyHint: 'От типа зависит раздел расширенных сведений',
             ),
             _field(_premisesNumber, 'Номер помещения/блока', hint: '1'),
             _field(_roomNumber, 'Номер комнаты'),
@@ -973,9 +971,8 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
                   builder: (_) => AccountDetailsScreen(
                     accountId: widget.account.id,
                     accountTitle: widget.account.premiseTitle ?? 'ЛС ${widget.account.accountNumber}',
-                    premisesType: _premisesType.text.trim().isEmpty
-                        ? null
-                        : _premisesType.text.trim(),
+                    accountNumber: widget.account.accountNumber,
+                    premisesType: normalizeGisPremisesType(_premisesType.text),
                   ),
                 )),
               ),

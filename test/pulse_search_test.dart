@@ -15,6 +15,7 @@ import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/widgets/pulse_query/result_chart.dart';
 
+import 'support/account_premises.dart';
 import 'support/pulse_query.dart';
 
 const _permission = 'pulse_search.read';
@@ -47,6 +48,12 @@ class _Fake {
   bool owned = true;
   bool canExport = true;
   bool canReadHouse = false;
+  PremisesApi? premises;
+  static const _account = {
+    'title': 'ЛС 007',
+    'ref': {'kind': 'accounts', 'id': 42},
+    'fields': {'ЛС': '007'},
+  };
   bool merged = false;
   bool denyPreview = false;
   bool denyExport = false;
@@ -100,6 +107,7 @@ class _Fake {
       if (request.method == 'PUT') raw = body['google_raw'];
       return {'google_raw': raw};
     }
+    if (path.endsWith('/records/accounts/42')) return _account;
     if (path.endsWith('/records/houses/14')) {
       return {
         ..._home,
@@ -168,6 +176,20 @@ class _Fake {
       };
     }
     if (path.endsWith('/preview')) {
+      if (premises != null) {
+        return {
+          ..._basic,
+          'total': 1,
+          'groups': [
+            {
+              'entity': 'accounts',
+              'title': 'Лицевые счета',
+              'total': 1,
+              'items': [_account],
+            },
+          ],
+        };
+      }
       if (body['saved_id'] != null || body['question'] == 'Расчёт') {
         final preview = pulsePreview(
           view: body['saved_id'] != null ? 'bar' : 'table',
@@ -240,6 +262,7 @@ class _Fake {
     addTearDown(tester.view.reset);
     final dio = Dio();
     addTearDown(dio.close);
+    premises?.attach(dio);
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (request, handler) {
@@ -278,6 +301,8 @@ class _Fake {
             permissions: {
               if (full) PermissionKey.dataExport: canExport,
               if (canReadHouse) PermissionKey.savedLocationRead: true,
+              if (premises != null) PermissionKey.accountRead: true,
+              if (premises != null) PermissionKey.savedLocationUpdate: true,
               for (final key in keys) key: true,
               _permission: allowed,
             },
@@ -812,6 +837,19 @@ void main() {
     expect(find.textContaining('2489.7'), findsOneWidget);
     expect(find.text('881a434a-e5b3-4dcf-82f0-f40bda1eb6b3'), findsOneWidget);
   });
+
+  for (final type in premisesGroups.keys) {
+    testWidgets('Pulse запрашивает тип помещения по ID полной карточки ЛС · $type', (t) async {
+      final premises = PremisesApi(type);
+      final api = _Fake()..premises = premises;
+      await api.open(t);
+      await askPulse(t, 'Найди ЛС 007');
+      await tapPulse(t, find.text('ЛС 007'));
+      await tapPulse(t, find.text('Открыть полную карточку'));
+      expect(premises.lookups, isEmpty);
+      await premises.checkGroup(t, reads: 1);
+    });
+  }
 
   testWidgets(
     'Переход в карточку дома загружает его заново по id без локального кэша',

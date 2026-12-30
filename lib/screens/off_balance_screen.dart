@@ -1162,10 +1162,10 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
               ? null
               : () => Navigator.of(ctx).push(
                     MaterialPageRoute(
-                      builder: (_) => AccountDetailsScreen(
+                      builder: (_) => AccountDetailsScreen.fromRow(
                         accountId: accId,
                         accountTitle: addr.isNotEmpty ? addr : 'Л/С $accNum',
-                        premisesType: a['gis_premises_type']?.toString(),
+                        row: a,
                       ),
                     ),
                   ),

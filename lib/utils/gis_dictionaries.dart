@@ -99,6 +99,16 @@ const gisPremisesTypes = <String>[
   'Блок в доме блокированной застройки',
 ];
 
+/// Принимаем варианты написания, но не угадываем тип по части строки.
+String? normalizeGisPremisesType(String? raw) {
+  final value = raw?.trim().toLowerCase();
+  if (value == null || value.isEmpty) return null;
+  for (final type in gisPremisesTypes) {
+    if (type.toLowerCase() == value) return type;
+  }
+  return null;
+}
+
 /// Тип лицевого счёта — валидация D3:D1048576 листа «Основные сведения».
 const gisAccountTypes = <String>[
   'ЛС УО',

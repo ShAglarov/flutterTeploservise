@@ -464,9 +464,10 @@ class _RecordState extends ConsumerState<_Record> {
                 initialTitle: item.title,
               ),
             'accounts' when has(PermissionKey.accountRead) =>
-              AccountDetailsScreen(
+              AccountDetailsScreen.fromRow(
                 accountId: reference.id,
                 accountTitle: item.title,
+                row: item.fields,
               ),
             'incidents' when has(PermissionKey.incidentRead) =>
               IncidentDetailScreen(incidentId: reference.id),

@@ -129,9 +129,10 @@ class _MonthReadinessState extends ConsumerState<MonthReadinessScreen>
         }
         page = AccountGisScreen(account: account);
       } else if (id is int) {
-        page = AccountDetailsScreen(
+        page = AccountDetailsScreen.fromRow(
           accountId: id,
           accountTitle: 'ЛС ${row['account_number'] ?? id}',
+          row: row,
         );
       } else {
         return;

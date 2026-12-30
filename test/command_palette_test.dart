@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
@@ -13,17 +15,23 @@ import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/app_update_provider.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/screens/account_details_screen.dart';
 import 'package:teploservice_flutter/screens/command_palette.dart';
 import 'package:teploservice_flutter/screens/settings_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_store.dart';
+import 'package:teploservice_flutter/services/offline_resolver_domains.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/widgets/operator_shortcuts.dart';
+
+import 'support/account_premises.dart';
 
 class _Permissions extends PermissionStateNotifier {
   _Permissions(this.keys);
@@ -79,6 +87,8 @@ class _Fixture {
   final opened = <String>[];
   bool showNetworkAction = false;
   bool editing = false;
+  Map<String, dynamic> accountFields = {};
+  PremisesApi? premises;
   final requests = <RequestOptions>[];
   final old = Completer<void>();
   late final _Permissions permissions;
@@ -92,6 +102,7 @@ class _Fixture {
     permissions = _Permissions(keys);
     final dio = Dio();
     addTearDown(dio.close);
+    premises?.attach(dio);
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
@@ -101,7 +112,7 @@ class _Fixture {
           if (query == 'old') await old.future;
           final data = switch (options.path) {
             '/accounts/' => [
-              {'id': 42, 'account_number': query, 'fio': 'Оператор'},
+              {'id': 42, 'account_number': query, 'fio': 'Оператор', ...accountFields},
             ],
             '/meters/' => {
               'items': [
@@ -121,6 +132,7 @@ class _Fixture {
       ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(dio),
+          if (premises != null) isOfflineProvider.overrideWithValue(false),
           permissionStateProvider.overrideWith(() => permissions),
           currentOrganizationFunctionProvider.overrideWithBuild((_, _) => function),
           mapDataProvider.overrideWith(_Map.new),
@@ -421,5 +433,46 @@ void main() {
     expect(f.requests, hasLength(4));
     expect(find.textContaining('Порыв'), findsNothing);
     expect(find.textContaining('Оператор'), findsNothing);
+  });
+
+  for (final type in premisesGroups.keys) {
+    testWidgets('Палитра передаёт gis_premises_type из локального ЛС · $type', (t) async {
+      final api = f.premises = PremisesApi(type);
+      final row = await t.runAsync(() async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        try {
+          final store = OfflineCacheStore(db);
+          await store.putRecords(OfflineCollections.account, [
+            OfflineRecord('42', api.account),
+          ]);
+          final rows = await OfflineResolverDomains.accountsInScope(
+            store,
+            {'search': '007', 'limit': '6'},
+            page: true,
+          );
+          return rows.single;
+        } finally {
+          await db.close();
+        }
+      });
+      f.accountFields = row!;
+      expect(f.accountFields.containsKey('premises_type'), isFalse);
+      await f.start(t, {PermissionKey.accountRead, PermissionKey.savedLocationUpdate});
+      await f.keyboard(t);
+      await f.enter(t, '007');
+      await tapPremises(t, find.text('ЛС 007 · Карточка'));
+      final card = t.widget<AccountDetailsScreen>(find.byType(AccountDetailsScreen));
+      expect(card.premisesType, type);
+      await api.checkGroup(t, reads: 0);
+    });
+  }
+
+  testWidgets('Палитра сохраняет старое поле premises_type', (t) async {
+    f.accountFields = {'premises_type': 'Нежилое помещение'};
+    await f.start(t, {PermissionKey.accountRead});
+    await f.keyboard(t);
+    await f.enter(t, '007');
+    await tapPremises(t, find.text('ЛС 007 · Карточка'));
+    expect(find.text('Назначение нежилого помещения'), findsOneWidget);
   });
 }

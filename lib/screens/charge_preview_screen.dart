@@ -183,7 +183,11 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
                   permissions.hasPermission(PermissionKey.accountRead))
                 TextButton(
                   onPressed: () => _open(
-                    AccountDetailsScreen(accountId: id, accountTitle: label),
+                    AccountDetailsScreen.fromRow(
+                      accountId: id,
+                      accountTitle: label,
+                      row: issue,
+                    ),
                   ),
                   child: const Text('Открыть ЛС'),
                 ),

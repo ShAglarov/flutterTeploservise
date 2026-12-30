@@ -332,10 +332,10 @@ class _PaletteState extends ConsumerState<_Palette> {
         '$title · Карточка',
         description,
         Icons.badge_outlined,
-        AccountDetailsScreen(
+        AccountDetailsScreen.fromRow(
           accountId: id,
           accountTitle: title,
-          premisesType: row['premises_type']?.toString(),
+          row: row,
         ),
       );
       yield _Result.page(

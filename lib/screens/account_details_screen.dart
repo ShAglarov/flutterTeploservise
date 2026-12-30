@@ -2,16 +2,22 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../models/gis_details_models.dart';
 import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
+import '../repositories/offline_accounts.dart';
 import '../services/file_export_helper.dart';
 import '../services/gis_details_service.dart';
 import '../services/legal_case_service.dart';
+import '../services/location_service.dart';
+import '../services/offline_cache_store.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/record_route.dart';
+import '../utils/gis_dictionaries.dart';
 import '../utils/gis_validators.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/controlled_dialog.dart';
@@ -34,6 +40,7 @@ import 'resident_dossier_screen.dart';
 class AccountDetailsScreen extends ConsumerStatefulWidget {
   final int accountId;
   final String accountTitle;
+  final String? accountNumber;
 
   /// Тип помещения: от него зависит, какая группа расширенных
   /// параметров относится к счёту.
@@ -43,8 +50,25 @@ class AccountDetailsScreen extends ConsumerStatefulWidget {
     super.key,
     required this.accountId,
     required this.accountTitle,
+    this.accountNumber,
     this.premisesType,
   });
+
+  factory AccountDetailsScreen.fromRow({
+    required int accountId,
+    required String accountTitle,
+    required Map row,
+  }) {
+    final type = row['gis_premises_type']?.toString().trim();
+    return AccountDetailsScreen(
+      accountId: accountId,
+      accountTitle: accountTitle,
+      accountNumber: row['account_number']?.toString(),
+      premisesType: type == null || type.isEmpty
+          ? row['premises_type']?.toString()
+          : type,
+    );
+  }
 
   @override
   ConsumerState<AccountDetailsScreen> createState() =>
@@ -84,11 +108,40 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   int _request = 0;
   bool _refreshing = false;
 
-  bool get _isNonLiving => widget.premisesType == 'Нежилое помещение';
+  final _premisesSession = TenantService.sessionGeneration;
+  late final OfflineIdentity _premisesOwner;
+  String? _premisesType;
+  String? _premisesHint;
+  bool _openingPremises = false;
+  int _premisesRequest = 0;
+
+  @override
+  void didUpdateWidget(AccountDetailsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.accountId != oldWidget.accountId ||
+        widget.accountNumber != oldWidget.accountNumber ||
+        widget.premisesType != oldWidget.premisesType) {
+      _resetPremises(widget.premisesType);
+    }
+    if (widget.accountId != oldWidget.accountId) {
+      ++_request;
+      _legalCase = null;
+      _load();
+    }
+  }
+
+  void _resetPremises(String? value) {
+    ++_premisesRequest;
+    _openingPremises = false;
+    _premisesHint = null;
+    _premisesType = normalizeGisPremisesType(value);
+  }
 
   @override
   void initState() {
     super.initState();
+    _premisesOwner = ref.read(offlineIdentityProvider);
+    _resetPremises(widget.premisesType);
     _load();
     subscribeRealtime(
       const {
@@ -110,6 +163,9 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
       },
       readsFromServer: true,
       onEvents: (events) {
+        if (events.any((e) => e.entityType == 'account' || e.isSystemReload)) {
+          setState(() => _resetPremises(null));
+        }
         final deleted = events.any(
           (e) =>
               e.entityType == 'account' &&
@@ -142,7 +198,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   }
 
   Future<void> _load({bool silent = false}) async {
-    if (!canUseRecord) return;
+    if (!canUseRecord || widget.accountId <= 0) return;
     final request = ++_request;
     _refreshing = true;
     if (!silent) {
@@ -180,6 +236,126 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     _refreshing = false;
     if (mounted) setState(() => _loading = false);
   }
+
+  bool _canOpenPremises(int request) =>
+      canUseRecord &&
+      request == _premisesRequest &&
+      _premisesSession == TenantService.sessionGeneration &&
+      _premisesOwner == ref.read(offlineIdentityProvider) &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead) &&
+      ModalRoute.of(context)?.isCurrent == true;
+
+  Future<void> _openPremises() async {
+    final request = _premisesRequest;
+    if (_openingPremises || !_canOpenPremises(request)) return;
+    setState(() {
+      _openingPremises = true;
+      _premisesHint = null;
+    });
+    try {
+      final original = widget.accountId;
+      final number = widget.accountNumber?.trim();
+      final id = original < 0
+          ? await ref.read(offlineAccountsProvider).resolveId(original)
+          : original;
+      if (!_canOpenPremises(request)) return;
+      const changed = 'Счёт изменился. Откройте его заново из списка.';
+      if (id == null ||
+          id == 0 ||
+          (original < 0 && (number == null || number.isEmpty))) {
+        _premisesHint = changed;
+        return;
+      }
+      if (id < 0) {
+        // Группа параметров привязывается к серверному ID. Запись с
+        // временным owner_id нельзя отправлять даже через очередь.
+        final row = await ref.read(offlineCacheStoreProvider)
+            .getRecord(OfflineCollections.account, '$id');
+        if (!_canOpenPremises(request)) return;
+        if (row == null ||
+            row['id'] != id ||
+            row['account_number']?.toString().trim() != number) {
+          _premisesHint = changed;
+          return;
+        }
+        final type = _premisesType ??
+            normalizeGisPremisesType(row['gis_premises_type']?.toString());
+        _premisesHint = '${type ?? 'Тип помещения не указан'}. '
+            'После синхронизации нажмите ещё раз.';
+        return;
+      }
+      var type = _premisesType;
+      if (type == null || id != original) {
+        final service = ref.read(locationServiceProvider);
+        final account = await service.getAccount(id);
+        if (!_canOpenPremises(request) ||
+            !identical(service, ref.read(locationServiceProvider))) {
+          return;
+        }
+        if (account.id != id ||
+            (number != null && number.isNotEmpty && account.accountNumber.trim() != number)) {
+          _premisesHint = changed;
+          return;
+        }
+        type ??= normalizeGisPremisesType(account.gisPremisesType);
+      }
+      if (type == null) {
+        _premisesHint = 'Уточните тип помещения в карточке ЛС и нажмите ещё раз.';
+        return;
+      }
+      _premisesType = type;
+      final page = GisParamsScreen(
+        groupKey: type == 'Нежилое помещение' ? 'nonliving_info' : 'living_info',
+        ownerType: 'premises',
+        ownerId: id,
+        ownerTitle: widget.accountTitle,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Consumer(
+            builder: (_, ref, _) {
+              // Маршрут может оставаться открытым после смены прав или сеанса.
+              if (_premisesSession != ref.watch(tenantSessionProvider) ||
+                  _premisesOwner != ref.watch(offlineIdentityProvider) ||
+                  !ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountRead)) {
+                return Scaffold(
+                  appBar: AppBar(),
+                  body: const Center(child: Text('Лицевой счёт недоступен')),
+                );
+              }
+              return page;
+            },
+          ),
+        ),
+      );
+    } catch (_) {
+      if (_canOpenPremises(request)) {
+        _premisesHint = 'Не удалось получить тип помещения. Нажмите, чтобы повторить.';
+      }
+    } finally {
+      if (mounted && request == _premisesRequest) {
+        setState(() => _openingPremises = false);
+      }
+    }
+  }
+
+  Widget _premisesTile() => IosGlassCard(
+        margin: const EdgeInsets.only(bottom: 20),
+        child: _navTile(
+          icon: Icons.list_alt_rounded,
+          iconColor: Colors.deepPurple,
+          title: 'Расширенные сведения',
+          subtitle: _openingPremises
+              ? 'Проверяем тип помещения…'
+              : _premisesHint ?? switch (_premisesType) {
+                  null => 'Нажмите, чтобы уточнить тип помещения',
+                  'Нежилое помещение' => 'Назначение нежилого помещения',
+                  _ => 'Комнаты, проживающие',
+                },
+          onTap: _openPremises,
+        ),
+      );
 
   Future<void> _openLegalCaseSheet() async {
     final updated = await showLegalCaseSheet(
@@ -390,23 +566,31 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         ),
         actions: const [AccountantHelpButton(AccountantTopic.account)],
       ),
-      body: _loading
+      body: _loading && widget.accountId > 0
           ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? Center(
-                  child: SingleChildScrollView(
-                    child: IosEmptyState(
-                      icon: Icons.error_outline_rounded,
-                      iconColor: AppTheme.red(context),
-                      title: 'Ошибка загрузки',
-                      subtitle: _error!,
-                      subtitleColor: secondaryColor,
-                      action: FilledButton.icon(
-                        onPressed: _load,
-                        icon: const Icon(Icons.refresh_rounded, size: 18),
-                        label: const Text('Повторить'),
-                      ),
-                    ),
+          : _error != null || widget.accountId <= 0
+              ? SafeArea(
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      if (perms.hasPermission(PermissionKey.accountRead))
+                        _premisesTile(),
+                      if (widget.accountId <= 0)
+                        _sectionNote('Комнаты и основания доступны после синхронизации счёта.')
+                      else
+                        IosEmptyState(
+                          icon: Icons.error_outline_rounded,
+                          iconColor: AppTheme.red(context),
+                          title: 'Ошибка загрузки',
+                          subtitle: _error!,
+                          subtitleColor: secondaryColor,
+                          action: FilledButton.icon(
+                            onPressed: _load,
+                            icon: const Icon(Icons.refresh_rounded, size: 18),
+                            label: const Text('Повторить'),
+                          ),
+                        ),
+                    ],
                   ),
                 )
               : RefreshIndicator(
@@ -551,29 +735,8 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                                 ],
                               ),
                             ),
-                          IosGlassCard(
-                            margin: const EdgeInsets.only(bottom: 20),
-                            child: _navTile(
-                              icon: Icons.list_alt_rounded,
-                              iconColor: Colors.deepPurple,
-                              title: 'Расширенные сведения',
-                              subtitle: _isNonLiving
-                                  ? 'Назначение нежилого помещения'
-                                  : 'Комнаты, проживающие',
-                              onTap: () => Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => GisParamsScreen(
-                                    groupKey: _isNonLiving
-                                        ? 'nonliving_info'
-                                        : 'living_info',
-                                    ownerType: 'premises',
-                                    ownerId: widget.accountId,
-                                    ownerTitle: widget.accountTitle,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
+                          if (perms.hasPermission(PermissionKey.accountRead))
+                            _premisesTile(),
                           _header('Комнаты', _rooms.length),
                           if (_rooms.isEmpty)
                             _sectionNote(
