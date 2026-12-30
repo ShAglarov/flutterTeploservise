@@ -5,6 +5,7 @@ import '../models/legal_case_models.dart';
 import '../models/legal_decision_version.dart';
 import '../models/permission_key.dart';
 import '../utils/network_errors.dart';
+import '../utils/offline_write.dart';
 import 'offline_cache_interceptor.dart';
 import 'permission_service.dart';
 import 'tenant_service.dart';
@@ -34,24 +35,6 @@ class LegalCaseService {
     if (_session != TenantService.sessionGeneration || _canRead?.call() == false) {
       throw OfflineCacheInterceptor.decisionUnavailable(request, denied: true);
     }
-  }
-
-  Options _concurrencyOptions(
-    String? ifUnmodifiedSince, {
-    Duration? sendTimeout,
-    Duration? receiveTimeout,
-    ResponseType? responseType,
-  }) {
-    final headers = <String, dynamic>{};
-    if (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty) {
-      headers['If-Unmodified-Since'] = ifUnmodifiedSince;
-    }
-    return Options(
-      headers: headers.isEmpty ? null : headers,
-      sendTimeout: sendTimeout,
-      receiveTimeout: receiveTimeout,
-      responseType: responseType,
-    );
   }
 
   /// `GET /api/v1/legal-cases/` — список дел с фильтрами и счётчиками воронки.
@@ -95,7 +78,7 @@ class LegalCaseService {
     final resp = await _dio.put(
       '/legal-cases/account/$accountId',
       data: payload,
-      options: _concurrencyOptions(ifUnmodifiedSince),
+      options: conditionalWriteOptions(ifUnmodifiedSince),
     );
     final map = Map<String, dynamic>.from(resp.data as Map);
     return LegalCaseDetail.fromJson(map);
@@ -110,7 +93,7 @@ class LegalCaseService {
     final resp = await _dio.post(
       '/legal-cases/account/$accountId/new-cycle',
       data: payload ?? const <String, dynamic>{},
-      options: _concurrencyOptions(ifUnmodifiedSince),
+      options: conditionalWriteOptions(ifUnmodifiedSince),
     );
     final map = Map<String, dynamic>.from(resp.data as Map);
     return LegalCaseDetail.fromJson(map);
@@ -132,7 +115,7 @@ class LegalCaseService {
       '/legal-cases/account/$accountId/decision-file',
       data: formData,
       onSendProgress: onSendProgress,
-      options: _concurrencyOptions(
+      options: conditionalWriteOptions(
         ifUnmodifiedSince,
         sendTimeout: const Duration(seconds: 120),
         receiveTimeout: const Duration(seconds: 90),
@@ -213,7 +196,7 @@ class LegalCaseService {
   }) async {
     final resp = await _dio.delete(
       '/legal-cases/account/$accountId/decision-file',
-      options: _concurrencyOptions(ifUnmodifiedSince),
+      options: conditionalWriteOptions(ifUnmodifiedSince),
     );
     final map = Map<String, dynamic>.from(resp.data as Map);
     return LegalCaseDetail.fromJson(map);

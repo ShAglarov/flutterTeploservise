@@ -13,7 +13,6 @@ import 'base_api_service.dart';
 import 'offline_auth_vault_service.dart';
 import 'offline_cache_store.dart';
 import 'user_cache_service.dart';
-import 'work_location_service.dart' show workLocationOptions;
 import '../utils/constants.dart';
 import '../utils/network_errors.dart';
 
@@ -37,6 +36,7 @@ class UserService {
 
   /// Загрузка аватарки пользователя (POST /users/{id}/avatar)
   Future<APIUserResponse> uploadAvatar(int userId, File imageFile) async {
+    final session = TenantService.sessionGeneration;
     final fileName = imageFile.path.split('/').last;
     final formData = FormData.fromMap({
       'file': await MultipartFile.fromFile(
@@ -44,6 +44,9 @@ class UserService {
         filename: fileName,
       ),
     });
+    if (session != TenantService.sessionGeneration) {
+      throw StateError('Сеанс изменился во время чтения файла');
+    }
     final response = await _dio.post(
       '/users/$userId/avatar',
       data: formData,
@@ -203,33 +206,6 @@ class UserService {
   /// Удаление пользователя (DELETE /users/{id})
   Future<void> deleteUser(int userId) async {
     await _dio.delete('/users/$userId');
-  }
-
-  /// Совместимость со старым API собственной геопозиции (GET /users/active)
-  Future<List<Map<String, dynamic>>> getActiveUserLocations() async {
-    final response = await _dio.get('/users/active',
-      options: workLocationOptions('GET'),
-    );
-    return (response.data as List? ?? [])
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
-  }
-
-  /// Собственная последняя сохранённая геопозиция (GET /users/{id}/latest-location)
-  Future<Map<String, dynamic>> getLatestUserLocation(int userId) async {
-    final response = await _dio.get('/users/$userId/latest-location',
-      options: workLocationOptions('GET'),
-    );
-    return Map<String, dynamic>.from(response.data as Map);
-  }
-
-  /// Запросить актуальную геопозицию сотрудника через WS/Push (POST /users/{id}/ping-location)
-  Future<Map<String, dynamic>> pingUserLocation(int userId) async {
-    final response = await _dio.post('/users/$userId/ping-location',
-      options: workLocationOptions('POST'),
-    );
-    return Map<String, dynamic>.from(response.data as Map);
   }
 
   /// История изменений учётной записи пользователя (GET /users/{id}/activity)

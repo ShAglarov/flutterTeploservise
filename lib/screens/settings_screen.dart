@@ -1,11 +1,9 @@
-import 'package:universal_io/universal_io.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:dio/dio.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../models/api_models.dart';
 import '../models/organization_models.dart';
@@ -45,6 +43,7 @@ import '../utils/media_permission_helper.dart';
 import '../utils/platform_info.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/time_formatter.dart';
+import '../widgets/avatar_upload.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/create_user_sheet.dart';
 import '../widgets/debt_backfill_dialog.dart';
@@ -4126,29 +4125,14 @@ class UserProfileScreen extends ConsumerWidget {
   }
 
 
-  Future<void> _pickAndUploadAvatar(BuildContext context, WidgetRef ref) async {
+  Future<void> _pickAndUploadAvatar(
+    BuildContext context,
+    WidgetRef ref,
+    APIUserResponse target,
+  ) async {
     try {
-      final picker = ImagePicker();
-      final picked = await picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 512,
-        maxHeight: 512,
-        imageQuality: 80,
-      );
-      if (picked == null) return;
-
-      final dio = ref.read(dioProvider);
-      final userService = UserService(dio);
-      if (kIsWeb) {
-        await userService.uploadAvatarBytes(
-          user.id,
-          await picked.readAsBytes(),
-          picked.name.isNotEmpty ? picked.name : 'avatar.jpg',
-        );
-      } else {
-        await userService.uploadAvatar(user.id, File(picked.path));
-      }
-      if (context.mounted) {
+      final uploaded = await pickAndUploadAvatar(ref, target);
+      if (uploaded && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Аватар обновлён')),
         );
@@ -4312,7 +4296,7 @@ class UserProfileScreen extends ConsumerWidget {
                       bottom: 0,
                       right: 0,
                       child: GestureDetector(
-                        onTap: () => _pickAndUploadAvatar(context, ref),
+                        onTap: () => _pickAndUploadAvatar(context, ref, currentUser),
                         child: Container(
                           padding: const EdgeInsets.all(5),
                           decoration: BoxDecoration(

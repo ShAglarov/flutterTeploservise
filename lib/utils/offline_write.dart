@@ -94,3 +94,19 @@ Options? offlineWriteOptions({String? idempotencyKey, String? ifUnmodifiedSince}
     'If-Unmodified-Since': ?ifUnmodifiedSince,
   });
 }
+
+/// Проверяет версию без ключа идемпотентности и признака отложенной
+/// записи, в том числе при вызове из очереди.
+Options conditionalWriteOptions(
+  String? ifUnmodifiedSince, {
+  Duration? sendTimeout,
+  Duration? receiveTimeout,
+  ResponseType? responseType,
+}) => Options(
+  headers: ifUnmodifiedSince != null && ifUnmodifiedSince.trim().isNotEmpty
+      ? {'If-Unmodified-Since': ifUnmodifiedSince}
+      : null,
+  sendTimeout: sendTimeout,
+  receiveTimeout: receiveTimeout,
+  responseType: responseType,
+);

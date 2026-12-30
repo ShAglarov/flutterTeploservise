@@ -6,7 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/user_presence_provider.dart';
+import 'package:teploservice_flutter/providers/work_location_requests.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/billing_screen.dart';
 import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
@@ -263,19 +269,69 @@ void main() {
       expect(find.text('48 док.'), findsOneWidget);
     });
 
-    test('UserService: активные геолокации, latest-location, ping-location и activity', () async {
+    testWidgets('Один запрос геопозиции сотрудника, опрос по ID и истечение срока', (tester) async {
+      const path = '/api/v1/users/5/ping-location';
+      const id = '5ad53f7e-5471-4da9-be92-5a276fa782cf';
+      final now = DateTime.now();
+      final seconds = now.millisecondsSinceEpoch ~/ 1000;
       final adapter = FakeAdapter();
-      adapter.on('GET', '/api/v1/users/active', (_) {
-        return const FakeReply(200, [
-          {'user_id': '5', 'latitude': 42.98, 'longitude': 47.50, 'timestamp': '2026-03-15T10:00:00'},
-        ]);
+      adapter.on('POST', path, (_) => FakeReply(200, {
+        'request_id': id, 'status': 'pending', 'expires_at': seconds + 85,
+      }));
+      var polls = 0;
+      adapter.on('GET', '$path/$id', (_) {
+        polls++;
+        if (polls == 1) return const FakeReply(200, {'status': 'pending'});
+        return FakeReply(200, {
+          'status': 'received',
+          'latitude': 42.99, 'longitude': 47.51, 'accuracy': 7,
+          'timestamp': now.toUtc().toIso8601String(),
+          'expires_at': polls == 2 ? seconds + 60 : seconds - 1,
+        });
       });
-      adapter.on('GET', '/api/v1/users/5/latest-location', (_) {
-        return const FakeReply(200, {'user_id': '5', 'latitude': 42.99, 'longitude': 47.51});
-      });
-      adapter.on('POST', '/api/v1/users/5/ping-location', (_) {
-        return const FakeReply(200, {'status': 'success', 'method': 'websocket', 'message': 'Ping sent'});
-      });
+      APIUserResponse user(int id, UserRole role) => APIUserResponse(
+        id: id, username: 'test$id', email: 'test$id@example.invalid',
+        role: role, organizationId: 7, createdAt: '2025-01-01',
+      );
+      final actor = user(1, UserRole.admin);
+      final dio = fakeDio(adapter);
+      addTearDown(() => dio.close(force: true));
+      final scope = ProviderContainer(overrides: [
+        dioProvider.overrideWithValue(dio),
+        currentUserProvider.overrideWith((_) async => actor),
+        usersWithPresenceProvider.overrideWithBuild((_, _) => UsersState(
+          users: [actor, user(5, UserRole.operatorUser)], isLoading: false,
+        )),
+        permissionStateProvider.overrideWithBuild((_, _) =>
+          const PermissionSnapshot(isLoaded: true, permissions: {'user.read': true})),
+        offlineIdentityProvider.overrideWithBuild((_, _) =>
+          (user: 1, org: 7, folder: '7_1', suffix: '_7_1')),
+        isOfflineProvider.overrideWithValue(false),
+      ]);
+      addTearDown(scope.dispose);
+      await scope.read(currentUserProvider.future);
+      final requests = scope.read(workLocationRequestsProvider.notifier);
+      await requests.request(1);
+      expect(adapter.calls, isEmpty);
+      final pending = requests.request(5);
+      await requests.request(5);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(scope.read(workLocationRequestsProvider)[5]?.waiting, isTrue);
+      expect(adapter.calls, ['POST $path', 'GET $path/$id']);
+      await tester.pump(const Duration(seconds: 2));
+      await pending;
+      final point = scope.read(workLocationRequestsProvider)[5]?.visiblePoint;
+      expect(point?.requestId, id);
+      expect(point?.latitude, 42.99);
+      expect(point?.longitude, 47.51);
+      await tester.pump(const Duration(seconds: 8));
+      expect(scope.read(workLocationRequestsProvider)[5], isNull);
+      await tester.pump(const Duration(seconds: 8));
+      expect(adapter.calls, ['POST $path', ...List.filled(3, 'GET $path/$id')]);
+    });
+
+    test('UserService возвращает историю изменений учётной записи', () async {
+      final adapter = FakeAdapter();
       adapter.on('GET', '/api/v1/users/5/activity', (_) {
         return const FakeReply(200, [
           {'id': 1, 'action_type': 'update', 'timestamp': '2026-03-15T12:00:00', 'changes': {'role': 'ADMIN'}},
@@ -283,14 +339,10 @@ void main() {
       });
 
       final service = UserService(fakeDio(adapter));
-      final active = await service.getActiveUserLocations();
-      final latest = await service.getLatestUserLocation(5);
-      final ping = await service.pingUserLocation(5);
-      final activity = await service.getUserActivity(5);
+      final activity = await service.getUserActivity(5, skip: 2, limit: 20);
 
-      expect(active, hasLength(1));
-      expect(latest['latitude'], 42.99);
-      expect(ping['method'], 'websocket');
+      expect(adapter.calls, ['GET /api/v1/users/5/activity']);
+      expect(adapter.requests.single.queryParameters, {'skip': 2, 'limit': 20});
       expect(activity.first['action_type'], 'update');
     });
 
