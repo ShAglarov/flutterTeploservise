@@ -274,6 +274,7 @@ class _DeskState extends ConsumerState<_Desk>
     final id = row['source_id'] as int;
     final navigator = Navigator.of(context);
     final route = switch (row['source']) {
+      'obligation' => '/finance/obligations',
       'purchase' => '/finance/purchase',
       'receipt' => '/finance/payment',
       'bank' || 'issue' => '/finance/bank',

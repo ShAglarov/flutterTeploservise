@@ -338,6 +338,7 @@ class _TaskCard extends StatelessWidget {
     final late = _Filter.overdue.includes(day, today);
     final urgent = row['urgent'] == true;
     final (source, icon) = switch (row['source']) {
+      'obligation' => ('Календарь', Icons.event_note_rounded),
       'purchase' => ('Закупки', Icons.shopping_bag_outlined),
       'bank' || 'issue' => ('Банк', Icons.account_balance_outlined),
       'shift' => ('Касса', Icons.point_of_sale_rounded),
