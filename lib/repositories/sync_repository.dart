@@ -159,7 +159,13 @@ extension AccountCreationChange on PendingChangeDb {
   }
 }
 
-typedef ChatDelivery = ({int changeId, String status, String? error});
+typedef ChatDelivery = ({
+  int changeId,
+  String status,
+  String? error,
+  String? messageId,
+  bool canCorrect,
+});
 
 class SyncRepository {
   final AppDatabase _db;
@@ -513,6 +519,7 @@ class SyncRepository {
       id: row.backendId,
       incidentId: row.incidentId ?? 0,
       localPendingChangeId: delivery?.changeId,
+      canCorrectLocalText: delivery?.canCorrect ?? false,
       localOutboxStatus: delivery?.status,
       localOutboxError: delivery?.error,
       text: row.commentText,
@@ -535,7 +542,7 @@ class SyncRepository {
       // displayName подхватит его.
       senderName: isStaff ? null : row.authorName,
       isSystemMessage: row.isSystemMessage,
-      clientMessageId: row.clientMessageId,
+      clientMessageId: delivery?.messageId ?? row.clientMessageId,
       attachmentUrl: row.attachmentUrl,
       attachmentName: row.attachmentName,
       attachmentSize: row.attachmentSize,
@@ -827,6 +834,30 @@ class SyncRepository {
       if (temp is int && temp < 0) result[temp] = change;
     }
     return result;
+  }
+
+  static const _rejectedText = '_comment_validation_failed';
+
+  static ChatDelivery chatDelivery(PendingChangeDb change) {
+    final body = decodePayload(change);
+    final key = body[idempotencyField];
+    final rejection = body[_rejectedText];
+    final attempted = change.lastAttemptAt;
+    return (
+      changeId: change.id,
+      status: change.syncStatus == 'syncing' ? 'pending' : change.syncStatus,
+      error: change.lastError,
+      messageId: key is String ? key : null,
+      // Older versions retried without clearing private payload fields.
+      // Match the actual failed attempt, at Drift's whole-second precision.
+      canCorrect: change.entityType == 'incident_comment' &&
+          change.actionType == 'create' && change.syncStatus == 'failed' &&
+          attempted != null && rejection is Map &&
+          (change.retryCount ?? 0) > 0 && change.lastError != null &&
+          rejection['at'] == attempted.millisecondsSinceEpoch ~/ 1000 &&
+          rejection['count'] == change.retryCount &&
+          rejection['error'] == change.lastError,
+    );
   }
 
   /// Одна нотификация после фиксации обеих частей одной отправки.
@@ -1581,6 +1612,82 @@ class SyncRepository {
   Future<void> replaceOfflineComment(int tempCommentId, IncidentComment real) => transaction(() async {
     await deleteComment(tempCommentId);
     await saveConfirmedComment(real);
+  });
+
+  /// HTTP 422 — единственный отказ, при котором меняем отправленный текст.
+  /// При потере ответа безопасен только повтор исходного тела с прежним ключом.
+  Future<void> rejectCommentText(
+    PendingChangeDb change, {
+    required DateTime attemptedAt,
+    required String error,
+  }) async {
+    _ensureActive();
+    final count = (change.retryCount ?? 0) + 1;
+    // A different status may carry the same server detail in the same second.
+    final refusal = 'Проверка сообщения (422) — $error';
+    final body = decodePayload(change)..[_rejectedText] = {
+      'at': attemptedAt.millisecondsSinceEpoch ~/ 1000,
+      'count': count,
+      'error': refusal,
+    };
+    await (_db.update(_db.pendingChanges)
+          ..where((c) => c.id.equals(change.id) & c.syncStatus.equals('syncing')))
+        .write(PendingChangesCompanion(
+          syncStatus: const Value('failed'),
+          retryCount: Value(count),
+          lastError: Value(refusal),
+          lastAttemptAt: Value(attemptedAt),
+          payload: Value(encodePayload(body)),
+        ));
+  }
+
+  /// Меняем команду и локальную реплику вместе. Если другой экран уже
+  /// повторил или исправил запись, не перезаписываем новую версию.
+  Future<void> correctCommentText(
+    IncidentComment rejected,
+    String text, {
+    required bool Function() allowed,
+  }) => transaction(() async {
+    _ensureActive();
+    final id = rejected.localPendingChangeId;
+    final value = text.trim();
+    if (!allowed() || id == null || rejected.id >= 0 ||
+        value.isEmpty || value == rejected.text.trim()) {
+      throw StateError('Исправление сообщения недоступно');
+    }
+    final change = await getPendingChangeById(id);
+    if (change == null || change.entityType != 'incident_comment' ||
+        change.actionType != 'create' || change.entityId != rejected.incidentId ||
+        !chatDelivery(change).canCorrect) {
+      throw StateError('Сообщение уже изменилось');
+    }
+    final body = decodePayload(change);
+    if (body['temp_comment_id'] != rejected.id || body['text'] != rejected.text ||
+        body[idempotencyField] != rejected.clientMessageId) {
+      throw StateError('Сообщение уже изменилось');
+    }
+    body
+      ..remove(_rejectedText)
+      ..remove(firstAttemptField)
+      ..[idempotencyField] = const Uuid().v4()
+      ..['text'] = value;
+    final updated = await (_db.update(_db.incidentComments)
+          ..where((c) => c.backendId.equals(rejected.id) &
+              c.incidentId.equals(rejected.incidentId) &
+              c.commentText.equals(rejected.text)))
+        .write(IncidentCommentsCompanion(commentText: Value(value)));
+    final queued = await (_db.update(_db.pendingChanges)
+          ..where((c) => c.id.equals(id) & c.syncStatus.equals('failed')))
+        .write(PendingChangesCompanion(
+          payload: Value(encodePayload(body)),
+          syncStatus: const Value('pending'),
+          retryCount: const Value(0),
+          lastError: const Value(null),
+          lastAttemptAt: const Value(null),
+        ));
+    if (updated != 1 || queued != 1 || !allowed()) {
+      throw StateError('Сообщение или права изменились');
+    }
   });
 
   /// OFFLINE: фото без сети.
@@ -2961,6 +3068,10 @@ class SyncRepository {
 
   Future<bool> _requeue(PendingChangeDb row, {String? reviewedVersion}) async {
     Value<Uint8List?> payload = const Value.absent();
+    if (row.entityType == 'incident_comment') {
+      final body = decodePayload(row);
+      if (body.remove(_rejectedText) != null) payload = Value(encodePayload(body));
+    }
     // У старых созданий ЛС lastAttemptAt мог быть единственным следом
     // отправки. Сохраняем его смысл до сброса расписания повтора.
     if (row.isAccountCreation) {
