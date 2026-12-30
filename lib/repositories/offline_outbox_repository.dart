@@ -122,18 +122,6 @@ final outboxDocItemsProvider =
   );
 });
 
-/// Ожидающие/ошибочные сообщения чата по конкретному инциденту (Optimistic UI).
-final outboxChatItemsProvider =
-    StreamProvider.autoDispose.family<List<OfflineOutboxDb>, int>((ref, incidentId) {
-  final repo = ref.watch(offlineOutboxRepositoryProvider);
-  final scope = ref.watch(outboxActorScopeProvider);
-  return repo.watchActiveChatItemsForIncident(
-    organizationId: scope.organizationId,
-    userId: scope.userId,
-    incidentId: incidentId,
-  );
-});
-
 /// Репозиторий персистентной офлайн-очереди кассы (`offline_outbox`).
 ///
 /// Все операции строго изолированы по `(organization_id, user_id)`.
