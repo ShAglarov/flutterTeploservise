@@ -482,20 +482,7 @@ class WhatsappPreviewSample {
       );
 }
 
-enum WhatsappPaymentMode {
-  image('payment_qr', 'QR-код'),
-  link('payment_link', 'Ссылка на QR');
-
-  const WhatsappPaymentMode(this.purpose, this.label);
-  final String purpose;
-  final String label;
-
-  static WhatsappPaymentMode? fromPurpose(String purpose) => switch (purpose) {
-    'payment_qr' => image,
-    'payment_link' => link,
-    _ => null,
-  };
-}
+const whatsappPaymentPurpose = 'payment_qr';
 
 typedef WhatsappPaymentExclusions = ({int noDebt, int contact, int review});
 

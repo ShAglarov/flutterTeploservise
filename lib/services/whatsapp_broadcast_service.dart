@@ -192,7 +192,7 @@ class WhatsappBroadcastService {
   }
 
   Options _campaignOptions(String purpose) {
-    if (WhatsappPaymentMode.fromPurpose(purpose) == null) return _retryableOptions();
+    if (purpose != whatsappPaymentPurpose) return _retryableOptions();
     // Never queue a payment notice for offline replay or re-send it after a timeout.
     return _retryableOptions(receiveTimeout: const Duration(seconds: 70))
         .copyWith(extra: const {

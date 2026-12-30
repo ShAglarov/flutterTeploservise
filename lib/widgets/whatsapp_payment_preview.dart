@@ -3,21 +3,19 @@ import 'package:flutter/material.dart';
 import '../models/whatsapp_broadcast_models.dart';
 import '../utils/money_format.dart';
 
-class WhatsappPaymentOptions extends StatelessWidget {
-  const WhatsappPaymentOptions({
+class WhatsappPaymentPreview extends StatelessWidget {
+  const WhatsappPaymentPreview({
     super.key,
-    required this.mode,
-    required this.onChanged,
     required this.preview,
     required this.loading,
+    required this.schedule,
     required this.error,
     required this.onRefresh,
   });
 
-  final WhatsappPaymentMode mode;
-  final ValueChanged<WhatsappPaymentMode>? onChanged;
   final WhatsappPreviewResponse? preview;
   final bool loading;
+  final String schedule;
   final String? error;
   final VoidCallback? onRefresh;
 
@@ -37,44 +35,27 @@ class WhatsappPaymentOptions extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 10,
         children: [
-          Text('Что получит житель', style: theme.textTheme.titleSmall),
-          SegmentedButton<WhatsappPaymentMode>(
-            style: SegmentedButton.styleFrom(
-              selectedBackgroundColor: const Color(0xff087466),
-              selectedForegroundColor: Colors.white,
-            ),
-            segments: [
-              for (final option in WhatsappPaymentMode.values)
-                ButtonSegment(
-                  value: option,
-                  label: Text(
-                    option.label,
-                    key: Key('wa_${option.purpose}'),
-                    textAlign: TextAlign.center,
-                  ),
-                  icon: Icon(
-                    option == WhatsappPaymentMode.image
-                        ? Icons.qr_code_2_rounded
-                        : Icons.link_rounded,
-                  ),
+          Row(
+            children: [
+              Icon(Icons.qr_code_2_rounded, color: colors.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'QR-код и ссылка в одном сообщении',
+                  style: theme.textTheme.titleSmall,
                 ),
+              ),
             ],
-            showSelectedIcon: false,
-            selected: {mode},
-            onSelectionChanged: onChanged == null
-                ? null
-                : (value) => onChanged!(value.single),
           ),
           Text(
-            mode == WhatsappPaymentMode.image
-                ? 'Житель сможет сохранить картинку и открыть QR-код в приложении банка.'
-                : 'Ссылка на личный QR-код действует до 7 дней. После оплаты или изменения суммы код исчезнет.',
+            'Житель получит картинку с QR-кодом, перечень услуг и долг по последней квитанции. Ссылку на тот же код добавим при отправке. Она действует до 7 дней.',
             style: theme.textTheme.bodyMedium,
           ),
           Text(
-            'Услуги и долг — из последней квитанции. После подтверждения банком оплата появится в кассе и платёжных документах.',
+            'После подтверждения банком оплата появится в кассе и платёжных документах.',
             style: theme.textTheme.bodySmall,
           ),
+          _ScheduleNote(schedule),
           if (loading) const LinearProgressIndicator(),
           if (error != null) ...[
             Text(error!, style: TextStyle(color: colors.error)),
@@ -95,6 +76,27 @@ class WhatsappPaymentOptions extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ScheduleNote extends StatelessWidget {
+  const _ScheduleNote(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Icon(
+        Icons.schedule_rounded,
+        size: 18,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+      const SizedBox(width: 8),
+      Expanded(
+        child: Text(text, style: Theme.of(context).textTheme.labelLarge),
+      ),
+    ],
+  );
 }
 
 class _PaymentTotals extends StatelessWidget {
@@ -175,17 +177,15 @@ class _PaymentExample extends StatelessWidget {
 
 Future<bool> confirmWhatsappPayment(
   BuildContext context, {
-  required WhatsappPaymentMode mode,
   required WhatsappPreviewResponse preview,
   required String audience,
+  required String schedule,
   required bool dryRun,
 }) async {
   final answer = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: Text(
-        dryRun ? 'Запустить тест?' : 'Отправить приглашения к оплате?',
-      ),
+      title: Text(dryRun ? 'Запустить тест?' : 'Поставить рассылку в очередь?'),
       scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -193,11 +193,12 @@ Future<bool> confirmWhatsappPayment(
         spacing: 12,
         children: [
           Text(audience),
+          _ScheduleNote(schedule),
           _PaymentTotals(preview: preview),
           Text(
             dryRun
                 ? 'В тестовом режиме сообщения жильцам не уйдут.'
-                : 'Каждый получит личное сообщение с перечнем услуг, суммой долга и ${mode == WhatsappPaymentMode.image ? 'QR-кодом' : 'ссылкой на QR-код'}. Перед отправкой Pulse ещё раз проверит долг.',
+                : 'Перед отправкой Pulse ещё раз проверит долг и добавит QR-код и персональную ссылку в одно сообщение.',
           ),
           if (preview.samples.isNotEmpty)
             _PaymentExample(preview.samples.first),
