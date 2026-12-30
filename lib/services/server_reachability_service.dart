@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
+import 'pulse_http.dart' if (dart.library.js_interop) 'pulse_http_web.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../utils/app_logger.dart';
 import '../utils/constants.dart';
@@ -24,7 +25,7 @@ Future<bool> probeVpnServer(
     return false;
   }
 
-  final dio = Dio(BaseOptions(
+  final dio = createPulseDio(BaseOptions(
     connectTimeout: timeout,
     receiveTimeout: timeout,
     sendTimeout: timeout,
@@ -540,7 +541,7 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
   }
 
   Dio _ensureProbeDio() {
-    return _probeDio ??= Dio(BaseOptions(
+    return _probeDio ??= createPulseDio(BaseOptions(
       connectTimeout: _probeTimeout,
       receiveTimeout: _probeTimeout,
       sendTimeout: _probeTimeout,

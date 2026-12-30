@@ -2,6 +2,7 @@ import 'dart:async';
 import 'request_trace.dart';
 import 'dart:convert';
 import 'package:dio/dio.dart';
+import 'pulse_http.dart' if (dart.library.js_interop) 'pulse_http_web.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'secure_storage_service.dart';
 import 'realtime_event_bus.dart';
@@ -31,7 +32,7 @@ final dioProvider = Provider<Dio>((ref) {
     (event) => (event.value ?? manager.state).currentBaseUrl,
   ));
 
-  final dio = Dio(
+  final dio = createPulseDio(
     BaseOptions(
       baseUrl: currentBaseUrl,
       // Дифференцированные таймауты (Resilient Online-First):
@@ -399,7 +400,7 @@ class TokenRefreshCoordinator {
       logDebug('🔄 [TokenRefresh] Refreshing at: $baseUrl${AppConstants.refresh}');
 
       final dio = _refreshDio ??
-          Dio(BaseOptions(
+          createPulseDio(BaseOptions(
             baseUrl: baseUrl,
             connectTimeout: const Duration(seconds: 8),
             sendTimeout: const Duration(seconds: 15),
@@ -557,7 +558,7 @@ class AuthInterceptor extends Interceptor {
       extra: {...opts.extra, retrySkipExtraKey: true},
     );
     final response = await (replay?.call(retry) ??
-        (_retryDio ?? Dio()).fetch<dynamic>(retry));
+        (_retryDio ?? createPulseDio()).fetch<dynamic>(retry));
     if (!_sameSession(opts)) throw _cancelled(opts);
     final cancelledAfterSend = opts.cancelToken?.cancelError;
     if (cancelledAfterSend != null) throw cancelledAfterSend;
@@ -635,6 +636,43 @@ class AuthInterceptor extends Interceptor {
     handler.next(response);
   }
 
+  Future<void> _handleForbidden(DioException error) async {
+    final options = error.requestOptions;
+    if (!_sameSession(options) || !_refreshCoordinator.active) return;
+    // У запросов вложений JSON с причиной отказа также приходит в байтах.
+    dynamic data = error.response?.data;
+    try {
+      if (data is List<int> && data.length <= 16384) data = utf8.decode(data);
+      if (data is String && data.length <= 16384) data = jsonDecode(data);
+    } on FormatException {
+      return;
+    }
+    final detail = data is Map ? data['detail'] : null;
+    if (!_isPublicOrAuthPath(options.path) &&
+        (detail == 'user_inactive' || detail == 'organization_inactive')) {
+      await _rejectSession(options);
+      return;
+    }
+    if ((detail is String && detail.startsWith('permission_denied')) ||
+        (detail is Map && detail['code'] == 'permission_denied')) {
+      _eventBus.fireAppEvent(AppEvent.permissionsStale);
+    }
+  }
+
+  Future<void> _retryFailed(
+    DioException initial,
+    Object failure,
+    ErrorInterceptorHandler handler,
+  ) async {
+    final options = initial.requestOptions;
+    if (!_sameSession(options)) return handler.next(_cancelled(options));
+    if (failure is! DioException) return handler.next(initial);
+    // Клон не запускает AuthInterceptor. Обрабатываем запрет один раз
+    // без второго обновления токена и без повтора операции.
+    if (failure.response?.statusCode == 403) await _handleForbidden(failure);
+    return handler.next(failure);
+  }
+
   @override
   Future<void> onError(
     DioException err,
@@ -644,24 +682,8 @@ class AuthInterceptor extends Interceptor {
     if (!_sameSession(options)) return handler.next(_cancelled(options));
     if (!_refreshCoordinator.active) return handler.next(err);
 
-    // 403 permission_denied — сервер отказал по правам. Перечитываем права.
     if (err.response?.statusCode == 403) {
-      final detail = err.response?.data;
-      final rawDetail = detail is Map ? detail['detail'] : null;
-      if (!_isPublicOrAuthPath(options.path) &&
-          (rawDetail == 'user_inactive' || rawDetail == 'organization_inactive')) {
-        await _rejectSession(options);
-        return handler.next(err);
-      }
-      final isPermissionDenied =
-          (rawDetail is String && rawDetail.startsWith('permission_denied')) ||
-              (rawDetail is Map && rawDetail['code'] == 'permission_denied');
-      if (isPermissionDenied) {
-        logDebug(
-          '🔐 [AuthInterceptor] 403 $rawDetail — refreshing permissions',
-        );
-        _eventBus.fireAppEvent(AppEvent.permissionsStale);
-      }
+      await _handleForbidden(err);
       return handler.next(err);
     }
 
@@ -708,11 +730,7 @@ class AuthInterceptor extends Interceptor {
             if (!_sameSession(options)) return handler.next(_cancelled(options));
             return handler.resolve(response);
           } catch (retryError) {
-            if (!_sameSession(options)) return handler.next(_cancelled(options));
-            if (retryError is DioException) {
-              return handler.next(retryError);
-            }
-            return handler.next(err);
+            return _retryFailed(err, retryError, handler);
           }
         }
 
@@ -760,14 +778,7 @@ class AuthInterceptor extends Interceptor {
           if (!_sameSession(options)) return handler.next(_cancelled(options));
           return handler.resolve(response);
         } catch (retryError) {
-          if (!_sameSession(options)) return handler.next(_cancelled(options));
-          if (retryError is DioException) {
-            logDebug(
-              '❌ [AuthInterceptor] Retry ${retryError.response?.statusCode} on $path',
-            );
-            return handler.next(retryError);
-          }
-          return handler.next(err);
+          return _retryFailed(err, retryError, handler);
         }
       } else if (refreshResult == TokenRefreshResult.networkError) {
         // КРИТИЧНО: пропадание сети / таймаут / 5xx при refresh НЕ разлогинивает!

@@ -35,7 +35,9 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
     super.initState();
     if (_isEditing) {
       _nameController.text = widget.editingServer!.name;
-      _urlController.text = widget.editingServer!.displayURL;
+      // displayURL убирает также http:// и при переименовании меняет
+      // нормализованный адрес. Редактируем сохранённый URL с исходной схемой.
+      _urlController.text = widget.editingServer!.url;
     }
   }
 

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math; // ADDED: for jitter
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'pulse_http.dart' if (dart.library.js_interop) 'pulse_http_web.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../utils/constants.dart';
@@ -54,6 +56,10 @@ class RealtimeService {
   final TokenRefreshCoordinator _refreshCoordinator;
   final RealtimeEventBus? _eventBus;
   final Dio? _ticketDio;
+  // Переживает паузы и переподключения. Сам JWT в сервисе не храним.
+  (int, String)? _deniedTicket;
+  (int, String) _ticketKey(int session, String token) =>
+      (session, sha256.convert(utf8.encode(token)).toString());
   final bool Function()? _isServerUnreachable;
   final bool Function()? _isBackgroundAllowed;
   final Duration _nudgePingTimeout;
@@ -358,7 +364,7 @@ class RealtimeService {
     bool current() => generation == _connectionGeneration &&
         _refreshCoordinator.active && session == _refreshCoordinator.generation;
     var unauthorized = false;
-    final dio = _ticketDio ?? Dio(BaseOptions(
+    final dio = _ticketDio ?? createPulseDio(BaseOptions(
       baseUrl: AppConstants.baseUrl,
       connectTimeout: const Duration(seconds: 10),
       receiveTimeout: const Duration(seconds: 10),
@@ -382,6 +388,7 @@ class RealtimeService {
         // Отказ в выдаче билета отличается от недоступности старого API.
         // Не открываем сокет по JWT, который сервер уже отклонил.
         unauthorized = true;
+        _deniedTicket = _ticketKey(session, token);
         final result = await _refreshTokenIfNeeded(failedAccessToken: token);
         if (!current()) return null;
         if (result != TokenRefreshResult.success) {
@@ -395,6 +402,7 @@ class RealtimeService {
         response = await post(fresh);
         if (!current()) return null;
         if (response.statusCode == 401) {
+          _deniedTicket = _ticketKey(session, fresh);
           throw StateError('Повторный отказ в выдаче билета WebSocket');
         }
       }
@@ -489,6 +497,9 @@ class RealtimeService {
           freshToken == null || freshToken.isEmpty) {
         _isConnecting = false;
         return;
+      }
+      if (ticket == null && _deniedTicket == _ticketKey(authGeneration, freshToken)) {
+        throw StateError('Сервер уже отклонил этот токен WebSocket');
       }
       final credential = ticket != null
           ? 'ticket=${Uri.encodeQueryComponent(ticket)}'

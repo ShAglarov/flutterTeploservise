@@ -528,4 +528,89 @@ void main() {
       expect(h.cache.writes, 1);
     },
   );
+
+  for (final secondDenied in [false, true]) {
+    test(
+      'automatic reconnect cannot fall back to rejected JWT, rotated=$secondDenied',
+      () async {
+        final h = _Harness(
+          refresh: secondDenied
+              ? const FakeReply(200, {'access_token': 'fresh'})
+              : const FakeReply.offline(),
+        );
+        final disconnectedAgain = h.ws.connectionState
+            .where((connected) => !connected)
+            .skip(1)
+            .first;
+        var attempts = 0;
+        h.adapter.on('POST', '/api/v1/auth/ws-ticket', (request) {
+          if (++attempts <= (secondDenied ? 2 : 1)) return const FakeReply(401);
+          return const FakeReply(503);
+        });
+        await h.ticket();
+        await disconnectedAgain.timeout(const Duration(seconds: 5));
+        expect(h.socketAttempts, 0);
+        expect(h.auth.active, isTrue);
+        expect(h.storage.token, secondDenied ? 'fresh' : 'old');
+        expect(h.events, isEmpty);
+        expect(h.requests('/auth/refresh'), hasLength(1));
+        expect(h.requests('/auth/ws-ticket'), hasLength(secondDenied ? 3 : 2));
+      },
+    );
+  }
+
+  test(
+    'closing Sber while refresh is rejected still ends this session',
+    () async {
+      final h = _Harness(pause: true, refresh: const FakeReply(401));
+      final request = expectLater(
+        h.sber.status(),
+        throwsA(isA<SberConnectionError>()),
+      );
+      await h.refreshStarted.future;
+      h.scope.invalidate(sberConnectionProvider);
+      await h.scope.pump();
+      h.release.complete();
+      await request;
+      await h.scope.pump();
+      expect(h.storage.clears, 1);
+      expect(h.events, [AppEvent.logout]);
+      expect(h.requests(bank), hasLength(1));
+    },
+  );
+
+  for (final (detail, expected) in <(Object, AppEvent?)>[
+    ('user_inactive', AppEvent.logout),
+    ('organization_inactive', AppEvent.logout),
+    ('permission_denied:incident.read', AppEvent.permissionsStale),
+    ({'code': 'permission_denied'}, AppEvent.permissionsStale),
+    ('other', null),
+  ]) {
+    test('attachment 403 after one refresh handles $detail once', () async {
+      final h = _Harness();
+      h.adapter.on(
+        'GET',
+        '/api/v1$attachment',
+        (o) => o.headers['Authorization'] == 'Bearer old'
+            ? const FakeReply(401)
+            : FakeReply(403, {'detail': detail}),
+      );
+      await expectLater(
+        h.download(),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.response?.statusCode,
+            'response',
+            403,
+          ),
+        ),
+      );
+      await h.scope.pump();
+      expect(h.events, [?expected]);
+      expect(h.storage.clears, expected == AppEvent.logout ? 1 : 0);
+      expect(h.requests(attachment), hasLength(2));
+      expect(h.requests('/auth/refresh'), hasLength(1));
+      expect(h.cache.writes, 0);
+    });
+  }
 }

@@ -325,11 +325,13 @@ class _Service implements SberConnectionService {
           baseUrl: base,
           failedAccessToken: token,
         );
-        check();
+        // Отзыв относится ко всему сеансу Pulse, даже если экран уже закрыт.
+        // Координатор сверяет поколение перед очисткой токенов.
         if (result == TokenRefreshResult.rejected) {
           await auth.rejectAndNotify(generation, events);
           throw _expired;
         }
+        check();
         if (result == TokenRefreshResult.networkError) {
           throw const SberConnectionError(
             'Нет связи с Pulse. После восстановления связи проверьте статус подключения.',
