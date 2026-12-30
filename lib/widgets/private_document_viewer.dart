@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/material.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -21,6 +21,7 @@ class PrivateDocumentViewerScreen extends StatefulWidget {
   final String filename;
   final String mimeType;
   final Future<Uint8List> Function() loadBytes;
+  final bool revalidateBeforeUse;
 
   const PrivateDocumentViewerScreen({
     super.key,
@@ -28,6 +29,7 @@ class PrivateDocumentViewerScreen extends StatefulWidget {
     required this.filename,
     required this.mimeType,
     required this.loadBytes,
+    this.revalidateBeforeUse = false,
   });
 
   @override
@@ -147,11 +149,30 @@ class _PrivateDocumentViewerScreenState
     return doc.save();
   }
 
+  // Активный документ может смениться, пока открыт просмотрщик.
+  Future<bool> _stillCurrent(Uint8List data) async {
+    try {
+      if (!listEquals(data, await widget.loadBytes())) {
+        throw StateError('Файл изменился. Откройте актуальную карточку.');
+      }
+      return mounted;
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _bytes = null;
+          _error = '$error';
+        });
+      }
+      return false;
+    }
+  }
+
   Future<void> _download() async {
     final data = _bytes;
     if (data == null || _busyAction) return;
     setState(() => _busyAction = true);
     try {
+      if (widget.revalidateBeforeUse && !await _stillCurrent(data)) return;
       await FileExportHelper.exportBytes(
         bytes: data,
         fileName: widget.filename,
@@ -186,6 +207,7 @@ class _PrivateDocumentViewerScreenState
     setState(() => _busyAction = true);
     try {
       final pdfBytes = await _buildPrintablePdf(data);
+      if (widget.revalidateBeforeUse && !await _stillCurrent(data)) return;
       final pdfName = _isPdf ? widget.filename : '${widget.filename}.pdf';
       if (kIsWeb) {
         final outcome = await printPdfOnWeb(bytes: pdfBytes, fileName: pdfName);
@@ -437,8 +459,9 @@ class _PrivateDocumentViewerScreenState
       }
       return PdfPreview(
         build: (_) async => data,
-        allowPrinting: true,
-        allowSharing: true,
+        // Для сменяемых документов доступны только проверяемые действия AppBar.
+        allowPrinting: !widget.revalidateBeforeUse,
+        allowSharing: !widget.revalidateBeforeUse,
         canChangePageFormat: false,
         canChangeOrientation: false,
         canDebug: false,

@@ -16,6 +16,52 @@ import 'legal_case_badge.dart';
 import 'live_conflict_guard.dart';
 import 'private_document_viewer.dart';
 
+/// Один и тот же контроль сеанса и версии для карточки дела, ЛС и кассы.
+class LegalDecisionViewer extends ConsumerWidget {
+  const LegalDecisionViewer({
+    super.key,
+    required this.service,
+    required this.accountId,
+    required this.summary,
+    required this.filename,
+    required this.mimeType,
+  });
+
+  final LegalCaseService service;
+  final int accountId;
+  final LegalCaseSummary summary;
+  final String filename;
+  final String mimeType;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final rights = ref.watch(permissionStateProvider);
+    if (!rights.isLoaded || !rights.hasPermission(PermissionKey.legalCaseRead) ||
+        !identical(service, ref.watch(legalCaseServiceProvider))) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Нет доступа к решению суда.')),
+      );
+    }
+    return PrivateDocumentViewerScreen(
+      title: 'Решение суда',
+      filename: filename,
+      mimeType: mimeType,
+      revalidateBeforeUse: true,
+      loadBytes: () async {
+        final file = await service.downloadDecisionFile(
+          accountId,
+          summary: summary,
+          inline: true,
+          fallbackFilename: filename,
+          fallbackMimeType: mimeType,
+        );
+        return file.bytes;
+      },
+    );
+  }
+}
+
 /// Выбранный файл в памяти (строго `Uint8List`, 100% Web-safe).
 class PickedLegalFile {
   final Uint8List bytes;
@@ -799,19 +845,12 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     if (preferPreview && s.canPreviewDecisionFile) {
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => PrivateDocumentViewerScreen(
-            title: 'Решение суда',
+          builder: (_) => LegalDecisionViewer(
+            service: service,
+            accountId: widget.accountId,
+            summary: s,
             filename: filename,
             mimeType: mime,
-            loadBytes: () async {
-              final dl = await service.downloadDecisionFile(
-                widget.accountId,
-                inline: true,
-                fallbackFilename: filename,
-                fallbackMimeType: mime,
-              );
-              return dl.bytes;
-            },
           ),
         ),
       );
@@ -821,9 +860,14 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     try {
       final dl = await service.downloadDecisionFile(
         widget.accountId,
+        summary: s,
         fallbackFilename: filename,
         fallbackMimeType: mime,
       );
+      if (!mounted || !identical(service, ref.read(legalCaseServiceProvider)) ||
+          !ref.read(permissionStateProvider).hasPermission(PermissionKey.legalCaseRead)) {
+        return;
+      }
       await FileExportHelper.exportBytes(
         bytes: dl.bytes,
         fileName: dl.filename,

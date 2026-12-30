@@ -2,19 +2,39 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/legal_case_models.dart';
+import '../models/legal_decision_version.dart';
+import '../models/permission_key.dart';
+import '../utils/network_errors.dart';
+import 'offline_cache_interceptor.dart';
+import 'permission_service.dart';
+import 'tenant_service.dart';
 import 'base_api_service.dart';
 
 /// Riverpod-провайдер API-сервиса судебно-претензионной воронки.
 final legalCaseServiceProvider = Provider<LegalCaseService>((ref) {
   final dio = ref.watch(dioProvider);
-  return LegalCaseService(dio);
+  ref.watch(tenantSessionProvider);
+  return LegalCaseService(dio, canRead: () {
+    if (!ref.mounted) return false;
+    final rights = ref.read(permissionStateProvider);
+    return rights.isLoaded && rights.hasPermission(PermissionKey.legalCaseRead);
+  });
 });
 
 /// Клиентский сервис `/api/v1/legal-cases` (100% совместим с Flutter Web: строго `Uint8List`).
 class LegalCaseService {
   final Dio _dio;
 
-  LegalCaseService(this._dio);
+  final bool Function()? _canRead;
+  final _session = TenantService.sessionGeneration;
+
+  LegalCaseService(this._dio, {bool Function()? canRead}) : _canRead = canRead;
+
+  void _checkAccess(RequestOptions request) {
+    if (_session != TenantService.sessionGeneration || _canRead?.call() == false) {
+      throw OfflineCacheInterceptor.decisionUnavailable(request, denied: true);
+    }
+  }
 
   Options _concurrencyOptions(
     String? ifUnmodifiedSince, {
@@ -125,18 +145,36 @@ class LegalCaseService {
   /// `GET /api/v1/legal-cases/account/{account_id}/decision-file` — скачивание файла активного цикла.
   Future<LegalDecisionFileDownload> downloadDecisionFile(
     int accountId, {
+    LegalCaseSummary? summary,
     bool inline = false,
     String? fallbackFilename,
     String? fallbackMimeType,
   }) async {
-    final resp = await _dio.get<List<int>>(
-      '/legal-cases/account/$accountId/decision-file',
-      queryParameters: {if (inline) 'inline': true},
-      options: Options(
-        responseType: ResponseType.bytes,
-        receiveTimeout: const Duration(seconds: 90),
-      ),
-    );
+    final path = '/legal-cases/account/$accountId/decision-file';
+    final request = RequestOptions(path: path);
+    _checkAccess(request);
+    final version = summary?.decisionVersion;
+    if (summary != null && version?.accountId != accountId) {
+      throw OfflineCacheInterceptor.decisionUnavailable(request);
+    }
+    final Response<List<int>> resp;
+    try {
+      resp = await _dio.get<List<int>>(
+        path,
+        queryParameters: {if (inline) 'inline': true},
+        options: Options(
+          responseType: ResponseType.bytes,
+          receiveTimeout: const Duration(seconds: 90),
+          extra: {LegalDecisionVersion.extra: ?version},
+        ),
+      );
+    } on DioException catch (error) {
+      if (error.message == missingOfflineDataMessage) {
+        throw OfflineCacheInterceptor.decisionUnavailable(error.requestOptions);
+      }
+      rethrow;
+    }
+    _checkAccess(resp.requestOptions);
     return _parseDownloadResponse(
       resp,
       fallbackFilename: fallbackFilename ?? 'court_decision_$accountId.pdf',

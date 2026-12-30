@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
+import '../models/legal_decision_version.dart';
 import '../models/location_models.dart' show HouseBuildingKind, HouseDirectorySort, noBoilerBalanceReason, houseBalance;
 import '../utils/address_search_helper.dart';
 import '../utils/app_logger.dart';
@@ -210,6 +211,44 @@ class OfflineCacheStore {
         await save();
         return true;
       });
+
+  Future<bool> decisionIsCurrent(LegalDecisionVersion version) async {
+    final record = await getRecord(OfflineCollections.legalCase, '${version.accountId}');
+    return version.matches(record, organization: organizationId);
+  }
+
+  /// Карточку также открывают напрямую, до первой общей синхронизации.
+  /// Записываем только подтверждённое состояние. Не затираем локальную
+  /// правку и более свежий снимок, пришедший во время GET.
+  Future<void> absorbLegalCase(int account, Map data) async {
+    if (data['account_id'] != account ||
+        (organizationId != null && data['organization_id'] != null &&
+            data['organization_id'] != organizationId)) {
+      return;
+    }
+    final local = await getRecord(OfflineCollections.legalCase, '$account');
+    if (local?['_local_pending'] == true) return;
+    if (local != null) {
+      final current = DateTime.tryParse('${local['updated_at']}');
+      final incoming = DateTime.tryParse('${data['updated_at']}');
+      if (current != null && (incoming == null || current.isAfter(incoming))) return;
+      final cycle = int.tryParse('${local['cycle_number']}') ?? 0;
+      if ((int.tryParse('${data['cycle_number']}') ?? 0) < cycle) return;
+      if (incoming == null) {
+        final before = LegalDecisionVersion.fromRecord(local);
+        final after = LegalDecisionVersion.fromRecord(data);
+        if (before != null && after != null && before.uploadedAt > after.uploadedAt) return;
+      }
+    }
+    await putRecords(OfflineCollections.legalCase, [
+      OfflineRecord('$account', Map<String, dynamic>.from(data), parentId: account),
+    ]);
+  }
+
+  Future<void> invalidateDecisionFiles(int accountId, Map? summary) =>
+      OfflineBlobStore(_db).invalidateDecisionFiles(
+        accountId, keep: LegalDecisionVersion.fromRecord(summary),
+      );
 
   static String? warmSection(String collection) => switch (collection) {
     OfflineCollections.account => 'accounts',

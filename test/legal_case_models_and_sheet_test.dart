@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/legal_case_models.dart';
+import 'package:teploservice_flutter/models/legal_decision_version.dart';
+import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/services/legal_case_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -351,7 +353,17 @@ void main() {
         '2026-12-04T10:00:00Z',
       );
 
-      final dl = await service.downloadDecisionFile(42);
+      final summary = LegalCaseSummary.fromJson({
+        ..._sampleDetailJson(courtDecisionFileName: 'решение.pdf', cycleNumber: 3),
+        'decision_file_uploaded_at': '2026-12-04T10:00:01.123456Z',
+      });
+      final dl = await service.downloadDecisionFile(42, summary: summary);
+      final local = captured.last.extra[LegalDecisionVersion.extra] as LegalDecisionVersion;
+      expect(local.cycle, 3);
+      expect(local.accountId, 42);
+      expect(local.uploadedAt, DateTime.utc(2026, 12, 4, 10, 0, 1, 123, 456).microsecondsSinceEpoch);
+      expect(captured.last.uri.queryParameters, isEmpty);
+      expect(captured.last.headers.containsKey(LegalDecisionVersion.extra), isFalse);
       expect(dl.filename, 'Решение_суда.pdf');
       expect(dl.mimeType, 'application/pdf');
       expect(dl.bytes, equals(Uint8List.fromList([0x25, 0x50, 0x44, 0x46])));
@@ -360,6 +372,7 @@ void main() {
         99,
         accountId: 42,
       );
+      expect(captured.last.extra.containsKey(LegalDecisionVersion.extra), isFalse);
       expect(arch.filename, 'archive_1.png');
       expect(arch.mimeType, 'image/png');
     });
@@ -432,6 +445,87 @@ void main() {
           },
           isLoaded: true,
         );
+
+    testWidgets('просмотр и экспорт запрашивают версию дела и показывают отсутствие копии', (tester) async {
+      final detail = LegalCaseDetail.fromJson({
+        ..._sampleDetailJson(
+          stage: 'court_decision', hasCourtDecision: true, cycleNumber: 3,
+          courtDecisionFileName: 'решение.pdf', courtDecisionFileMime: 'application/pdf',
+        ),
+        'decision_file_uploaded_at': '2026-12-04T10:01:00Z',
+      });
+      final requests = <RequestOptions>[];
+      final dio = Dio(BaseOptions(baseUrl: 'https://test.invalid/api/v1'));
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        requests.add(options);
+        handler.reject(OfflineCacheInterceptor.decisionUnavailable(options));
+      }));
+      addTearDown(dio.close);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          legalCaseServiceProvider.overrideWithValue(LegalCaseService(dio)),
+          permissionStateProvider.overrideWith(() => _StaticPermissionNotifier(allPerms())),
+        ],
+        child: MaterialApp(home: Scaffold(
+          body: LegalCaseSheet(accountId: 42, initialDetail: detail),
+        )),
+      ));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Открыть'), 250, scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Открыть'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Актуальной копии'), findsWidgets);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Скачать'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Актуальной копии'), findsWidgets);
+      expect(requests.map((o) => o.queryParameters['inline']), [true, null]);
+      for (final request in requests) {
+        final version = request.extra[LegalDecisionVersion.extra] as LegalDecisionVersion;
+        expect(version.matches(detail.summary.toJson()), isTrue);
+      }
+    });
+
+    for (final action in ['Скачать', 'Печать']) {
+      testWidgets('просмотрщик повторно проверяет решение перед действием «$action»', (tester) async {
+        final summary = LegalCaseSummary.fromJson({
+          ..._sampleDetailJson(courtDecisionFileName: 'решение.png'),
+          'decision_file_uploaded_at': '2026-12-04T10:01:00Z',
+        });
+        var requests = 0;
+        final dio = Dio(BaseOptions(baseUrl: 'https://test.invalid/api/v1'));
+        dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          if (++requests > 1) {
+            return handler.reject(OfflineCacheInterceptor.decisionUnavailable(options));
+          }
+          handler.resolve(Response<List<int>>(
+            requestOptions: options,
+            statusCode: 200,
+            data: base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
+          ));
+        }));
+        addTearDown(dio.close);
+        final service = LegalCaseService(dio);
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            legalCaseServiceProvider.overrideWithValue(service),
+            permissionStateProvider.overrideWith(() => _StaticPermissionNotifier(allPerms())),
+          ],
+          child: MaterialApp(home: LegalDecisionViewer(
+            accountId: 42, summary: summary, service: service, filename: 'решение.png', mimeType: 'image/png',
+          )),
+        ));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip(action));
+        await tester.pumpAndSettle();
+        expect(requests, 2);
+        expect(find.textContaining('Актуальной копии'), findsWidgets);
+        expect(find.byTooltip('Скачать'), findsNothing);
+      });
+    }
 
     testWidgets('RBAC: blocks screen without legal_case.read', (tester) async {
       final fakeService = _FakeLegalCaseService(

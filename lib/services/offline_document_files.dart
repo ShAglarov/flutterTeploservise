@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 
 import '../database/database.dart';
 import '../models/permission_key.dart';
+import '../models/legal_decision_version.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../utils/app_logger.dart';
 import 'offline_cache_interceptor.dart';
@@ -18,7 +19,6 @@ class OfflineDocumentFiles {
   static final _incident = RegExp(
     r'^/incidents/(-?\d+)/attachments/(-?\d+)/file$',
   );
-  static final _court = RegExp(r'^/legal-cases/account/(-?\d+)/decision-file$');
 
   static String mime(MultipartFile file) {
     final type = file.contentType.toString().split(';').first;
@@ -68,7 +68,7 @@ class OfflineDocumentFiles {
     final incident = _incident.firstMatch(path);
     final resident = _resident.firstMatch(path);
     final house = _house.firstMatch(path);
-    final court = _court.firstMatch(path);
+    final court = LegalDecisionVersion.accountForPath(path);
     if (scope.userId <= 0 || scope.organizationId <= 0) return null;
     final String collection, right;
     final int id;
@@ -86,7 +86,7 @@ class OfflineDocumentFiles {
       right = PermissionKey.incidentRead;
     } else if (court != null) {
       collection = OfflineCollections.legalCase;
-      id = int.parse(court[1]!);
+      id = court;
       right = PermissionKey.legalCaseRead;
     } else {
       return null;
@@ -111,7 +111,18 @@ class OfflineDocumentFiles {
           row.endpoint != '/incidents/${incident[1]}/attachments') {
         continue;
       }
+      if (court != null) {
+        final version = options.extra[LegalDecisionVersion.extra];
+        final cycle = payload['projection']?['cycle_number'];
+        if (row.endpoint != path || version is LegalDecisionVersion &&
+            (version.accountId != id ||
+             version.organizationId != null && version.organizationId != scope.organizationId ||
+             cycle != null && cycle != version.cycle)) {
+          continue;
+        }
+      }
       final blob = await repo.blobs.get('outbox:${row.idempotencyKey}:0');
+      if (!canRead(right)) return null;
       if (blob == null) {
         throw const FormatException('Документ отсутствует на устройстве');
       }
@@ -158,21 +169,37 @@ class OfflineDocumentFiles {
       final blob = await repo.blobs.get('outbox:${row.idempotencyKey}:0');
       if (blob == null) return;
       final meta = payload['projection'];
-      for (final inline in [false, if (path.endsWith('/decision-file')) true]) {
-        final options = RequestOptions(
-          baseUrl: response.requestOptions.baseUrl,
-          path: path,
-          queryParameters: {if (inline) 'inline': true},
-        );
-        await repo.blobs.put(
-          'http:${OfflineCacheInterceptor.cacheKey(options)}',
-          blob.bytes,
-          mimeType:
-              meta['decision_file_mime_type'] ??
-              meta['mime_type'] ??
-              blob.mimeType,
-        );
+      final court = LegalDecisionVersion.accountForPath(path);
+      if (court != null) {
+        final version = LegalDecisionVersion.fromRecord(response.data);
+        if (version == null || version.accountId != row.docId ||
+            version.accountId != court ||
+            version.organizationId != null && version.organizationId != row.organizationId) {
+          return;
+        }
+        await repo.transaction(() async {
+          final current = await repo.currentLegalCase(row.docId!);
+          if (current?['_local_pending'] != true &&
+              !version.matches(current, organization: row.organizationId)) {
+            return;
+          }
+          await repo.blobs.invalidateDecisionFiles(version.accountId, keep: version);
+          for (final inline in [false, true]) {
+            await repo.blobs.put(
+              version.key(response.requestOptions.uri.host, inline: inline),
+              blob.bytes,
+              mimeType: response.data['decision_file_mime_type'] ??
+                  meta['decision_file_mime_type'] ?? blob.mimeType,
+            );
+          }
+        });
+        return;
       }
+      final options = RequestOptions(baseUrl: response.requestOptions.baseUrl, path: path);
+      await repo.blobs.put(
+        'http:${OfflineCacheInterceptor.cacheKey(options)}',
+        blob.bytes, mimeType: meta['mime_type'] ?? blob.mimeType,
+      );
     } catch (error) {
       logDebug('Не удалось сохранить локальную копию документа: $error');
     }

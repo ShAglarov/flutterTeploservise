@@ -17,7 +17,6 @@ import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
-import '../widgets/private_document_viewer.dart';
 import 'account_dossier_360_screen.dart';
 import 'accountant_help_screen.dart';
 import 'resource_rules_screen.dart';
@@ -208,19 +207,12 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     if (lc.canPreviewDecisionFile) {
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => PrivateDocumentViewerScreen(
-            title: 'Решение суда',
+          builder: (_) => LegalDecisionViewer(
+            service: service,
+            accountId: widget.accountId,
+            summary: lc,
             filename: filename,
             mimeType: mime,
-            loadBytes: () async {
-              final dl = await service.downloadDecisionFile(
-                widget.accountId,
-                inline: true,
-                fallbackFilename: filename,
-                fallbackMimeType: mime,
-              );
-              return dl.bytes;
-            },
           ),
         ),
       );
@@ -230,9 +222,14 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
       final dl = await service.downloadDecisionFile(
         widget.accountId,
         inline: false,
+        summary: lc,
         fallbackFilename: filename,
         fallbackMimeType: mime,
       );
+      if (!mounted || !identical(service, ref.read(legalCaseServiceProvider)) ||
+          !ref.read(permissionStateProvider).hasPermission(PermissionKey.legalCaseRead)) {
+        return;
+      }
       final saved = await FileExportHelper.exportBytes(
         bytes: dl.bytes,
         fileName: dl.filename,
