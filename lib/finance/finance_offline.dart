@@ -241,6 +241,7 @@ class _LocalFinance extends FinanceSync {
 
   // A stale answer may never acknowledge an uncertain payment or an export.
   bool _cacheable(String path, Map<String, dynamic>? query) =>
+      !_needsOnlineConfirmation(path) &&
       !path.startsWith('/journal/results/') &&
       !path.contains('/operation/') &&
       !path.contains('/export') &&
@@ -442,3 +443,18 @@ class _LocalFinance extends FinanceSync {
     super.dispose();
   }
 }
+
+// Approval, closing and unconfirmed forecasts require a fresh server response.
+// Match path components so older endpoints keep their original draft behaviour.
+bool _needsOnlineConfirmation(String path) =>
+    const [
+      '/calendar',
+      '/journal/periods',
+      '/annual/bundles',
+      '/activity/versions',
+      '/tasks/obligations',
+      '/reports/rso',
+      '/bank/day',
+      '/purchases/budgets',
+    ].any((root) => path == root || path.startsWith('$root/')) ||
+    (path.startsWith('/payroll/') && path.split('/').contains('obligations'));

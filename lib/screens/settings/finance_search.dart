@@ -57,6 +57,30 @@ SettingsSubgroup? financeSearchGroup(
     title: 'Обзор финансов',
   );
   add(
+    MoneyPage.reports,
+    'Свободные деньги и сроки выплат на 7 или 30 дней',
+    ['прогноз', 'кассовый разрыв', 'дефицит', 'нехватка денег', 'резервы'],
+    title: 'Платёжный календарь',
+    route: '/finance/calendar',
+    icon: Icons.date_range_outlined,
+  );
+  add(
+    MoneyPage.reports,
+    'Сроки выплат и ожидаемые поступления',
+    ['реестр обязательств', 'ожидаемый приход', 'план платежей'],
+    title: 'Обязательства и поступления',
+    route: '/finance/obligations',
+    icon: Icons.event_note_outlined,
+  );
+  add(
+    MoneyPage.reports,
+    'Счета поставщиков, начисления и оплаты по домам и услугам',
+    ['счёт РСО', 'ресурсоснабжение', 'разница начислений'],
+    title: 'Сверка с РСО',
+    route: '/finance/rso',
+    icon: Icons.apartment_outlined,
+  );
+  add(
     MoneyPage.journal,
     'Поступления, расходы и переводы между счетами',
     [

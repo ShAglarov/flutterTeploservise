@@ -37,6 +37,9 @@ void main() {
       unorderedEquals([
         for (final page in MoneyPage.values)
           if (page != MoneyPage.tools) '/finance/${page.name}',
+        '/finance/calendar',
+        '/finance/rso',
+        '/finance/obligations',
         '/finance/year',
         '/finance/annual',
         '/finance/activity',
@@ -62,6 +65,10 @@ void main() {
     () {
       for (final (query, target) in [
         ('обзор финансов', 'overview'),
+        ('кассовый разрыв', 'calendar'),
+        ('платежный календарь', 'calendar'),
+        ('ожидаемый приход', 'obligations'),
+        ('счет РСО', 'rso'),
         ('журнал операций', 'journal'),
         ('по кассам', 'accounts'),
         ('начальный остаток', 'accounts'),
@@ -120,6 +127,12 @@ void main() {
             paths.contains('/finance/${page.name}'),
             page.allowed(rights),
             reason: '$grant / $page',
+          );
+        }
+        for (final page in ['calendar', 'rso', 'obligations']) {
+          expect(
+            paths.contains('/finance/$page'),
+            grant == PermissionKey.financeRead,
           );
         }
         expect(

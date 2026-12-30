@@ -165,6 +165,11 @@ class _OverviewState extends _ReadState<_Overview> {
                 : formatMoney(account['balance_cents']),
             tap: () => journal({'account_id': account['id']}, false),
           ),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.of(context).pushNamed('/finance/calendar'),
+          icon: const Icon(Icons.date_range_outlined),
+          label: const Text('Платёжный календарь'),
+        ),
         TextButton.icon(
           onPressed: () => navigate(const AccountsScreen()),
           icon: const Icon(Icons.account_balance_wallet_outlined),
