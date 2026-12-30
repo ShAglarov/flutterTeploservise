@@ -484,7 +484,7 @@ class WhatsappPreviewSample {
 
 const whatsappPaymentPurpose = 'payment_qr';
 
-typedef WhatsappPaymentExclusions = ({int noDebt, int contact, int review});
+typedef WhatsappPaymentExclusions = ({int noDebt, int contact, int review, int payees});
 
 WhatsappPaymentExclusions? _paymentExclusions(Object? data) {
   if (data is! Map) return null;
@@ -492,6 +492,7 @@ WhatsappPaymentExclusions? _paymentExclusions(Object? data) {
     noDebt: _toInt(data['no_debt']),
     contact: _toInt(data['contact']),
     review: _toInt(data['review']),
+    payees: _toInt(data['payees']),
   );
 }
 

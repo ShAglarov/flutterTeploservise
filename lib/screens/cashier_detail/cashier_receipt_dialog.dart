@@ -88,6 +88,22 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   Widget _invoiceStatus() {
     final receipt = _data;
     final details = widget.fallbackDetails;
+    if (!_loading && !_removed && _error == null && receipt != null &&
+        receipt.docId == widget.docId && receipt.totalDebt >= 0.005 &&
+        receipt.qrReference == null && ModalRoute.isCurrentOf(context) != false) {
+      final message = receipt.qrString?.isNotEmpty == true
+          ? 'Сверка по QR отключена. Проверьте поступление в выписке вручную.'
+          : receipt.qrError;
+      if (message != null && message.isNotEmpty) {
+        return ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 88),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(8),
+            child: Text(message, style: Theme.of(context).textTheme.bodySmall),
+          ),
+        );
+      }
+    }
     if (_loading || _removed || _error != null || receipt == null ||
         receipt.isOfflinePending || receipt.qrReference == null ||
         receipt.docId != widget.docId || receipt.totalDebt < 0.005 ||
@@ -256,6 +272,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     return ReceiptDataModel.fromLocalDetails(
       fallback,
       orgRequisites: orgReq,
+      allowPaymentQr: false,
       isOfflinePending: true,
     );
   }

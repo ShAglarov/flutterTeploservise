@@ -25,6 +25,11 @@ final qrPaymentsProvider = Provider.autoDispose<QrPaymentsService>((ref) {
       (p) => (
         p.hasPermission(PermissionKey.accountCreate),
         p.canReviewQrPayments(hasUk: hasUk),
+        p.hasPermission(PermissionKey.financeReconcile),
+        p.hasPermission(PermissionKey.financePost),
+        p.hasPermission(PermissionKey.financeRead),
+        p.hasPermission(PermissionKey.accountRead),
+        hasUk,
       ),
     ),
   );
@@ -37,7 +42,7 @@ final qrPaymentsProvider = Provider.autoDispose<QrPaymentsService>((ref) {
   return api;
 });
 
-enum InvoiceStatus { pending, paid, review, superseded }
+enum InvoiceStatus { pending, paid, partial, review, superseded }
 
 class QrInvoice {
   final String reference;
@@ -50,6 +55,8 @@ class QrInvoice {
   final InvoiceStatus status;
   final String? bookedOn;
   final Uint8List? bytes;
+  final bool bank;
+  final int? paymentId;
 
   static final referencePattern = RegExp(r'^INV-[A-Z0-9]{10}$');
 
@@ -63,6 +70,8 @@ class QrInvoice {
       paid = data['paid_kopecks'] as int,
       status = InvoiceStatus.values.byName(data['status'] as String),
       bookedOn = data['booked_on'] as String?,
+      bank = data['payment_method'] == 'bank',
+      paymentId = data['qr_journey']?['payment_id'] as int?,
       bytes = data['status'] == 'pending' ? _paymentBytes(data) : null {
     if (!referencePattern.hasMatch(reference) ||
         documentId <= 0 ||
@@ -70,10 +79,10 @@ class QrInvoice {
         account.trim().isEmpty ||
         amount <= 0 ||
         paid < 0 ||
-        (status == InvoiceStatus.paid &&
-            (paid != amount ||
-                bookedOn == null ||
-                DateTime.tryParse(bookedOn!) == null)) ||
+        (status == InvoiceStatus.paid && paid != amount) ||
+        (status == InvoiceStatus.partial && (paid == 0 || paid >= amount)) ||
+        ((status == InvoiceStatus.paid || status == InvoiceStatus.partial) &&
+            (bookedOn == null || DateTime.tryParse(bookedOn!) == null)) ||
         (status == InvoiceStatus.pending && paid != 0)) {
       throw const FormatException();
     }
@@ -109,6 +118,7 @@ class QrBankTransfer {
   final String reason;
   final String? reference;
   final bool canMatch;
+  final bool canResolve;
 
   QrBankTransfer._(Map data)
     : id = data['id'] as int,
@@ -117,8 +127,100 @@ class QrBankTransfer {
       purpose = data['purpose'] as String,
       reason = data['reason'] as String,
       reference = data['reference'] as String?,
-      canMatch = data['can_match'] == true;
+      canMatch = data['can_match'] == true,
+      canResolve = data['can_resolve'] == true && data['can_match'] != true;
 }
+
+class QrResolution {
+  final QrBankTransfer transfer;
+  final String revision;
+  final String bankId;
+  final int document;
+  final int statement;
+  final int entry;
+  final int requested;
+  final int? debt;
+  final String account;
+  final List<String> actions;
+  final List<String> directions;
+
+  QrResolution._(this.transfer, Map data)
+    : revision = data['revision'] as String,
+      bankId = data['bank_id'] as String,
+      account = data['personal_account'] as String,
+      document = data['payment_document_id'] as int,
+      statement = data['statement_id'] as int,
+      entry = data['entry_id'] as int,
+      requested = data['invoice_kopecks'] as int,
+      debt = data['debt_kopecks'] as int?,
+      actions = List.unmodifiable((data['actions'] as List).cast<String>()),
+      directions = List.unmodifiable(
+        (data['directions'] as List).cast<String>(),
+      ) {
+    if (transfer.id != data['review_id'] ||
+        transfer.reference != data['reference'] ||
+        !QrInvoice.referencePattern.hasMatch(transfer.reference ?? '') ||
+        transfer.bookedOn != data['booked_on'] ||
+        transfer.amount != data['amount_kopecks'] ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(revision) ||
+        bankId.trim().isEmpty ||
+        account.trim().isEmpty ||
+        [
+          statement,
+          document,
+          entry,
+          transfer.amount,
+          requested,
+        ].any((i) => i <= 0) ||
+        actions.isEmpty ||
+        actions.any(
+          (v) => !{'partial', 'advance', 'refund', 'clarify'}.contains(v),
+        ) ||
+        directions.any((v) => !{'uk', 'rso', 'common'}.contains(v)) ||
+        (actions.contains('partial') &&
+            (transfer.amount >= requested || debt != requested)) ||
+        (actions.contains('advance') && debt != 0)) {
+      throw const FormatException();
+    }
+  }
+}
+
+class QrDecision {
+  final String action;
+  final int amount;
+  final String reference;
+  final String reason;
+  final String bankId;
+  final String date;
+  final String actor;
+  final int entry;
+  final int statement;
+  final int? payment;
+
+  QrDecision._(Map data)
+    : action = data['action'] as String,
+      amount = data['amount_kopecks'] as int,
+      reference = data['reference'] as String,
+      reason = data['reason'] as String,
+      bankId = data['bank_id'] as String,
+      date = data['decided_at'] as String,
+      actor =
+          data['reviewer_name'] as String? ?? 'Сотрудник № ${data['actor_id']}',
+      entry = data['entry_id'] as int,
+      statement = data['statement_id'] as int,
+      payment = data['payment_id'] as int? {
+    if (!QrInvoice.referencePattern.hasMatch(reference) ||
+        amount <= 0 ||
+        !{'partial', 'advance', 'refund', 'clarify'}.contains(action) ||
+        entry <= 0 ||
+        statement <= 0 ||
+        (payment != null && payment! <= 0)) {
+      throw const FormatException();
+    }
+  }
+}
+
+typedef QrDecisionPage = ({List<QrDecision> items, bool more});
 
 typedef QrTransferPage = ({List<QrBankTransfer> items, int total});
 
@@ -222,6 +324,69 @@ class QrPaymentsService {
     );
   }
 
+  Future<QrDecisionPage> history(int offset) async {
+    final page =
+        await _request(
+              '/reviews/decisions',
+              query: {'offset': offset, 'limit': 50},
+            )
+            as Map;
+    return (
+      items: (page['items'] as List)
+          .map((item) => QrDecision._(item as Map))
+          .toList(),
+      more: page['has_more'] == true,
+    );
+  }
+
+  Future<QrResolution> options(QrBankTransfer transfer) async {
+    if (!transfer.canResolve) throw const FormatException();
+    return QrResolution._(
+      transfer,
+      await _request('/reviews/${transfer.id}/options') as Map,
+    );
+  }
+
+  Future<int?> resolve(
+    QrResolution option,
+    String action,
+    String? direction,
+    String reason,
+  ) async {
+    final credit = option.transfer;
+    final allocate = action == 'partial' || action == 'advance';
+    if (!option.actions.contains(action) ||
+        (allocate
+            ? !option.directions.contains(direction)
+            : direction != null) ||
+        reason.trim().length < 8 ||
+        reason.trim().length > 200) {
+      throw const FormatException();
+    }
+    final result =
+        await _request(
+              '/reviews/${credit.id}/resolve',
+              body: {
+                'action': action,
+                'revision': option.revision,
+                'reason': reason.trim(),
+                'direction': ?direction,
+              },
+            )
+            as Map;
+    final id = result['payment_id'] as int?;
+    if (result['review_id'] != credit.id ||
+        result['action'] != action ||
+        result['entry_id'] != option.entry ||
+        result['bank_id'] != option.bankId ||
+        result['amount_kopecks'] != credit.amount ||
+        result['reason'] != reason.trim() ||
+        (allocate ? (id ?? 0) <= 0 : id != null)) {
+      throw const FormatException();
+    }
+    return id;
+  }
+
   Future<QrInvoice> match(
     QrBankTransfer transfer,
     QrInvoice invoice,
@@ -265,6 +430,25 @@ String qrFailure(Object error) {
           'QR-код в обычной квитанции. Сейчас поступление нужно проверить вручную. '
           'Автоматическое зачисление в кассу начнётся только после подключения '
           'банковской выписки организации.';
+    }
+    final data = error.response?.data;
+    if (error.response?.statusCode == 409 && data is Map) {
+      final detail = data['detail'];
+      if (detail is String) {
+        if (detail.contains('Разделите начисления')) {
+          return 'Проверьте получателей в документе и разделите суммы по счетам перед выдачей QR.';
+        }
+        if (detail.contains('До выяснения')) {
+          return 'В банке проведите строку выписки как «До выяснения». Сверьте номер, сумму и дату, затем обновите перевод.';
+        }
+        if (detail.startsWith('Проверьте банковский счёт получателя')) {
+          return 'Проверьте банковский счёт получателя в финансах.';
+        }
+        if (detail.startsWith('Сверка изменилась') ||
+            detail.contains('уже принято решение')) {
+          return 'Данные перевода изменились. Обновите список перед продолжением.';
+        }
+      }
     }
     return switch (error.response?.statusCode) {
       401 ||

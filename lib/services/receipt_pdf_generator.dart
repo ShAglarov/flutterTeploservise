@@ -83,6 +83,7 @@ class ReceiptPdfGenerator {
       details,
       orgRequisites: orgRequisites,
       isOfflinePending: hasPendingPayment,
+      allowPaymentQr: false,
       receiptNumber: 'ПД-${details.id} (локальная копия)',
     );
     return generate(
@@ -149,14 +150,14 @@ class ReceiptPdfGenerator {
                 width: w - 8,
                 height: h - 8,
                 child: style == ReceiptDisplayStyle.epd43 && size >= 4
-                    ? _epd43Sector(receipts[offset + i], w - 8, h - 8)
+                    ? _epd43Sector(receipts[offset + i].offlinePrintCopy, w - 8, h - 8)
                     : pw.FittedBox(
                   fit: pw.BoxFit.scaleDown,
                   child: pw.SizedBox(
                     width: (w - 8).clamp(270.0, 550.0),
                     height: (h - 8).clamp(size >= 4 ? 315.0 : 390.0, 800.0),
                     child: _styledReceiptBlock(
-                      receipts[offset + i],
+                      receipts[offset + i].offlinePrintCopy,
                       style: style,
                       compact: size >= 4,
                       qrSize: size >= 4 ? 68 : 104,

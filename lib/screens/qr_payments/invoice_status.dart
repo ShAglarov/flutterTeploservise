@@ -112,7 +112,8 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
       _invoice = invoice;
       _error = null;
     });
-    if (invoice.status == InvoiceStatus.paid) {
+    if (invoice.status == InvoiceStatus.paid ||
+        invoice.status == InvoiceStatus.partial) {
       _notified = true;
       widget.onPaid();
     } else if (invoice.status != InvoiceStatus.pending) {
@@ -145,9 +146,15 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
         _error ??
         switch (_invoice?.status) {
           null => 'Проверяем поступление',
-          InvoiceStatus.pending => 'Ожидаем перевод',
+          InvoiceStatus.pending =>
+            _invoice!.bank ? 'Ожидаем банк' : 'Ожидаем перевод',
           InvoiceStatus.review => 'Перевод на сверке',
-          InvoiceStatus.paid => 'Оплата зачислена в кассу',
+          InvoiceStatus.paid =>
+            _invoice!.bank
+                ? 'Оплата учтена на лицевом счёте'
+                : 'Оплата зачислена в кассу',
+          InvoiceStatus.partial =>
+            'Частичная оплата учтена. Обновите остаток долга.',
           InvoiceStatus.superseded => 'Счёт устарел',
         };
     return Padding(
@@ -159,6 +166,13 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
         runSpacing: 4,
         children: [
           SelectableText(code, style: theme.textTheme.labelLarge),
+          if (_invoice?.paymentId case final int id)
+            TextButton(
+              onPressed: () => Navigator.of(
+                context,
+              ).pushNamed('/finance/payment', arguments: id),
+              child: Text('Банк · Оплата № $id'),
+            ),
           Text(
             status,
             style: theme.textTheme.bodySmall?.copyWith(
