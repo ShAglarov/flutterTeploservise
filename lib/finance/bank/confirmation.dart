@@ -321,6 +321,21 @@ class _ConfirmState extends State<_Confirm> {
   Widget build(BuildContext context) {
     final entry = widget.entry;
     final change = (link ? 0 : gross) - (restoreFee ? 0 : fee);
+    final validAmounts =
+        amount != null &&
+        amount! > 0 &&
+        amount! <= 9000000000000000 &&
+        feeText == null &&
+        fee <= 9000000000000000 &&
+        allocations.values.every((v) => v != null && v > 0) &&
+        _validate() == null;
+    final effect = switch (change) {
+      0 => 'Остаток счёта не изменится',
+      _ when link => 'Спишется только комиссия · ${formatMoney(fee)}',
+      _ when reserve =>
+        'Счёт +${formatMoney(change)} · в резерв ${formatMoney(net)}',
+      _ => 'Счёт ${change > 0 ? '+' : ''}${formatMoney(change)}',
+    };
     return _Editor<bool>(
       title: link
           ? 'Связь с журналом'
@@ -336,6 +351,7 @@ class _ConfirmState extends State<_Confirm> {
           : widget.refund
           ? 'Подтвердить возврат'
           : 'Подтвердить проведение',
+      effect: validAmounts ? effect : 'Проверьте суммы перед подтверждением',
       validate: _validate,
       submit: _save,
       draft: _BankDraft(
@@ -345,6 +361,14 @@ class _ConfirmState extends State<_Confirm> {
         restore: _restore,
       ),
       children: [
+        _Cue(
+          link
+              ? 'Строка свяжется с движением № ${entry!['id']}. Основная сумма уже учтена в журнале.'
+              : widget.refund
+              ? 'В журнале появится обратное движение к записи № ${entry!['id']}.'
+              : 'В журнале появится ${left > 0 ? 'новое поступление' : 'новое списание'}. Если платёж уже учтён, вернитесь к подбору и свяжите его с записью.',
+          icon: link ? Icons.link_rounded : Icons.menu_book_rounded,
+        ),
         _Section(widget.account['name'], [
           _Fact(
             '${_sources[row['source']]} № ${row['id']}',
@@ -390,6 +414,9 @@ class _ConfirmState extends State<_Confirm> {
             initial: reference,
             max: 120,
             optional: link,
+            help: link
+                ? 'Если номер есть в выписке, сохраните его вместе с ведущими нулями.'
+                : 'Скопируйте из выписки вместе с ведущими нулями.',
           )
         else
           Text('Номер банка — $reference'),
@@ -398,6 +425,9 @@ class _ConfirmState extends State<_Confirm> {
           (v) => setState(() => amount = v),
           initial: amount,
           initialText: amountText,
+          help: _canChangeFee
+              ? 'Укажите фактически зачисленную сумму после удержания комиссии.'
+              : 'Можно сверить только часть. Остаток будет ждать сверки.',
           onRawChanged: (text) => amountText = _unfinishedMoney(text),
         ),
         if (tiedFee)
@@ -427,6 +457,8 @@ class _ConfirmState extends State<_Confirm> {
               (v) => setState(() => fee = v ?? 0),
               initial: fee == 0 ? null : fee,
               initialText: feeText,
+              help:
+                  'Заполните, если банк вычел комиссию из платежа. Отдельное списание здесь не учитывайте.',
               onRawChanged: (text) => feeText = _unfinishedMoney(text),
               allowZero: true,
               optional: true,
@@ -458,6 +490,7 @@ class _ConfirmState extends State<_Confirm> {
                 (v) => category = v,
                 key: const ValueKey('income_category'),
                 initial: category,
+                help: 'Например, оплата за содержание жилья.',
                 max: 200,
               ),
           ],
@@ -492,30 +525,52 @@ class _ConfirmState extends State<_Confirm> {
           'Основание подтверждения',
           (v) => reason = v,
           initial: reason,
+          help: 'Укажите документ и реквизиты, по которым сверили платёж.',
           max: 500,
         ),
-        _Section('После подтверждения', [
-          _Fact(link ? 'Будет связано' : 'Движение', formatMoney(gross)),
-          if (fee != 0) _Fact('Комиссия', formatMoney(-fee)),
-          for (final t in totals.entries)
-            _Fact(
-              '${_sources[t.key]} · распределено',
-              formatMoney(t.value * left.sign),
-            ),
-          _Fact('Останется сверить', formatMoney(left - net)),
-          _Fact('Изменение счёта', formatMoney(change)),
-          if (reserve) _Fact('В резерв до выяснения', formatMoney(net)),
-          if (reserve && widget.account['available_cents'] is int)
-            _Fact(
-              'Доступно к расходованию',
-              formatMoney(widget.account['available_cents'] + change - net),
-            ),
-          if (widget.account['balance_cents'] != null)
-            _Fact(
-              'Остаток по журналу',
-              formatMoney(widget.account['balance_cents'] + change),
-            ),
-        ]),
+        if (!validAmounts)
+          const _Cue(
+            'Сравните суммы с остатками по каждой строке. Итог появится, когда суммы сойдутся.',
+            warning: true,
+          )
+        else
+          _Section(
+            'После подтверждения',
+            [
+              if (fee != 0 && !restoreFee)
+                Text(
+                  link
+                      ? 'В журнал добавится только комиссия.'
+                      : 'Поступление и комиссия появятся в журнале отдельными записями.',
+                ),
+              _Fact(link ? 'Будет связано' : 'Движение', formatMoney(gross)),
+              if (fee != 0)
+                _Fact(
+                  restoreFee ? 'Уже учтённая комиссия' : 'Комиссия',
+                  formatMoney(-fee),
+                ),
+              for (final t in totals.entries)
+                _Fact(
+                  '${_sources[t.key]} · распределено',
+                  formatMoney(t.value * left.sign),
+                ),
+              _Fact('Останется сверить', formatMoney(left - net)),
+              _Fact('Изменение счёта', formatMoney(change)),
+              if (reserve) _Fact('В резерв до выяснения', formatMoney(net)),
+              if (reserve && widget.account['available_cents'] is int)
+                _Fact(
+                  'Доступно к расходованию',
+                  formatMoney(widget.account['available_cents'] + change - net),
+                ),
+              if (widget.account['balance_cents'] != null)
+                _Fact(
+                  'Остаток по журналу',
+                  formatMoney(widget.account['balance_cents'] + change),
+                ),
+            ],
+            icon: Icons.receipt_long_outlined,
+            tint: Theme.of(context).colorScheme.primary,
+          ),
       ],
     );
   }
@@ -550,6 +605,9 @@ class _ReverseState extends State<_Reverse> {
     return _Editor<bool>(
       title: 'Исправить движение № $id',
       action: 'Провести исправление',
+      effect: amount != null && amount! > 0 && amount! <= delta.abs()
+          ? 'Счёт ${change > 0 ? '+' : ''}${formatMoney(change)}'
+          : null,
       validate: () => amount! > delta.abs()
           ? 'Исправление превышает сумму исходного движения'
           : null,
@@ -582,7 +640,7 @@ class _ReverseState extends State<_Reverse> {
         ),
         _Money('Сумма исправления', (v) => setState(() => amount = v)),
         _Field('Основание исправления', (s) => reason = s, max: 500),
-        if (amount != null)
+        if (amount != null && amount! > 0 && amount! <= delta.abs())
           _Section('После исправления', [
             _Fact('Обратная операция', formatMoney(change)),
             if (widget.account['balance_cents'] != null)
