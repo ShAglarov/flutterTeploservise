@@ -647,7 +647,12 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      await tester.pumpWidget(buildSettingsApp());
+      await tester.pumpWidget(buildSettingsApp(
+        perms: const PermissionSnapshot(
+          isLoaded: true,
+          permissions: {PermissionKey.accountRead: true},
+        ),
+      ));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Биллинг и начисления'));

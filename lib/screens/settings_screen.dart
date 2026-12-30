@@ -84,6 +84,7 @@ import 'whatsapp_broadcast_screen.dart' if (dart.library.js_interop) 'web_module
 import '../services/resident_dossier_service.dart';
 import 'tariffs_screen.dart';
 import 'extra_services_screen.dart';
+import 'billing_access.dart';
 import 'billing_screen.dart';
 import 'reports_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show ReportsScreen;
 import 'ai_analytics_screen.dart';
@@ -868,19 +869,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: 'Расчёт и печать',
             footer: 'Ежемесячный расчёт сумм, печать квитанций и просмотр прошлых периодов.',
             entries: [
-              SettingsEntry(
-                id: 'billing_run',
-                title: 'Начисления',
-                subtitle: 'Массовое начисление по тарифам, закрытие периодов и разбивка долга',
-                icon: Icons.calculate_outlined,
-                iconColor: Colors.purple,
-                keywords: const [
-                  'начислить', 'расчет', 'биллинг', 'месяц', 'период', 'массовое',
-                  'разбивка', 'разбить', 'распределить долг', 'закрыть период', 'удалить месяцы',
-                  'готовность месяца', 'качество данных', 'сверка', 'сальдо', 'небаланс',
-                ],
-                page: const BillingScreen(),
-              ),
+              if (BillingAccess.allowed(perms))
+                SettingsEntry(
+                  id: 'billing_run',
+                  title: 'Начисления',
+                  subtitle: 'Массовое начисление по тарифам, закрытие периодов и разбивка долга',
+                  icon: Icons.calculate_outlined,
+                  iconColor: Colors.purple,
+                  keywords: const [
+                    'начислить', 'расчет', 'биллинг', 'месяц', 'период', 'массовое',
+                    'разбивка', 'разбить', 'распределить долг', 'закрыть период', 'удалить месяцы',
+                    'готовность месяца', 'качество данных', 'сверка', 'сальдо', 'небаланс',
+                  ],
+                  page: const BillingScreen(),
+                ),
               SettingsEntry(
                 id: 'debt_backfill',
                 title: 'Распределить долг по месяцам',
@@ -894,17 +896,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ],
                 onTap: () => _openDebtBackfillFromSettings(hostContext),
               ),
-              SettingsEntry(
-                id: 'receipts',
-                title: 'Квитанции',
-                subtitle: 'Формирование и массовая печать квитанций ЖКУ',
-                icon: Icons.receipt_long_rounded,
-                iconColor: Colors.teal,
-                keywords: const [
-                  'квитанция', 'печать', 'pdf', 'счет', 'qr', 'чек', 'платежка',
-                ],
-                page: const ReceiptGenerationScreen(),
-              ),
+              if (BillingAccess.allowed(perms))
+                SettingsEntry(
+                  id: 'receipts',
+                  title: 'Квитанции',
+                  subtitle: 'Формирование и массовая печать квитанций ЖКУ',
+                  icon: Icons.receipt_long_rounded,
+                  iconColor: Colors.teal,
+                  keywords: const [
+                    'квитанция', 'печать', 'pdf', 'счет', 'qr', 'чек', 'платежка',
+                  ],
+                  page: const ReceiptGenerationScreen(),
+                ),
               SettingsEntry(
                 id: 'receipt_default_style',
                 title: 'Вид чека по умолчанию',

@@ -55,7 +55,7 @@ class _OverviewState extends _ReadState<_Overview> {
 
   @override
   Widget buildScreen(BuildContext context) {
-    final can = ref.watch(permissionStateProvider).hasPermission;
+    final rights = ref.watch(permissionStateProvider);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Доходы и расходы'),
@@ -90,14 +90,15 @@ class _OverviewState extends _ReadState<_Overview> {
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.all(14),
-                  children: content(data!, can),
+                  children: content(data!, rights),
                 ),
               ),
       ),
     );
   }
 
-  List<Widget> content(_Data response, bool Function(String) can) {
+  List<Widget> content(_Data response, PermissionSnapshot rights) {
+    final can = rights.hasPermission;
     final current = response['current'] as _Data;
     final period = response['period'] as _Data;
     final accounts = _rows(response['accounts']);
@@ -457,13 +458,7 @@ class _OverviewState extends _ReadState<_Overview> {
               'Смены кассиров',
             ),
           ),
-          if ([
-            'purchase.read',
-            'purchase.create',
-            'purchase.approve',
-            'purchase.buy',
-            'purchase.documents',
-          ].any(can))
+          if (MoneyPage.purchases.allowed(rights))
             OutlinedButton(
               onPressed: () => source('purchases'),
               child: const JournalLabel(Icons.shopping_bag_outlined, 'Закупки'),
