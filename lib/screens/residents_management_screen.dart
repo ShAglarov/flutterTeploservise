@@ -5,7 +5,7 @@ import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
 import '../providers/resident_registration_providers.dart';
 import '../services/base_api_service.dart';
-import '../services/permission_service.dart';
+import '../widgets/session_action_guard.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/ru_phone_formatter.dart';
@@ -33,7 +33,7 @@ class ResidentsManagementScreen extends ConsumerStatefulWidget {
 
 class _ResidentsManagementScreenState
     extends ConsumerState<ResidentsManagementScreen>
-    with RealtimeScreenMixin<ResidentsManagementScreen> {
+    with RealtimeScreenMixin<ResidentsManagementScreen>, SessionActionGuard<ResidentsManagementScreen> {
   List<Map<String, dynamic>> _residents = [];
   bool _isLoading = true;
   String? _error;
@@ -171,13 +171,10 @@ class _ResidentsManagementScreenState
 
   @override
   Widget build(BuildContext context) {
-    final perms = ref.watch(permissionStateProvider);
-    final canCreate =
-        !perms.isLoaded || perms.hasPermission(PermissionKey.residentCreate);
-    final canUpdate =
-        !perms.isLoaded || perms.hasPermission(PermissionKey.residentUpdate);
-    final canDelete =
-        !perms.isLoaded || perms.hasPermission(PermissionKey.residentDelete);
+    final perms = watchActionRights();
+    final canCreate = perms.allowsAction(PermissionKey.residentCreate);
+    final canUpdate = perms.allowsAction(PermissionKey.residentUpdate);
+    final canDelete = perms.allowsAction(PermissionKey.residentDelete);
     final canReadLegal = perms.hasPermission(PermissionKey.legalCaseRead);
     final pendingCount =
         ref.watch(pendingResidentRegistrationsCountProvider).value ?? 0;
@@ -1200,6 +1197,7 @@ class _ResidentsManagementScreenState
 
   Future<void> _editResident(Map<String, dynamic>? existing) async {
     final isNew = existing == null;
+    if (!mayAct(isNew ? PermissionKey.residentCreate : PermissionKey.residentUpdate)) return;
     final saved = await showResidentFormSheet(context, existing: existing);
     if (saved == null || !mounted) return;
 
@@ -1218,6 +1216,7 @@ class _ResidentsManagementScreenState
   }
 
   Future<void> _blockResident(int id, bool block) async {
+    if (!mayAct(PermissionKey.residentUpdate)) return;
     try {
       final dio = ref.read(dioProvider);
       await dio.post('/residents/$id/${block ? "block" : "unblock"}');
@@ -1244,10 +1243,14 @@ class _ResidentsManagementScreenState
   }
 
   Future<void> _changePassword(int id, String displayName) async {
+    if (!mayAct(PermissionKey.residentUpdate)) return;
     final changed = await showAdminChangePasswordSheet(
       context,
       subtitle: displayName,
       onSave: (newPassword) async {
+        if (!mayAct(PermissionKey.residentUpdate)) {
+          throw StateError('Нет права изменять данные жильца');
+        }
         final dio = ref.read(dioProvider);
         await dio.post(
           '/residents/$id/change-password',
@@ -1267,6 +1270,7 @@ class _ResidentsManagementScreenState
 
   /// Подтверждение QR-заявки в 1 клик (когда Л/С уже точно привязан по токену чека).
   Future<void> _quickApproveResident(Map<String, dynamic> r) async {
+    if (!mayAct(PermissionKey.residentUpdate)) return;
     final id = (r['id'] as num?)?.toInt();
     if (id == null || _approvingIds.contains(id)) return;
     final fullName = (r['full_name'] ?? r['username'] ?? '').toString();
@@ -1307,6 +1311,7 @@ class _ResidentsManagementScreenState
   }
 
   Future<void> _approveResident(Map<String, dynamic> r) async {
+    if (!mayAct(PermissionKey.residentUpdate)) return;
     final id = r['id'] as int;
     final fullName = (r['full_name'] ?? r['username'] ?? '').toString();
     final email = (r['email'] ?? '').toString();
@@ -1427,7 +1432,7 @@ class _ResidentsManagementScreenState
     addrCtrl.dispose();
     aptCtrl.dispose();
 
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mayAct(PermissionKey.residentUpdate)) return;
     try {
       final dio = ref.read(dioProvider);
       await dio.post(
@@ -1461,6 +1466,7 @@ class _ResidentsManagementScreenState
   }
 
   Future<void> _rejectResident(Map<String, dynamic> r) async {
+    if (!mayAct(PermissionKey.residentUpdate)) return;
     final id = r['id'] as int;
     final fullName = (r['full_name'] ?? r['username'] ?? '').toString();
     final reasonCtrl = TextEditingController();
@@ -1514,7 +1520,7 @@ class _ResidentsManagementScreenState
     final reason = reasonCtrl.text.trim();
     reasonCtrl.dispose();
 
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mayAct(PermissionKey.residentUpdate)) return;
     try {
       final dio = ref.read(dioProvider);
       await dio.post(
@@ -1544,6 +1550,7 @@ class _ResidentsManagementScreenState
   }
 
   Future<void> _deleteResident(int id, String name) async {
+    if (!mayAct(PermissionKey.residentDelete)) return;
     final ok = await showIosConfirmDialog(
       context,
       title: 'Удалить жильца?',
@@ -1552,7 +1559,7 @@ class _ResidentsManagementScreenState
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!ok) return;
+    if (!ok || !mayAct(PermissionKey.residentDelete)) return;
 
     try {
       final dio = ref.read(dioProvider);

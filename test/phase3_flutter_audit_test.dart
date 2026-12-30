@@ -28,6 +28,7 @@ import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart' as access;
 
 class _InMemorySecureStorage extends SecureStorageService {
   String? accessToken;
@@ -218,6 +219,9 @@ void main() {
       });
     await tester.pumpWidget(ProviderScope(
       overrides: [
+        access.permissionStateProvider.overrideWith(
+          () => access.ActionRights({access.PermissionKey.userManagePermissions}),
+        ),
         dioProvider.overrideWithValue(fakeDio(adapter)),
         currentUserIdProvider.overrideWithValue(1),
       ],

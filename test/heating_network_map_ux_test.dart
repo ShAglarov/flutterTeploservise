@@ -22,6 +22,8 @@ import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_sheet.
 import 'package:teploservice_flutter/widgets/heating_network/schematic_line_mini_card.dart';
 import 'package:teploservice_flutter/services/server_manager.dart';
 
+import 'support/action_rights.dart' as access;
+
 bool _isRedHue(Color c) {
   final hsl = HSLColor.fromColor(c);
   if (hsl.saturation < 0.30) return false;
@@ -367,6 +369,9 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           syncRepositoryProvider.overrideWithValue(repo),
+          access.permissionStateProvider.overrideWith(
+            () => access.ActionRights({access.PermissionKey.heatingNetworkWrite}),
+          ),
           isOfflineProvider.overrideWithValue(true),
         ],
       );
@@ -703,6 +708,9 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           syncRepositoryProvider.overrideWithValue(repo),
+          access.permissionStateProvider.overrideWith(
+            () => access.ActionRights({access.PermissionKey.heatingNetworkWrite}),
+          ),
           isOfflineProvider.overrideWithValue(true),
         ],
       );
@@ -828,6 +836,9 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           syncRepositoryProvider.overrideWithValue(repo),
+          access.permissionStateProvider.overrideWith(
+            () => access.ActionRights({access.PermissionKey.heatingNetworkWrite}),
+          ),
           isOfflineProvider.overrideWithValue(true),
         ],
       );

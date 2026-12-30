@@ -819,7 +819,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final orgFunction = r.watch(currentOrganizationFunctionProvider);
     final hasRso = orgFunction.hasRso;
     final canAnalyze = canOpenAiAnalytics(perms, hasUk: orgFunction.hasUk, hasRso: hasRso);
-    final canChangeOrgFunction = isAdmin || isSuperadmin;
+    final canChangeOrgFunction = (perms.isLoaded && isAdmin) || isSuperadmin;
     final financeSearch = financeSearchGroup(perms, hasUk: orgFunction.hasUk);
 
     final categories = <SettingsCategory>[
@@ -4468,7 +4468,7 @@ class UserProfileScreen extends ConsumerWidget {
                           tooltip: 'Передать участки',
                         ),
                       // Матрицу прав меняет только тот, кому это разрешено.
-                      if (perms.hasPermission(PermissionKey.userManagePermissions))
+                      if (perms.allowsAction(PermissionKey.userManagePermissions))
                         _buildActionButton(
                           ctx,
                           Icons.tune_rounded,
@@ -5578,6 +5578,11 @@ class OrganizationFunctionScreen extends ConsumerStatefulWidget {
 class _OrganizationFunctionScreenState
     extends ConsumerState<OrganizationFunctionScreen> {
   bool _isUpdating = false;
+  final _openedIn = TenantService.sessionGeneration;
+
+  bool _mayChange(PermissionSnapshot rights) => widget.canChange &&
+      _openedIn == TenantService.sessionGeneration &&
+      (TenantService.isSuperadmin || (rights.isLoaded && rights.isAdmin));
 
   String _dioMessage(Object e) {
     if (e is DioException) {
@@ -5589,7 +5594,7 @@ class _OrganizationFunctionScreenState
   }
 
   Future<void> _updateCurrentOrgFunction(OrganizationFunction fn) async {
-    if (_isUpdating) return;
+    if (_isUpdating || !_mayChange(ref.read(permissionStateProvider))) return;
     setState(() => _isUpdating = true);
     final service = ref.read(organizationServiceProvider);
     final function = ref.read(currentOrganizationFunctionProvider.notifier);
@@ -5649,7 +5654,7 @@ class _OrganizationFunctionScreenState
           affected = null;
         }
       }
-      if (!mounted || !currentRequest()) return;
+      if (!mounted || !currentRequest() || !_mayChange(ref.read(permissionStateProvider))) return;
       final impacted = affected;
       setState(() => _isUpdating = false);
       final confirmed = await showDialog<bool>(
@@ -5694,6 +5699,7 @@ class _OrganizationFunctionScreenState
       );
       if (confirmed != true ||
           !currentRequest() ||
+          !_mayChange(ref.read(permissionStateProvider)) ||
           scope.org != current.id ||
           ref.read(currentOrganizationFunctionProvider) != previous) {
         return;
@@ -5733,6 +5739,8 @@ class _OrganizationFunctionScreenState
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(tenantSessionProvider);
+    final canChange = _mayChange(ref.watch(permissionStateProvider));
     final orgFunction = ref.watch(currentOrganizationFunctionProvider);
     final currentUser = ref.watch(currentUserProvider).asData?.value;
     final orgName =
@@ -5802,7 +5810,7 @@ class _OrganizationFunctionScreenState
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            widget.canChange
+                            canChange
                                 ? 'Изменение применяется мгновенно для всех сотрудников организации.'
                                 : 'Режим организации задаётся администратором или суперадмином.',
                             style: TextStyle(
@@ -5866,7 +5874,7 @@ class _OrganizationFunctionScreenState
                       descriptionColor: secondaryColor,
                       descriptionFontSize: 13.0,
                       colorResolver: _readableFunctionColor,
-                      onChanged: widget.canChange
+                      onChanged: canChange
                           ? _updateCurrentOrgFunction
                           : null,
                     ),

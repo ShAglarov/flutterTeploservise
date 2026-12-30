@@ -15,6 +15,7 @@ import 'package:teploservice_flutter/widgets/create_user_sheet.dart';
 import 'package:teploservice_flutter/widgets/resident_form_sheet.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart' as access;
 
 class _FakeRealtimeService extends Fake implements RealtimeService {
   final _msgCtrl = StreamController<Map<String, dynamic>>.broadcast();
@@ -337,6 +338,24 @@ void main() {
   });
 
   group('ResidentFormSheet UI', () {
+    Future<void> checkRevoked(WidgetTester tester, String label, FakeAdapter adapter) async {
+      final scope = ProviderScope.containerOf(tester.element(find.byType(ResidentFormSheet)));
+      final rights = scope.read(access.permissionStateProvider.notifier) as access.ActionRights;
+      final button = find.ancestor(
+        of: find.text(label),
+        matching: find.byWidgetPredicate((w) => w is FilledButton),
+      );
+      final submit = tester.widget<FilledButton>(button).onPressed!;
+      rights.change({});
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      submit();
+      await tester.pumpAndSettle();
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      rights.change({access.PermissionKey.residentCreate, access.PermissionKey.residentUpdate});
+      await tester.pumpAndSettle();
+    }
+
     testWidgets('создание жильца: единый iOS-стиль, выбор дома/квартиры, авто-Л/С, генерация пароля и POST (390×844)', (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -362,6 +381,9 @@ void main() {
       await tester.pumpWidget(ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(fakeDio(adapter)),
+          access.permissionStateProvider.overrideWith(() => access.ActionRights({
+            access.PermissionKey.residentCreate, access.PermissionKey.residentUpdate,
+          })),
         ],
         child: const MaterialApp(
           home: Scaffold(body: ResidentFormSheet()),
@@ -399,6 +421,7 @@ void main() {
       await tester.tap(find.text('кв. 10'));
       await tester.pumpAndSettle();
 
+      await checkRevoked(tester, 'Создать жильца', adapter);
       await tester.tap(find.text('Создать жильца'));
       await tester.pumpAndSettle();
 
@@ -429,6 +452,9 @@ void main() {
       await tester.pumpWidget(ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(fakeDio(adapter)),
+          access.permissionStateProvider.overrideWith(() => access.ActionRights({
+            access.PermissionKey.residentCreate, access.PermissionKey.residentUpdate,
+          })),
         ],
         child: const MaterialApp(
           home: Scaffold(
@@ -452,6 +478,8 @@ void main() {
 
       expect(find.text('Редактировать жильца'), findsOneWidget);
       await tester.enterText(find.widgetWithText(TextFormField, 'Логин *'), 'res_new');
+
+      await checkRevoked(tester, 'Сохранить изменения', adapter);
 
       // Первая попытка → 409: форма не закрывается, показывает русский баннер
       await tester.tap(find.text('Сохранить изменения'));
@@ -478,6 +506,9 @@ void main() {
       await tester.pumpWidget(ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(fakeDio(adapter)),
+          access.permissionStateProvider.overrideWith(() => access.ActionRights({
+            access.PermissionKey.residentCreate, access.PermissionKey.residentUpdate,
+          })),
         ],
         child: const MaterialApp(
           home: Scaffold(

@@ -1661,7 +1661,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     final mode = _defaultAimMode();
     final perms = ref.read(permissionStateProvider);
     final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
-    final canWriteNet = hasRso && perms.hasPermission(PermissionKey.heatingNetworkWrite);
+    final canWriteNet = hasRso && perms.allowsAction(PermissionKey.heatingNetworkWrite);
     if (initialTool == NetworkEditorTool.drawHouseBuilding || !hasRso ||
         (!canWriteNet && !perms.hasPermission(PermissionKey.boilerHouseCreate) &&
             !perms.hasPermission(PermissionKey.boilerHouseUpdate))) {
@@ -2962,7 +2962,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   }) async {
     final canWrite = ref
         .read(permissionStateProvider)
-        .hasPermission(PermissionKey.heatingNetworkWrite);
+        .allowsAction(PermissionKey.heatingNetworkWrite);
     final canCreateIncident = ref.read(canCreateIncidentProvider);
     final edState = ref.read(networkEditorProvider);
     final edCtrl = ref.read(networkEditorProvider.notifier);
@@ -3070,7 +3070,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   Future<void> _openNodeSheet(NetworkNodeModel node) async {
     final canWrite = ref
         .read(permissionStateProvider)
-        .hasPermission(PermissionKey.heatingNetworkWrite);
+        .allowsAction(PermissionKey.heatingNetworkWrite);
     final canCreateIncident = ref.read(canCreateIncidentProvider);
     final edCtrl = ref.read(networkEditorProvider.notifier);
 
@@ -3375,7 +3375,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     final showLiveNetwork = canReadTwin && _liveNetworkTelemetryOverlay;
     if (showLiveNetwork) ref.watch(mapTelemetryRefreshProvider);
     final canWriteNetwork =
-        hasRso && permState.hasPermission(PermissionKey.heatingNetworkWrite);
+        hasRso && permState.allowsAction(PermissionKey.heatingNetworkWrite);
     final canEditBoilers = hasRso && (permState.hasPermission(PermissionKey.boilerHouseCreate) ||
         permState.hasPermission(PermissionKey.boilerHouseUpdate));
     final canEditHouses = permState.hasPermission(PermissionKey.savedLocationCreate) ||

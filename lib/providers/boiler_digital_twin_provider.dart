@@ -6,6 +6,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
@@ -16,6 +17,7 @@ import '../services/realtime_service.dart';
 import '../services/telemetry_service.dart';
 import '../services/tenant_service.dart';
 import '../services/background_process_gate.dart';
+import '../services/permission_service.dart';
 import '../utils/error_message_mapper.dart';
 import 'connectivity_provider.dart';
 
@@ -343,6 +345,8 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
   StreamSubscription<Map<String, dynamic>>? _telemetrySub;
   StreamSubscription<Map<String, dynamic>>? _alertSub;
   Timer? _simTimer;
+  AppLifecycleListener? _simulationLifecycle;
+  int _simulationSession = -1;
   DateTime? _lastFrame;
   bool _polling = false;
   bool _tickPending = false;
@@ -364,7 +368,24 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     _tickPending = false;
     _lastFrame = null;
     _generation++;
+    _simulationSession = ref.watch(tenantSessionProvider);
+    ref.listen(
+      permissionStateProvider.select((rights) => rights.canRunBoilerSimulation),
+      (_, allowed) {
+        if (!allowed) _revokeSimulation();
+      },
+    );
+    final gate = ref.read(backgroundProcessGateProvider);
+    final gateChanges = gate.modeChanges.listen((mode) {
+      if (mode == BackgroundProcessMode.login || mode == BackgroundProcessMode.transitioning) {
+        _revokeSimulation();
+      } else {
+        _syncSimulation();
+      }
+    });
+    ref.onDispose(gateChanges.cancel);
     ref.listen(isOfflineProvider, (before, offline) {
+      _syncSimulation();
       if (offline) {
         ++_refreshRequest;
         final twin = state.twin;
@@ -388,6 +409,8 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     _alertSub = realtime.onBoilerTelemetryAlert.listen(_handleWsAlert);
     ref.onDispose(() {
       _disposed = true;
+      _simulationLifecycle?.dispose();
+      _simulationLifecycle = null;
       poll.cancel();
       _telemetrySub?.cancel();
       _alertSub?.cancel();
@@ -575,13 +598,38 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     refresh(scenarios: false);
   }
 
+  bool get _canSimulate =>
+      !_disposed && ref.mounted &&
+      _simulationSession == TenantService.sessionGeneration &&
+      ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed &&
+      !ref.read(isOfflineProvider) &&
+      ref.read(permissionStateProvider).canRunBoilerSimulation &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  // При паузе приложения и временной потере сети сохраняем намерение.
+  // После отзыва права или выхода нужен новый ручной запуск.
+  void _revokeSimulation() {
+    if (_disposed || !ref.mounted) return;
+    _simTimer?.cancel();
+    if (state.simulatorAutoTick) state = state.copyWith(simulatorAutoTick: false);
+  }
+
+  void _syncSimulation() {
+    if (_disposed || !ref.mounted) return;
+    if (!state.simulatorAutoTick || !_canSimulate) {
+      _simTimer?.cancel();
+    } else {
+      _ensureSimTimer();
+    }
+  }
+
   Future<void> startScenario(
     String scenarioCode, {
     bool seedHistory = true,
     int seedDays = 1,
     bool autoTick = true,
   }) async {
-    if (_disposed || state.isSubmitting) return;
+    if (!_canSimulate || state.isSubmitting) return;
     final generation = ++_generation;
     _lastFrame = null;
     _simTimer?.cancel();
@@ -603,7 +651,8 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
       await refresh();
       if (!_disposed && generation == _generation) {
         ref.read(telemetryOverviewProvider.notifier).refresh();
-        if (autoTick && state.twin?.config.activeScenarioCode == scenarioCode) {
+        if (autoTick && state.simulatorAutoTick &&
+            state.twin?.config.activeScenarioCode == scenarioCode) {
           _ensureSimTimer();
         } else if (state.simulatorAutoTick) {
           state = state.copyWith(simulatorAutoTick: false);
@@ -621,7 +670,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
   }
 
   Future<void> stopScenario() async {
-    if (_disposed || state.isSubmitting) return;
+    if (!_canSimulate || state.isSubmitting) return;
     final generation = ++_generation;
     _lastFrame = null;
     _simTimer?.cancel();
@@ -648,6 +697,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
   }
 
   void toggleAutoTick() {
+    if (_disposed || !ref.mounted || (!state.simulatorAutoTick && !_canSimulate)) return;
     final next = !state.simulatorAutoTick;
     state = state.copyWith(simulatorAutoTick: next);
     if (next) {
@@ -658,11 +708,15 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
   }
 
   void _ensureSimTimer() {
+    if (_disposed || !ref.mounted || !state.simulatorAutoTick) return;
+    _simulationLifecycle ??= AppLifecycleListener(onStateChange: (_) => _syncSimulation());
+    if (!_canSimulate || _simTimer?.isActive == true) return;
     final generation = _generation;
-    _simTimer?.cancel();
-    _simTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
-      if (_disposed || !state.simulatorAutoTick) {
-        _simTimer?.cancel();
+    _simTimer = Timer.periodic(const Duration(seconds: 5), (timer) async {
+      bool tickCurrent() => timer.isActive && generation == _generation &&
+          _canSimulate && state.simulatorAutoTick;
+      if (!tickCurrent()) {
+        timer.cancel();
         return;
       }
       final sc = state.twin?.config.activeScenarioCode;
@@ -670,7 +724,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
         _simTimer?.cancel();
         return;
       }
-      if (_tickPending || state.isSubmitting || ref.read(isOfflineProvider)) return;
+      if (_tickPending || state.isSubmitting) return;
       final session = ref;
       _tickPending = true;
       final nextTick = (state.simulatorTickIndex % 10000) + 1;
@@ -682,8 +736,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
               tickIndex: nextTick,
               seedHistory: false,
             );
-        if (_disposed || generation != _generation ||
-            !state.simulatorAutoTick || state.isSubmitting) {
+        if (!tickCurrent() || state.isSubmitting) {
           return;
         }
         if (res.activeScenarioCode != sc || res.latest?.source != 'simulator' ||
@@ -702,9 +755,9 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
           );
         }
       } catch (_) {
-        if (!_disposed && generation == _generation && state.simulatorAutoTick) {
+        if (tickCurrent()) {
           await refresh();
-          if (!_disposed && generation == _generation && state.simulatorAutoTick) {
+          if (tickCurrent()) {
             state = state.copyWith(errorMessage: 'Не удалось обновить тренажёр');
           }
         }

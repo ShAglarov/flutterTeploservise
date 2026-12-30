@@ -32,6 +32,7 @@ import 'package:teploservice_flutter/services/user_cache_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart' as access;
 
 const _uk = OrganizationFunction.uk;
 const _rso = OrganizationFunction.rso;
@@ -148,12 +149,8 @@ ProviderContainer _container(Dio dio, {bool profile = false}) {
         currentUserProvider.overrideWith(
           (_) async => APIUserResponse.fromJson(_user(_uk)),
         ),
-      permissionStateProvider.overrideWithBuild(
-        (_, _) => const PermissionSnapshot(
-          isLoaded: true,
-          isAdmin: true,
-          permissions: {'finance.cashier': true},
-        ),
+      permissionStateProvider.overrideWith(
+        () => access.ActionRights({'finance.cashier'}, admin: true),
       ),
       mapDataProvider.overrideWithBuild(
         (_, _) => MapDataState(
@@ -271,6 +268,30 @@ void main() {
       },
     );
   }
+
+  testWidgets('Суперадминистратор может менять функцию без роли администратора организации', (tester) async {
+    await TenantService.setOrganization(7, isSuperadmin: true, organizationFunction: _uk);
+    final api = _server(_uk);
+    final scope = _container(fakeDio(api));
+    (scope.read(permissionStateProvider.notifier) as access.ActionRights).change({});
+    await _choose(tester, scope, _rso);
+    await tester.tap(find.text('Изменить режим'));
+    await tester.pumpAndSettle();
+    expect(api.requests.where((r) => r.method == 'PATCH'), hasLength(1));
+    expect(scope.read(currentOrganizationFunctionProvider), _rso);
+  });
+
+  testWidgets('Понижение администратора во время подтверждения не вызывает PATCH', (tester) async {
+    final api = _server(_uk);
+    final scope = _container(fakeDio(api));
+    await _choose(tester, scope, _rso);
+    (scope.read(permissionStateProvider.notifier) as access.ActionRights).change({});
+    await tester.pump();
+    await tester.tap(find.text('Изменить режим'));
+    await tester.pumpAndSettle();
+    expect(api.requests.where((r) => r.method == 'PATCH'), isEmpty);
+    expect(scope.read(currentOrganizationFunctionProvider), _uk);
+  });
 
   for (final fail in [false, true]) {
     testWidgets('Подтверждённый PATCH, отказ локального сохранения = $fail', (

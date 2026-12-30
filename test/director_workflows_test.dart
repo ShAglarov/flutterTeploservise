@@ -147,6 +147,7 @@ class _Director {
     await open(
       t,
       const PermissionEditorScreen(userId: 42, userName: 'Анна Тестова'),
+      keys: const {PermissionKey.userRead, PermissionKey.userManagePermissions},
     );
     await _tap(t, find.text('Просмотр'));
     expect(find.text('Сохранить'), findsOneWidget);

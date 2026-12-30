@@ -23,6 +23,8 @@ import 'package:teploservice_flutter/widgets/heating_network/network_node_sheet.
 import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_mini_card.dart';
 import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_sheet.dart';
 
+import 'support/action_rights.dart' as access;
+
 void main() {
   group('3D-здания и интерактивная история редактора', () {
     const center = LatLng(42.98, 47.5);
@@ -504,6 +506,9 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           syncRepositoryProvider.overrideWithValue(repo),
+          access.permissionStateProvider.overrideWith(
+            () => access.ActionRights({access.PermissionKey.heatingNetworkWrite}),
+          ),
           isOfflineProvider.overrideWithValue(true),
         ],
       );

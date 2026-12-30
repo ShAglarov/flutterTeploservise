@@ -22,6 +22,7 @@ import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/widgets/house_document_upload_dialog.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart' as access;
 
 class _FixedPermissionNotifier extends PermissionStateNotifier {
   final PermissionSnapshot _snapshot;
@@ -342,6 +343,9 @@ void main() {
 
       await tester.pumpWidget(ProviderScope(
         overrides: [
+          access.permissionStateProvider.overrideWith(
+            () => access.ActionRights({access.PermissionKey.userManagePermissions}),
+          ),
           dioProvider.overrideWithValue(fakeDio(adapter)),
           currentUserIdProvider.overrideWithValue(1),
         ],
