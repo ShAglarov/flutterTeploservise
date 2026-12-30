@@ -2,11 +2,6 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/auth_providers.dart';
-import '../services/chat_hidden_users_service.dart';
-import '../services/saved_credentials_service.dart';
-import '../services/secure_storage_service.dart';
-import '../services/user_cache_service.dart';
-import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 
@@ -85,34 +80,10 @@ class _AccountDeletionScreenState extends ConsumerState<AccountDeletionScreen> {
     });
 
     try {
-      final cachedUser = await UserCacheService.getCachedUser();
-      final currentUsername = cachedUser?.username;
-      await ref.read(userServiceProvider).deleteMyAccount(
+      await ref.read(authProvider.notifier).deleteMyAccount(
             password: password,
             reason: _reasonCtrl.text,
           );
-      // Полная локальная очистка ключей, сохранённых логинов и настроек приватности
-      try {
-        await ref
-            .read(secureStorageServiceProvider)
-            .clearAiDataConsents()
-            .timeout(const Duration(seconds: 2));
-        await ref.read(chatHiddenUsersProvider.notifier).clearAll();
-        if (currentUsername != null && currentUsername.isNotEmpty) {
-          final savedSvc = ref.read(savedCredentialsServiceProvider);
-          final allCreds = await savedSvc
-              .getAll()
-              .timeout(const Duration(seconds: 2));
-          for (final cred in allCreds) {
-            if (cred.username == currentUsername) {
-              await savedSvc
-                  .delete(cred.serverId, cred.username)
-                  .timeout(const Duration(seconds: 2));
-            }
-          }
-        }
-      } catch (_) {}
-      await ref.read(authProvider.notifier).logout();
       if (!mounted) return;
       setState(() => _submitting = false);
       Navigator.of(context).popUntil((route) => route.isFirst);
@@ -134,6 +105,7 @@ class _AccountDeletionScreenState extends ConsumerState<AccountDeletionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(authProvider.notifier);
     final red = AppTheme.red(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;

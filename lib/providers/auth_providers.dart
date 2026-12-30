@@ -6,6 +6,9 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'connectivity_provider.dart';
 import '../models/organization_models.dart';
 import '../services/auth_service.dart';
+import '../services/chat_hidden_users_service.dart';
+import '../services/saved_credentials_service.dart';
+import '../services/server_manager.dart';
 import '../services/mobile_push_service.dart';
 import '../services/wns_push_service.dart';
 import '../services/windows_notification_service.dart';
@@ -434,10 +437,35 @@ class Auth extends _$Auth {
     }
   }
 
-  Future<void> login(String username, String password) =>
-      _changeSession(() => _login(username, password));
+  Future<void> login(
+    String username,
+    String password, {
+    ServerManagerState? server,
+    bool remember = false,
+  }) => _changeSession(() async {
+    if (state.status == AuthStatus.authenticated) return;
+    bool sameServer() {
+      if (server == null) return true;
+      final active = ref.read(serverManagerProvider).state;
+      return active.activeServer?.id == server.activeServer?.id &&
+          active.currentBaseUrl == server.currentBaseUrl;
+    }
+    if (!sameServer()) return;
+    await _login(username, password, server?.currentBaseUrl);
+    final selected = server?.activeServer;
+    if (remember && selected != null && ref.mounted &&
+        state.status == AuthStatus.authenticated && sameServer()) {
+      await ref.read(savedCredentialsServiceProvider).save(SavedCredential(
+        serverId: selected.id,
+        serverName: state.organizationName ?? selected.name,
+        baseUrl: server!.currentBaseUrl,
+        username: username,
+        password: password,
+      ));
+    }
+  });
 
-  Future<void> _login(String username, String password) async {
+  Future<void> _login(String username, String password, String? expectedUrl) async {
     if (state.status == AuthStatus.authenticated) return;
     state = AuthState(status: AuthStatus.unauthenticated, isLoading: true);
     await ref.read(tokenRefreshCoordinatorProvider).prepareLogin();
@@ -447,6 +475,12 @@ class Auth extends _$Auth {
     final offlineNow = ref.read(noNetworkInterfaceProvider) || !(await _hasNetworkInterface()) ||
         (ref.read(serverReachabilityProvider) != ServerReachability.reachable &&
             !await ref.read(serverReachabilityProvider.notifier).probeStartupFast());
+    if (expectedUrl != null && (AppConstants.baseUrl != expectedUrl ||
+        (!offlineNow && ref.read(authServiceProvider).baseUrl != expectedUrl))) {
+      state = AuthState(status: AuthStatus.unauthenticated,
+          errorMessage: 'Сервер изменился. Повторите вход.');
+      return;
+    }
     if (offlineNow) {
       final err = await _tryOfflineLogin(username, password);
       if (err != null) {
@@ -517,6 +551,92 @@ class Auth extends _$Auth {
     }
   }
 
+  Future<void> changeMyPassword({
+    required String oldPassword,
+    required String newPassword,
+  }) => _changeCredentials(
+    newPassword: newPassword,
+    submit: () => ref.read(userServiceProvider).changeMyPassword(
+      oldPassword: oldPassword, newPassword: newPassword,
+    ),
+  );
+
+  Future<void> deleteMyAccount({required String password, String? reason}) =>
+      _changeCredentials(
+        submit: () => ref.read(userServiceProvider).deleteMyAccount(
+          password: password, reason: reason,
+        ),
+      );
+
+  Future<void> _changeCredentials({
+    required Future<void> Function() submit,
+    String? newPassword,
+  }) {
+    final generation = TenantService.sessionGeneration;
+    final owner = ref.read(offlineIdentityProvider);
+    final url = AppConstants.baseUrl;
+    final manager = ref.read(serverManagerProvider);
+    final server = manager.state;
+    bool current() => ref.mounted && generation == TenantService.sessionGeneration &&
+        state.status == AuthStatus.authenticated && AppConstants.baseUrl == url &&
+        manager.state.currentBaseUrl == url &&
+        manager.state.activeServer?.id == server.activeServer?.id &&
+        owner == ref.read(offlineIdentityProvider);
+    return _changeSession(() async {
+      if (!current()) throw StateError('Сессия изменилась');
+      final vault = ref.read(offlineAuthVaultProvider);
+      final saved = ref.read(savedCredentialsServiceProvider);
+      final storage = ref.read(secureStorageServiceProvider);
+      final entry = await vault.activeEntry(
+        serverBaseUrl: url, userId: owner.user, organizationId: owner.org,
+      ).timeout(const Duration(seconds: 2), onTimeout: () => null);
+      String? verifiedName = entry?.username;
+      if (verifiedName == null) {
+        final user = UserCacheService.current ?? await UserCacheService.getCachedUser();
+        if (user != null && user.id == owner.user &&
+            (user.organizationId == null || user.organizationId == owner.org)) {
+          verifiedName = user.username;
+        }
+      }
+      final username = verifiedName?.trim();
+      if (owner.user == null || username == null || username.isEmpty) {
+        throw StateError('Не удалось подтвердить профиль. Войдите заново с подключением к сети.');
+      }
+      await vault.guardCredentialChange(
+        serverBaseUrl: url,
+        username: username,
+        submit: () {
+          if (!current()) throw StateError('Сессия изменилась');
+          return submit();
+        },
+      );
+      // Важные шаги не зависят от доступности настроек согласий или чата.
+      await Future.wait([
+        _cleanup(() => vault.changeCredentials(
+          serverBaseUrl: url, username: username,
+          userId: owner.user, organizationId: owner.org,
+          newPassword: newPassword,
+        )),
+        _cleanup(() => saved.deleteForAccount(server, username)),
+        if (newPassword == null && current()) ...[
+          _cleanup(storage.clearAiDataConsents),
+          _cleanup(storage.clearAddressMatcherCredentials),
+          _cleanup(() => ref.read(chatHiddenUsersProvider.notifier).clearAll()),
+        ],
+      ]);
+      // Уже внутри _changeSession. Повторный вызов logout ждал бы сам себя.
+      if (newPassword == null && current()) await _logout(false);
+    });
+  }
+
+  Future<void> _cleanup(Future<void> Function() clean) async {
+    try {
+      await clean().timeout(const Duration(seconds: 2));
+    } catch (_) {
+      logDebug('Не удалось завершить один из шагов локальной очистки.');
+    }
+  }
+
   Future<void> logout({bool clearOfflineVault = false}) =>
       _changeSession(() => _logout(clearOfflineVault));
 
@@ -541,9 +661,9 @@ class Auth extends _$Auth {
     );
     if (AppPlatform.isMobile || AppPlatform.isWindows) {
       if (AppPlatform.isMobile) {
-        await ref.read(workLocationServiceProvider).disconnect(remote: true);
+        await _cleanup(() => ref.read(workLocationServiceProvider).disconnect(remote: true));
       }
-      await _unregisterPush();
+      await _cleanup(_unregisterPush);
     }
     try {
       ref.read(realtimeServiceProvider).disconnect();

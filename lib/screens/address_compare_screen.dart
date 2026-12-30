@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 
 import '../management_registry/management_registry_screen.dart'
     show continueRegistryComparison, registryImportForComparison;
+import '../database/offline_identity.dart';
 import '../models/address_matcher_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
@@ -201,8 +202,27 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   bool get _canEdit => !_inRegistry || (!_sessionChanged &&
       !ref.read(isOfflineProvider) && ref.read(permissionStateProvider)
           .hasPermission(PermissionKey.savedLocationUpdate));
-  bool get _sessionChanged =>
-      _sessionGeneration != TenantService.sessionGeneration;
+  late final OfflineIdentity _owner;
+  bool _ownerChanged = false;
+  bool get _sessionChanged => !mounted || _ownerChanged ||
+      _sessionGeneration != TenantService.sessionGeneration ||
+      _owner != ref.read(offlineIdentityProvider);
+
+  void _discardCredentials() {
+    if (!mounted || _ownerChanged) return;
+    _ownerChanged = true;
+    _stopPolling();
+    for (final field in [
+      _dadataKeyCtrl, _dadataSecretCtrl, _llmKeyCtrl, _llmUrlCtrl, _llmModelCtrl,
+    ]) {
+      field.clear();
+    }
+    _savedDadataKey = _savedDadataSecret = _savedLlmKey = '';
+    _dadataConsentGranted = _llmConsentGranted = false;
+    _useDadata = _useLlm = false;
+    _activeSettingsSheetRefresh?.call();
+    setState(() {});
+  }
   List<MatcherUnmatchedReferenceItem> _unmatchedRefItems = [];
   int _unmatchedRefTotal = 0;
   bool _loadingUnmatchedRef = false;
@@ -254,6 +274,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   @override
   void initState() {
     super.initState();
+    _owner = ref.read(offlineIdentityProvider);
+    ref.listenManual(offlineIdentityProvider, (_, next) {
+      if (_owner != next) _discardCredentials();
+    });
+    ref.listenManual(tenantSessionProvider, (_, next) {
+      if (_sessionGeneration != next) _discardCredentials();
+    });
     for (final c in [
       _dadataKeyCtrl,
       _dadataSecretCtrl,
@@ -388,7 +415,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         secureStorage.getAiDataConsent('llm').catchError((_) => false),
         secureStorage.getAiDataConsent('dadata').catchError((_) => false),
       ]);
-      if (!mounted) return;
+      if (!mounted || _sessionChanged) return;
       final summary = results[0] as MatcherTemplatesSummary;
       final sessions = results[1] as List<MatcherSessionInfo>;
       final rules = results[2] as MatcherRulesData;
@@ -778,6 +805,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   // ── Запуск, опрос прогресса и открытие существующей сессии ───────────────
 
   Future<void> _startComparison() async {
+    if (_sessionChanged || _starting) return;
     if (!_source.isReady || !_reference.isReady) {
       _showSnack(
         'Выберите оба списка (файлы или базу адресов сервера)',
@@ -788,6 +816,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
 
     setState(() => _starting = true);
     try {
+      final storage = ref.read(secureStorageServiceProvider);
+      final consent = await Future.wait([
+        if (_useLlm) storage.getAiDataConsent('llm') else Future.value(false),
+        if (_useDadata) storage.getAiDataConsent('dadata') else Future.value(false),
+      ]);
+      if (!mounted || _sessionChanged) return;
+      final useLlm = _useLlm && consent[0];
+      final useDadata = _useDadata && consent[1];
       final svc = ref.read(addressMatcherServiceProvider);
       final maxCalls = int.tryParse(_maxCallsCtrl.text.trim()) ?? 200;
       final isApts = _matchMode == 'apartments';
@@ -806,21 +842,21 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           'use_learned_rules': _useLearnedRules,
           'export_color_highlight': _exportColorHighlight,
           'export_include_summary': _exportIncludeSummary,
-          'use_llm': _useLlm,
-          'use_dadata': _useDadata,
-          'llm_base_url': _llmUrlCtrl.text.trim(),
-          'llm_model': _llmModelCtrl.text.trim(),
-          if (_llmKeyCtrl.text.trim().isNotEmpty)
+          'use_llm': useLlm,
+          'use_dadata': useDadata,
+          if (useLlm) 'llm_base_url': _llmUrlCtrl.text.trim(),
+          if (useLlm) 'llm_model': _llmModelCtrl.text.trim(),
+          if (useLlm && _llmKeyCtrl.text.trim().isNotEmpty)
             'llm_api_key': _cleanKeyInput(_llmKeyCtrl.text),
-          if (_dadataKeyCtrl.text.trim().isNotEmpty)
+          if (useDadata && _dadataKeyCtrl.text.trim().isNotEmpty)
             'dadata_api_key': _cleanKeyInput(_dadataKeyCtrl.text),
-          if (_dadataSecretCtrl.text.trim().isNotEmpty)
+          if (useDadata && _dadataSecretCtrl.text.trim().isNotEmpty)
             'dadata_secret_key': _cleanKeyInput(_dadataSecretCtrl.text),
           'dadata_mode': _dadataMode,
           'max_api_calls': maxCalls.clamp(1, 10000),
         },
       );
-      if (!mounted) return;
+      if (!mounted || _sessionChanged) return;
       // Сразу закрепляем id, даже если первый запрос статуса не пройдёт.
       await _openExistingSession(MatcherSessionInfo.fromJson({
         'session_id': sessionId,
@@ -2283,6 +2319,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       _llmKeySavedLocally || _llmServerConfigured || _dadataKeysSavedLocally;
 
   Future<void> _saveDaDataCredentialsLocally() async {
+    if (!mounted || _sessionChanged) return;
     final cleanDdKey = _cleanKeyInput(_dadataKeyCtrl.text);
     final cleanDdSecret = _cleanKeyInput(_dadataSecretCtrl.text);
     final cleanMaxCalls = _maxCallsCtrl.text.trim().isEmpty
@@ -2300,7 +2337,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           dadataMode: _dadataMode,
           maxApiCalls: cleanMaxCalls,
         );
-    if (!mounted) return;
+    if (!mounted || _sessionChanged) return;
     setState(() {
       _savedDadataKey = cleanDdKey;
       _savedDadataSecret = cleanDdSecret;
@@ -2313,8 +2350,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   Future<void> _deleteDaDataKeysLocally() async {
+    if (!mounted || _sessionChanged) return;
     await ref.read(secureStorageServiceProvider).clearAddressMatcherDaDataKeys();
-    if (!mounted) return;
+    if (!mounted || _sessionChanged) return;
     _dadataKeyCtrl.clear();
     _dadataSecretCtrl.clear();
     setState(() {
@@ -2329,6 +2367,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   Future<void> _saveLlmCredentialsLocally() async {
+    if (!mounted || _sessionChanged) return;
     final cleanLlmKey = _cleanKeyInput(_llmKeyCtrl.text);
     final cleanLlmUrl = _llmUrlCtrl.text.trim();
     final cleanLlmModel = _llmModelCtrl.text.trim();
@@ -2345,7 +2384,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           llmBaseUrl: effectiveUrl,
           llmModel: effectiveModel,
         );
-    if (!mounted) return;
+    if (!mounted || _sessionChanged) return;
     setState(() {
       _savedLlmKey = cleanLlmKey;
       _savedLlmUrl = effectiveUrl;
@@ -2357,8 +2396,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   Future<void> _deleteLlmKeyLocally() async {
+    if (!mounted || _sessionChanged) return;
     await ref.read(secureStorageServiceProvider).clearAddressMatcherLlmKey();
-    if (!mounted) return;
+    if (!mounted || _sessionChanged) return;
     _llmKeyCtrl.clear();
     setState(() {
       _savedLlmKey = '';
@@ -2372,6 +2412,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   Future<void> _testLlmCredentials() async {
+    if (!mounted || _sessionChanged) return;
     if (_testingLlm) return;
     final cleanKey = _cleanKeyInput(_llmKeyCtrl.text);
     _llmKeyCtrl.text = cleanKey;
@@ -2389,7 +2430,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             llmApiKey: cleanKey,
             llmModel: _llmModelCtrl.text.trim(),
           );
-      if (!mounted) return;
+      if (!mounted || _sessionChanged) return;
       final ok = res['ok'] == true;
       final models = ((res['available_models'] as List?) ?? const [])
           .map((e) => e.toString())
@@ -2408,18 +2449,19 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             : (err.isNotEmpty ? err : 'Не удалось подключиться');
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && !_sessionChanged) {
         setState(() {
           _llmTestOk = false;
           _llmTestMessage = 'Ошибка проверки: ${_errText(e)}';
         });
       }
     } finally {
-      if (mounted) setState(() => _testingLlm = false);
+      if (mounted && !_sessionChanged) setState(() => _testingLlm = false);
     }
   }
 
   Future<void> _testDaDataCredentials() async {
+    if (!mounted || _sessionChanged) return;
     if (_testingDaData) return;
     final cleanDdKey = _cleanKeyInput(_dadataKeyCtrl.text);
     final cleanDdSecret = _cleanKeyInput(_dadataSecretCtrl.text);
@@ -2438,7 +2480,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             dadataSecretKey: cleanDdSecret,
             dadataMode: _dadataMode,
           );
-      if (!mounted) return;
+      if (!mounted || _sessionChanged) return;
       final addr = (res['result'] ?? '').toString();
       setState(() {
         _dadataTestOk = true;
@@ -2447,20 +2489,21 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             : 'Подключение DaData подтверждено ($_dadataMode)';
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && !_sessionChanged) {
         setState(() {
           _dadataTestOk = false;
           _dadataTestMessage = 'Ошибка DaData: ${_errText(e)}';
         });
       }
     } finally {
-      if (mounted) setState(() => _testingDaData = false);
+      if (mounted && !_sessionChanged) setState(() => _testingDaData = false);
     }
   }
 
   Future<void> _revokeAiConsent(String provider) async {
+    if (!mounted || _sessionChanged) return;
     await ref.read(secureStorageServiceProvider).setAiDataConsent(provider, false);
-    if (!mounted) return;
+    if (!mounted || _sessionChanged) return;
     setState(() {
       if (provider == 'dadata') {
         _dadataConsentGranted = false;
@@ -2488,6 +2531,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         heightFactor: 0.9,
         child: StatefulBuilder(
           builder: (_, setSheetState) {
+            if (!mounted || _sessionChanged) {
+              return const Center(child: Text('Сеанс изменился. Откройте настройки заново.'));
+            }
             void refreshSheet() {
               if (sheetCtx.mounted) setSheetState(() {});
             }
@@ -2714,13 +2760,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }) async {
     final sess = _session;
     final sid = sess?.sessionId;
-    if (sid == null || sess == null) return;
+    if (sid == null || sess == null || _sessionChanged ||
+        (provider != 'llm' && provider != 'dadata')) {
+      return;
+    }
 
     // App Store Review Guideline 5.1.2(i): перед первой передачей адресов
     // внешнему ИИ / DaData запрашиваем явное согласие пользователя.
     final storage = ref.read(secureStorageServiceProvider);
     final hasConsent = await storage.getAiDataConsent(provider);
-    if (!mounted) return;
+    if (!mounted || _sessionChanged) return;
     if (!hasConsent) {
       final allowed = await showAiDataConsentDialog(
         context,
@@ -2728,7 +2777,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         endpointDisplay: _llmUrlCtrl.text.trim(),
         modelName: _llmModelCtrl.text.trim(),
       );
-      if (!mounted) return;
+      if (!mounted || _sessionChanged) return;
       if (!allowed) {
         _showSnack(
           'Передача данных отменена. Локальная сверка адресов работает без ограничений.',
@@ -2736,7 +2785,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         return;
       }
       await storage.setAiDataConsent(provider, true);
-      if (!mounted) return;
+      if (!mounted || _sessionChanged) return;
       setState(() {
         if (provider == 'dadata') {
           _dadataConsentGranted = true;
@@ -2751,7 +2800,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       final stored = await ref
           .read(secureStorageServiceProvider)
           .getAddressMatcherCredentials();
-      if (!mounted) return;
+      if (!mounted || _sessionChanged) return;
       if (stored.hasLlmKey) _llmKeyCtrl.text = stored.llmApiKey;
     }
 
@@ -2771,7 +2820,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
 
     try {
       var est = await fetchEstimate(selectedScope);
-      if (!mounted) return;
+      if (!mounted || _sessionChanged) return;
       var loadingEstimate = false;
 
       final confirmed = await showDialog<bool>(
@@ -2982,21 +3031,28 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         ),
       );
 
-      if (confirmed != true || !mounted) return;
+      if (confirmed != true || !mounted || _sessionChanged) return;
+      final allowed = await storage.getAiDataConsent(provider);
+      if (!mounted || _sessionChanged || sid != _session?.sessionId) return;
+      if (!allowed) {
+        _showSnack('Согласие отозвано. Проверка не запущена.');
+        return;
+      }
+      final llm = provider == 'llm';
 
       await ref.read(addressMatcherServiceProvider).startEnrichment(
             sessionId: sid,
             provider: provider,
             scope: selectedScope,
-            llmApiKey: _cleanKeyInput(_llmKeyCtrl.text),
+            llmApiKey: llm ? _cleanKeyInput(_llmKeyCtrl.text) : null,
             llmBaseUrl: _llmUrlCtrl.text.trim(),
             llmModel: _llmModelCtrl.text.trim(),
-            dadataApiKey: _cleanKeyInput(_dadataKeyCtrl.text),
-            dadataSecretKey: _cleanKeyInput(_dadataSecretCtrl.text),
+            dadataApiKey: llm ? null : _cleanKeyInput(_dadataKeyCtrl.text),
+            dadataSecretKey: llm ? null : _cleanKeyInput(_dadataSecretCtrl.text),
             dadataMode: _dadataMode,
             maxApiCalls: maxCalls,
           );
-      _beginPollingSession(sid);
+      if (mounted && !_sessionChanged) _beginPollingSession(sid);
     } catch (e) {
       if (mounted) {
         _showSnack('Ошибка запуска: ${_errText(e)}', isError: true);
@@ -3610,6 +3666,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_sessionChanged && !_inRegistry) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Сравнение адресов')),
+        body: const Center(child: Text('Сеанс изменился. Откройте сравнение заново.')),
+      );
+    }
     // При восстановлении сети автоматически докачиваем метаданные / возобновляем опрос
     // без сброса текущего шага и выбранных настроек пользователя.
     ref.listen<bool>(isOfflineProvider, (prev, next) {

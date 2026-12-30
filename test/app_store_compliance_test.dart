@@ -4,6 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/api_models.dart';
+import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/services/user_cache_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/models/address_matcher_models.dart';
 import 'package:teploservice_flutter/providers/auth_providers.dart';
@@ -11,6 +16,8 @@ import 'package:teploservice_flutter/screens/account_deletion_screen.dart';
 import 'package:teploservice_flutter/screens/hidden_users_screen.dart';
 import 'package:teploservice_flutter/screens/legal_info_screen.dart';
 import 'package:teploservice_flutter/screens/login_screen.dart';
+import 'package:teploservice_flutter/services/auth_service.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/chat_hidden_users_service.dart';
 import 'package:teploservice_flutter/services/comment_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
@@ -53,17 +60,25 @@ class _FakeSecureStorageService extends SecureStorageService {
   }
 }
 
-class _FakeAuthNotifier extends Auth {
+class _AccountOwner extends OfflineIdentityNotifier {
+  @override
+  OfflineIdentity build() => (org: 5, user: 7, folder: 'test_5_7', suffix: '_test_7');
+}
+
+class _FakeLogoutService implements AuthService {
   bool logoutCalled = false;
 
   @override
-  AuthState build() => AuthState(status: AuthStatus.authenticated);
+  Future<void> logout() async => logoutCalled = true;
 
   @override
-  Future<void> logout({bool clearOfflineVault = false}) async {
-    logoutCalled = true;
-    state = AuthState(status: AuthStatus.unauthenticated);
-  }
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeAuthNotifier extends Auth {
+
+  @override
+  AuthState build() => AuthState(status: AuthStatus.authenticated);
 }
 
 Future<ServerManagerNotifier> _makeFakeServerManager() async {
@@ -372,6 +387,20 @@ void main() {
   });
 
   group('App Store 5.1.1(v) — Account Deletion screen', () {
+    late ServerManagerNotifier manager;
+    setUp(() async {
+      FlutterSecureStorage.setMockInitialValues({});
+      manager = await _makeFakeServerManager();
+      await UserCacheService.saveUser(APIUserResponse(
+        id: 7, organizationId: 5, username: 'operator', email: 'user@example.invalid',
+        role: UserRole.dispatcher, createdAt: '2025-01-01',
+      ));
+    });
+    tearDown(() async {
+      manager.dispose();
+      await UserCacheService.clear();
+    });
+
     testWidgets('validates password and handles last active admin error',
         (tester) async {
       final fakeUsers = _FakeDeleteUserService()
@@ -386,13 +415,17 @@ void main() {
             },
           ),
         );
-      final fakeAuth = _FakeAuthNotifier();
+      final fakeAuth = _FakeLogoutService();
 
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            dioProvider.overrideWithValue(Dio()..httpClientAdapter = _CapturingDioAdapter()),
+            serverManagerProvider.overrideWithValue(manager),
+            offlineIdentityProvider.overrideWith(_AccountOwner.new),
             userServiceProvider.overrideWithValue(fakeUsers),
-            authProvider.overrideWith(() => fakeAuth),
+            authProvider.overrideWith(_FakeAuthNotifier.new),
+            authServiceProvider.overrideWithValue(fakeAuth),
           ],
           child: MaterialApp(
             theme: AppTheme.lightTheme,
@@ -437,14 +470,18 @@ void main() {
 
     testWidgets('deletes account and logs out on success', (tester) async {
       final fakeUsers = _FakeDeleteUserService();
-      final fakeAuth = _FakeAuthNotifier();
+      final fakeAuth = _FakeLogoutService();
       final fakeStorage = _FakeSecureStorageService();
 
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            dioProvider.overrideWithValue(Dio()..httpClientAdapter = _CapturingDioAdapter()),
+            serverManagerProvider.overrideWithValue(manager),
+            offlineIdentityProvider.overrideWith(_AccountOwner.new),
             userServiceProvider.overrideWithValue(fakeUsers),
-            authProvider.overrideWith(() => fakeAuth),
+            authProvider.overrideWith(_FakeAuthNotifier.new),
+            authServiceProvider.overrideWithValue(fakeAuth),
             secureStorageServiceProvider.overrideWithValue(fakeStorage),
           ],
           child: MaterialApp(

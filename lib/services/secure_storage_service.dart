@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/offline_identity.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
 
@@ -50,11 +51,18 @@ const FlutterSecureStorage appSecureStorage = FlutterSecureStorage(
 );
 
 final secureStorageServiceProvider = Provider<SecureStorageService>((ref) {
-  return SecureStorageService();
+  return SecureStorageService(
+    matcherOwner: () => ref.read(offlineIdentityProvider).folder,
+  );
 });
 
 class SecureStorageService {
   final FlutterSecureStorage _storage = appSecureStorage;
+
+  SecureStorageService({String Function()? matcherOwner})
+      : _matcherOwner = matcherOwner ?? (() => OfflineIdentityNotifier.attachmentScope);
+
+  final String Function() _matcherOwner;
 
   /// Сквозной write-through кэш в памяти инстанса: исключает повторное чтение
   /// `flutter_secure_storage.dat` / Keychain на каждый HTTP-запрос и защищает
@@ -237,11 +245,33 @@ class SecureStorageService {
   }
 
   /// Универсальное чтение/запись секрета (используется в т.ч. OfflineAuthVault).
-  Future<String?> readSecret(String key) => _safeRead(key);
+  // Vault проверяет результат записи повторным чтением постоянного хранилища.
+  Future<String?> readSecret(String key) => readRaw(key);
 
-  Future<void> writeSecret(String key, String value) => _safeWrite(key, value);
+  Future<void> writeSecret(String key, String value) => writeRaw(key, value);
 
-  Future<void> deleteSecret(String key) => _safeDelete(key);
+  Future<void> deleteSecret(String key) => deleteRaw(key);
+
+  // folder включает фактический адрес API, организацию и сотрудника.
+  // Старые общие ключи устройства не имеют подтверждённого владельца.
+  Future<String?> _readMatcher(String key) async {
+    final owner = _matcherOwner();
+    if (owner == 'guest') return null;
+    final value = await readSecret('${key}_v2_$owner');
+    return owner == _matcherOwner() ? value : null;
+  }
+
+  Future<void> _writeMatcher(String key, String value) async {
+    final owner = _matcherOwner();
+    if (owner == 'guest') return;
+    await writeSecret('${key}_v2_$owner', value);
+  }
+
+  Future<void> _deleteMatcher(String key) async {
+    final owner = _matcherOwner();
+    if (owner == 'guest') return;
+    await deleteSecret('${key}_v2_$owner');
+  }
 
   /// Сохраняет ключи DaData / LLM в защищённое хранилище устройства (Keychain/Keystore).
   /// Переживают закрытие экрана и logout (clearAuthData их не затрагивает).
@@ -251,9 +281,9 @@ class SecureStorageService {
     Future<void> writeOrDelete(String key, String value) async {
       final v = value.trim();
       if (v.isEmpty) {
-        await _safeDelete(key);
+        await _deleteMatcher(key);
       } else {
-        await _safeWrite(key, v);
+        await _writeMatcher(key, v);
       }
     }
 
@@ -270,13 +300,13 @@ class SecureStorageService {
 
   Future<AddressMatcherApiCredentials> getAddressMatcherCredentials() async {
     final values = await Future.wait([
-      _safeRead(_matcherDadataApiKey),
-      _safeRead(_matcherDadataSecretKey),
-      _safeRead(_matcherDadataModeKey),
-      _safeRead(_matcherLlmApiKey),
-      _safeRead(_matcherLlmBaseUrlKey),
-      _safeRead(_matcherLlmModelKey),
-      _safeRead(_matcherMaxCallsKey),
+      _readMatcher(_matcherDadataApiKey),
+      _readMatcher(_matcherDadataSecretKey),
+      _readMatcher(_matcherDadataModeKey),
+      _readMatcher(_matcherLlmApiKey),
+      _readMatcher(_matcherLlmBaseUrlKey),
+      _readMatcher(_matcherLlmModelKey),
+      _readMatcher(_matcherMaxCallsKey),
     ]);
     final mode = values[2];
     return AddressMatcherApiCredentials(
@@ -300,9 +330,9 @@ class SecureStorageService {
     Future<void> writeOrDelete(String key, String value) async {
       final v = value.trim();
       if (v.isEmpty) {
-        await _safeDelete(key);
+        await _deleteMatcher(key);
       } else {
-        await _safeWrite(key, v);
+        await _writeMatcher(key, v);
       }
     }
 
@@ -317,8 +347,8 @@ class SecureStorageService {
   /// Удаляет только сохранённые ключи DaData с устройства (не трогая LLM).
   Future<void> clearAddressMatcherDaDataKeys() async {
     await Future.wait([
-      _safeDelete(_matcherDadataApiKey),
-      _safeDelete(_matcherDadataSecretKey),
+      _deleteMatcher(_matcherDadataApiKey),
+      _deleteMatcher(_matcherDadataSecretKey),
     ]);
   }
 
@@ -331,9 +361,9 @@ class SecureStorageService {
     Future<void> writeOrDelete(String key, String value) async {
       final v = value.trim();
       if (v.isEmpty) {
-        await _safeDelete(key);
+        await _deleteMatcher(key);
       } else {
-        await _safeWrite(key, v);
+        await _writeMatcher(key, v);
       }
     }
 
@@ -346,47 +376,48 @@ class SecureStorageService {
 
   /// Удаляет только сохранённый LLM API-ключ с устройства (не трогая DaData).
   Future<void> clearAddressMatcherLlmKey() async {
-    await _safeDelete(_matcherLlmApiKey);
+    await _deleteMatcher(_matcherLlmApiKey);
   }
 
   Future<void> clearAddressMatcherCredentials() async {
     await Future.wait([
-      _safeDelete(_matcherDadataApiKey),
-      _safeDelete(_matcherDadataSecretKey),
-      _safeDelete(_matcherDadataModeKey),
-      _safeDelete(_matcherLlmApiKey),
-      _safeDelete(_matcherLlmBaseUrlKey),
-      _safeDelete(_matcherLlmModelKey),
-      _safeDelete(_matcherMaxCallsKey),
+      _deleteMatcher(_matcherDadataApiKey),
+      _deleteMatcher(_matcherDadataSecretKey),
+      _deleteMatcher(_matcherDadataModeKey),
+      _deleteMatcher(_matcherLlmApiKey),
+      _deleteMatcher(_matcherLlmBaseUrlKey),
+      _deleteMatcher(_matcherLlmModelKey),
+      _deleteMatcher(_matcherMaxCallsKey),
     ]);
   }
 
-  String _aiConsentStorageKey(String provider) {
-    return provider == 'dadata'
-        ? _matcherAiConsentDadataKey
-        : _matcherAiConsentLlmKey;
-  }
+  String? _aiConsentStorageKey(String provider) => switch (provider) {
+    'dadata' => _matcherAiConsentDadataKey,
+    'llm' => _matcherAiConsentLlmKey,
+    _ => null,
+  };
 
   /// Явное согласие пользователя на передачу спорных адресов внешнему ИИ / DaData
   /// (App Store Review Guideline 5.1.2(i)).
   Future<bool> getAiDataConsent(String provider) async {
-    final v = await _safeRead(_aiConsentStorageKey(provider));
-    return v == 'granted';
+    final key = _aiConsentStorageKey(provider);
+    return key != null && await _readMatcher(key) == 'granted';
   }
 
   Future<void> setAiDataConsent(String provider, bool granted) async {
     final key = _aiConsentStorageKey(provider);
+    if (key == null) return;
     if (granted) {
-      await _safeWrite(key, 'granted');
+      await _writeMatcher(key, 'granted');
     } else {
-      await _safeDelete(key);
+      await _deleteMatcher(key);
     }
   }
 
   Future<void> clearAiDataConsents() async {
     await Future.wait([
-      _safeDelete(_matcherAiConsentLlmKey),
-      _safeDelete(_matcherAiConsentDadataKey),
+      _deleteMatcher(_matcherAiConsentLlmKey),
+      _deleteMatcher(_matcherAiConsentDadataKey),
     ]);
   }
 }
