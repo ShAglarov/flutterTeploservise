@@ -255,6 +255,7 @@ class _RecordEditorState extends State<_RecordEditor> {
         }
       }
       if (!_editing && prefill) {
+        if (type == 'director') _fill('recipient', _sources['director']);
         if (_act) {
           _fill('contractor', _sources['organization']);
         } else {
@@ -507,12 +508,14 @@ class _RecordEditorState extends State<_RecordEditor> {
   List<Widget> _sourceFields() {
     final purchase = scope.purchase;
     final houseLocked =
-        _editing ||
+        widget.existing?['house_id'] != null ||
+        widget.existing?['number'] != null ||
         widget.houseId != null ||
         widget.parent?['house_id'] != null ||
         purchase?['data']?['house_id'] != null;
     final incidentLocked =
-        _editing ||
+        widget.existing?['incident_id'] != null ||
+        widget.existing?['number'] != null ||
         widget.incidentId != null ||
         widget.parent?['incident_id'] != null ||
         purchase?['incident_id'] != null;
