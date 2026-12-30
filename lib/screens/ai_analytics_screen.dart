@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
+import '../finance/advances/assist_links.dart';
 import '../finance/finance_links.dart';
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
@@ -188,7 +189,9 @@ class AiAnalyticsScreen extends ConsumerWidget {
                         data.function.hasUk &&
                         ref.watch(currentOrganizationFunctionProvider).hasUk &&
                         FinanceAnalysisMenu.available(rights);
-                    final empty = reports.isEmpty && !canSearch && !canLocate && !canAnalyzeFinance;
+                    final advances = !all && canUseAssist(advanceMenu(ref));
+                    final empty = reports.isEmpty && !canSearch && !canLocate &&
+                        !canAnalyzeFinance && !advances;
                     final groups = <String, List<AnalysisType>>{};
                     for (final item in reports) {
                       final group = switch (item.kind) {
@@ -274,6 +277,13 @@ class AiAnalyticsScreen extends ConsumerWidget {
                                 ),
                                 onTap: () =>
                                     _ask(context, current!, settingsOnly: true),
+                              ),
+                            if (advances)
+                              FinanceLink(
+                                title: 'Подотчёт в Pulse AI',
+                                hint: 'Подсказки по доступным документам без передачи внешней модели',
+                                icon: Icons.request_quote_outlined,
+                                onTap: () => Navigator.pushNamed(context, advanceAssistantPath),
                               ),
                             if (canAnalyzeFinance)
                               const Padding(

@@ -11,6 +11,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import '../finance/advances/assist_links.dart';
+import '../finance/advances/assist_spotlight.dart';
 import '../finance/destinations.dart';
 import '../finance/finance_home.dart';
 import '../providers/cached_tile_provider.dart';
@@ -3459,6 +3461,12 @@ class MapScreenState extends ConsumerState<MapScreen>
     final tileConfig = ref.watch(resolvedMapTileSourceProvider);
 
     final offlineTiles = ref.watch(isOfflineProvider);
+    ref.listen<bool>(isOfflineProvider, (wasOffline, offline) {
+      if (wasOffline == true && !offline &&
+          ref.read(advanceMenuProvider).asData?.value.isEmpty == true) {
+        ref.invalidate(advanceMenuProvider);
+      }
+    });
     _chooseInitialArea(rawMapData, offlineTiles);
 
     return Scaffold(
@@ -4509,6 +4517,8 @@ class MapScreenState extends ConsumerState<MapScreen>
               ),
             ),
 
+          const AdvanceSpotlight(),
+
           // 6. Top-Right Floating Menu Button (скрываем в режиме конструктора, чтобы не закрывать «Выйти»)
           if (!editorState.isActive)
             Positioned(
@@ -4520,6 +4530,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                   menuRef.watch(appUpdateVersionProvider),
                   menuRef.watch(permissionStateProvider),
                   hasUk: menuRef.watch(currentOrganizationFunctionProvider).hasUk,
+                  advances: advanceMenu(menuRef).isNotEmpty,
                 ),
               ),
             ),
@@ -4925,6 +4936,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     String? updateVersion,
     PermissionSnapshot perms, {
     required bool hasUk,
+    required bool advances,
   }) {
     final entries = <MapMenuEntry>[
       MapMenuEntry(
@@ -4957,6 +4969,13 @@ class MapScreenState extends ConsumerState<MapScreen>
               ),
             );
           },
+        ),
+      if (advances)
+        MapMenuEntry(
+          icon: Icons.request_quote_outlined,
+          label: advanceTitle,
+          accentColor: Colors.teal,
+          onTap: () => Navigator.pushNamed(context, advancePath),
         ),
       if (MoneyPage.tabs(perms, hasUk: hasUk).isNotEmpty)
         MapMenuEntry(

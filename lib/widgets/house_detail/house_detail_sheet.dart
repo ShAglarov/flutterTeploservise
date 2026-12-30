@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../finance/advances/assist_links.dart';
 import '../../models/api_models.dart';
 import '../../models/boiler_house_models.dart';
 import '../../models/incident_models.dart';
@@ -905,6 +906,23 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
             houseName: loc.name,
           ),
         ),
+        if (canSearchAdvances(advanceMenu(ref)))
+          IosNavTile(
+            icon: Icons.request_quote_outlined,
+            iconColor: AppTheme.systemTeal,
+            title: 'Заявки по дому',
+            subtitle: advanceTitle,
+            onTap: () => Navigator.pushNamed(sheetCtx, advancePath,
+                arguments: {'house_id': loc.id}),
+          ),
+        if (advanceMenu(ref).contains('advance.records'))
+          IosNavTile(
+            icon: Icons.description_outlined,
+            iconColor: AppTheme.systemIndigo,
+            title: 'Акты и письма по дому',
+            onTap: () => Navigator.pushNamed(sheetCtx, advancePath,
+                arguments: {'section': 'records', 'house_id': loc.id}),
+          ),
         IosNavTile(
           icon: Icons.door_front_door_rounded,
           iconColor: AppTheme.systemTeal,

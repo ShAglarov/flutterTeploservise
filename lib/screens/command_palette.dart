@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
+import '../finance/advances/api.dart';
+import '../finance/advances/assist_links.dart';
 import '../models/boiler_house_models.dart';
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
@@ -81,6 +83,7 @@ Future<void> showOperatorPalette(
         return SettingsScreen(
           catalogBuilder: (categories) => _Palette(
             categories: categories,
+            advances: advanceMenu(ref),
             rights: rights,
             hasRso: function.hasRso,
             onHouse: onHouse,
@@ -117,6 +120,7 @@ class _Result {
 class _Palette extends ConsumerStatefulWidget {
   const _Palette({
     required this.categories,
+    required this.advances,
     required this.rights,
     required this.hasRso,
     required this.onHouse,
@@ -125,6 +129,7 @@ class _Palette extends ConsumerStatefulWidget {
   });
 
   final List<SettingsCategory> categories;
+  final Set<String> advances;
   final PermissionSnapshot rights;
   final bool hasRso;
   final ValueChanged<SavedLocationResponse> onHouse;
@@ -144,6 +149,16 @@ class _PaletteState extends ConsumerState<_Palette> {
   int _pending = 0;
   Timer? _timer;
   CancelToken? _token;
+  String _query = '';
+
+  @override
+  void didUpdateWidget(_Palette oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.advances, widget.advances) && _query.isNotEmpty) {
+      // The first keystroke can precede the server's advance grant snapshot.
+      _search(_query, resetScroll: false);
+    }
+  }
 
   @override
   void initState() {
@@ -332,11 +347,12 @@ class _PaletteState extends ConsumerState<_Palette> {
     }
   }
 
-  void _search(String raw) {
+  void _search(String raw, {bool resetScroll = true}) {
+    _query = raw;
     _timer?.cancel();
     _token?.cancel();
     final query = normalizeSettingsQuery(raw);
-    if (_list.hasClients) _list.jumpTo(0);
+    if (resetScroll && _list.hasClients) _list.jumpTo(0);
     setState(() {
       _selected = 0;
       _missing.clear();
@@ -358,6 +374,11 @@ class _PaletteState extends ConsumerState<_Palette> {
         setState(() {
           _results.addAll(_local(query, data));
           _pending = 0;
+          if (canSearchAdvances(widget.advances) &&
+              query.length <= 120 &&
+              (query.length >= 3 || int.tryParse(query) != null)) {
+            _advanceLookup(token, query);
+          }
           if (can(PermissionKey.accountRead)) {
             _lookup(token, 'ЛС', '/accounts/', {
               'search': raw.trim(),
@@ -399,6 +420,46 @@ class _PaletteState extends ConsumerState<_Palette> {
         });
       });
     });
+  }
+
+  Future<void> _advanceLookup(CancelToken token, String query) async {
+    _pending++;
+    final org = ref.read(currentOrganizationProvider);
+    try {
+      final data = await ref.read(advanceApiProvider).post('/assist/query', {
+        'mode': 'search',
+        'text': query,
+        'limit': 6,
+      });
+      if (!mounted || token.isCancelled || data['organization_id'] != org) {
+        return;
+      }
+      final rows = (data['items'] as List).whereType<Map>();
+      setState(() {
+        for (final row in rows) {
+          final id = row['purchase_id'];
+          if (id is! int || id <= 0) continue;
+          _results.add(
+            _Result(
+              row['title'],
+              'Подотчёт · ${row['hint']}',
+              Icons.request_quote_outlined,
+              (host) => Navigator.pushNamed(
+                host,
+                '$advancePath/$id',
+                arguments: {'organization_id': org},
+              ),
+            ),
+          );
+        }
+      });
+    } catch (error) {
+      if (!mounted || token.isCancelled) return;
+      if (error is AdvanceException && error.statusCode == 422) return;
+      setState(() => _missing.add('подотчёт'));
+    } finally {
+      if (mounted && !token.isCancelled) setState(() => _pending--);
+    }
   }
 
   /// Independent sources append results. A slow server must never move

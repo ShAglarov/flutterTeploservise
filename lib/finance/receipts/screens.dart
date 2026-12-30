@@ -17,6 +17,7 @@ import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/private_document_viewer.dart';
+import '../advances/assist_links.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
