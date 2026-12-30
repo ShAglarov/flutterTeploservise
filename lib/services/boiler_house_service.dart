@@ -8,6 +8,7 @@ import '../repositories/sync_repository.dart';
 import '../utils/heating_network_geometry.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
+import 'retry_interceptor.dart' show offlineShortCircuitExtraKey;
 import 'snapshot_pagination.dart';
 import 'offline_media_cache.dart';
 import 'device_id_service.dart';
@@ -265,6 +266,8 @@ class BoilerHouseService {
     invalidateAllBoilerHousesCache();
   }
 
+  /// Пакет сохраняет результат на сервере. Используется тестовым диалогом,
+  /// не вызывается при просмотре карты или подборе черновика редактора.
   Future<Map<(bool, int), BuildingFootprintDetectionResult>> detectBuildingFootprintsBatch(
     List<FootprintRequest> items, {
     bool refreshOsm = false,
@@ -309,14 +312,16 @@ class BoilerHouseService {
     return results;
   }
 
-  /// Определяет реальный контур здания (OSM) по точке на карте.
+  /// Подбирает черновик по одной точке без изменения объекта на сервере.
   /// Сначала запрашивает наш бэкенд (с серверным кэшем), при 404/недоступности
   /// бэкенда — напрямую OpenStreetMap `/api/0.6/map.json` (работает и на Web, и на Desktop/Mobile).
   Future<BuildingFootprintDetectionResult> detectBuildingFootprintAt(
     double latitude,
     double longitude, {
     String? addressHint,
+    bool Function()? isCurrent,
   }) async {
+    if (isCurrent?.call() == false) return const BuildingFootprintDetectionResult(found: false);
     try {
       final response = await _dio.get(
         '/boiler-houses/building-footprint',
@@ -332,9 +337,15 @@ class BoilerHouseService {
         );
         if (parsed.found) return parsed;
       }
-    } catch (_) {
-      // Переходим на прямой запрос к OSM Core API
+    } on DioException catch (error) {
+      if (error.type == DioExceptionType.cancel ||
+          error.requestOptions.extra[offlineShortCircuitExtraKey] == true ||
+          const {401, 403}.contains(error.response?.statusCode)) {
+        rethrow;
+      }
     }
+    // После смены объекта или отзыва прав не передаём координаты в OSM.
+    if (isCurrent?.call() == false) return const BuildingFootprintDetectionResult(found: false);
     return _detectBuildingFootprintDirectOsm(
       latitude,
       longitude,

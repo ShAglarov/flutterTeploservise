@@ -4,16 +4,23 @@ import 'package:latlong2/latlong.dart';
 
 import '../models/location_directory.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/boiler_house_service.dart';
+import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/heating_network_geometry.dart';
 
-/// Состав фиксируется при открытии. Новые дома и смена организации не
-/// расширяют список, который пользователь подтвердил перед запуском.
+/// Пакетный подбор доступен только из тестового входа MapScreenState.
+/// Список фиксируется при открытии, права проверяются перед каждой группой.
 class HouseFootprintDialog extends ConsumerStatefulWidget {
   const HouseFootprintDialog({super.key, required this.houses});
 
   final List<SavedLocationResponse> houses;
+
+  static bool canRun(PermissionSnapshot permissions) =>
+      permissions.hasPermission(PermissionKey.savedLocationRead) &&
+      permissions.allowsAction(PermissionKey.savedLocationUpdate);
 
   @override
   ConsumerState<HouseFootprintDialog> createState() =>
@@ -25,6 +32,7 @@ class _HouseFootprintDialogState extends ConsumerState<HouseFootprintDialog> {
   final _missing = <FootprintRequest>[];
   final _osm = <FootprintRequest>[];
   late final BoilerHouseService _service;
+  final _session = TenantService.sessionGeneration;
   bool _refreshOsm = false;
   bool _includeOffBalance = false;
   bool _hasOffBalance = false;
@@ -92,8 +100,13 @@ class _HouseFootprintDialogState extends ConsumerState<HouseFootprintDialog> {
     String? error;
     try {
       while (mounted && !_stopping && _processed < items.length) {
-        if (!identical(_service, ref.read(boilerHouseServiceProvider))) {
+        if (_session != TenantService.sessionGeneration ||
+            !identical(_service, ref.read(boilerHouseServiceProvider))) {
           error = 'Сеанс изменился. Подбор остановлен.';
+          break;
+        }
+        if (!HouseFootprintDialog.canRun(ref.read(permissionStateProvider))) {
+          error = 'Нет прав на изменение домов. Подбор остановлен.';
           break;
         }
         if (ref.read(isOfflineProvider)) {
