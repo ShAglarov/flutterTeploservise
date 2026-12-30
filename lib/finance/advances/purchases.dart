@@ -317,8 +317,9 @@ class _PurchasesSectionState extends State<PurchasesSection> {
     final s = scope;
     final p = s.purchase;
     if (p == null) {
-      if (!s.can('advance.create') && !s.can('advance.manage'))
+      if (!s.can('advance.create') && !s.can('advance.manage')) {
         return const SizedBox.shrink();
+      }
       final incident = s.contextData['incident_id'];
       return _Section(
         incident == null ? 'Мои заявки' : 'Инцидент № $incident',
