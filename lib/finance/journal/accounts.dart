@@ -1047,7 +1047,16 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
   Widget row(_Row data, _Records all, PermissionSnapshot access) {
     final active = data['active'] as bool;
     final details = data['details'];
-    final latest = all.where((d) => d['active'] == true).firstOrNull;
+    final later =
+        all
+            .where(
+              (p) =>
+                  p['active'] == true &&
+                  (p['through'] as String).compareTo(data['through']) > 0,
+            )
+            .toList()
+          ..sort((a, b) => (a['through'] as String).compareTo(b['through']));
+    final control = details['control'] as _Row?;
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: ExpansionTile(
@@ -1067,11 +1076,51 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
             'Закрыл · ${_staffMember(staff, data['actor_id'])} · ${_stamp(data['created_at'])}',
           ),
           Text('Основание · ${details['reason']}'),
+          if (control != null) ...[
+            const Divider(),
+            Text('Проверено · ${_stamp(control['checked_at'])}'),
+            ..._periodScope(control),
+            for (final shift in _rows(control['reviewed_shifts'])) ...[
+              Text(
+                'Смена № ${shift['shift_id']} · решение принял ${_staffMember(staff, shift['reviewer_id'])}',
+              ),
+              if (access.hasPermission('finance.read') ||
+                  access.hasPermission('finance.reconcile'))
+                TextButton(
+                  onPressed: () => _visit<void>(
+                    () => Navigator.of(context).pushNamed<void>(
+                      '/finance/shifts',
+                      arguments: shift['shift_id'],
+                    ),
+                  ),
+                  child: const JournalLabel(
+                    Icons.point_of_sale_rounded,
+                    'Открыть смену',
+                  ),
+                ),
+            ],
+            for (final move in _rows(control['carryovers'])) ...[
+              const Divider(),
+              Text(_movement(move)),
+              Text(
+                'Контроль до ${_day(move['due_date'])} · ${_staffMember(staff, move['responsible_id'])}',
+              ),
+              Text('Основание переноса · ${move['reason']}'),
+            ],
+          ],
           if (!active && details['reopened_by'] != null) ...[
             Text(
               'Открыл · ${_staffMember(staff, details['reopened_by'])} · ${_stamp(details['reopened_at'])}',
             ),
             Text('Причина · ${details['reopen_reason']}'),
+            if (details['reopened_from_id'] != null &&
+                details['reopened_from_id'] != data['id'])
+              Text('Из-за исправления итога № ${details['reopened_from_id']}'),
+            if (details['reopened_from_id'] == data['id'] &&
+                (details['dependent_period_ids'] as List).isNotEmpty)
+              Text(
+                'Вместе с итогами № ${details['dependent_period_ids'].join(', ')}',
+              ),
           ],
           const Divider(),
           const Text('Обороты включают собственные переводы.'),
@@ -1108,13 +1157,14 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
                 ),
               ),
           ],
-          if (latest?['id'] == data['id'] &&
-              access.hasPermission('finance.reopen'))
+          if (active && access.hasPermission('finance.reopen'))
             OutlinedButton(
-              onPressed: () => open<int>(_PeriodEdit(data)),
-              child: const JournalLabel(
+              onPressed: () => open<int>(_PeriodEdit(data, later)),
+              child: JournalLabel(
                 Icons.lock_open_rounded,
-                'Открыть повторно',
+                later.isEmpty
+                    ? 'Открыть повторно'
+                    : 'Открыть с зависимыми периодами',
               ),
             ),
         ],
@@ -1123,20 +1173,84 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
   }
 }
 
+String _transferKey(_Row row) =>
+    row['kind'] == 'payroll' ? 'payroll' : row['transfer_id'].toString();
+
+String _transferTitle(_Row row) => row['kind'] == 'payroll'
+    ? 'Оплата труда в пути'
+    : 'Перевод № ${row['transfer_id']}';
+
+String _movement(_Row row) => row['kind'] == 'payroll'
+    ? _transferTitle(row)
+    : '${_transferTitle(row)} · ${formatMoney(row['amount_cents'])} от ${_day(row['occurred_on'])}';
+
+List<Widget> _periodScope(_Row data) => [
+  Text('Местное время · ${data['timezone']}'),
+  Text(
+    'Счетов · ${data['account_count']}, касс · ${data['cash_count']}, смен · ${data['shift_count']}',
+  ),
+  if (data['previous_period_id'] != null)
+    Text('Предыдущий итог № ${data['previous_period_id']}'),
+  if ((data['replaces_ids'] as List).isNotEmpty)
+    Text('Пересчёт итогов № ${data['replaces_ids'].join(', ')}'),
+  for (final bank in _rows(data['bank']))
+    Text(
+      'Счёт № ${bank['account_id']} · сверено дней ${bank['matched']} из ${bank['required']}\n'
+      '${_day(bank['from'])} — ${_day(bank['through'])}\n'
+      '${bank['last_checked_at'] == null ? 'Полной сверки ещё не было' : 'Последняя сверка · ${_stamp(bank['last_checked_at'])}'}',
+    ),
+];
+
 class _PeriodEdit extends ConsumerStatefulWidget {
   final _Row? period;
-  const _PeriodEdit([this.period]);
+  final _Records dependents;
+  const _PeriodEdit([this.period, this.dependents = const []]);
   @override
   ConsumerState<_PeriodEdit> createState() => _PeriodEditState();
 }
 
 class _PeriodEditState extends _EditState<_PeriodEdit> {
+  _Row? _preview;
+  Map<int, String> _staff = {};
+  final _owners = <String, int>{};
+  bool _agreed = false;
+  String? _checkError;
+  bool _checking = false;
+  int _read = 0;
+
   bool get _reopen => widget.period != null;
+  _Records get _transfers => _rows(_preview?['transfers'] ?? const []);
+  bool get _ready =>
+      !_checking &&
+      _preview?['ready'] == true &&
+      _preview?['through'] == value('through') &&
+      _preview?['revision'] is String;
+  @override
+  bool get _allowed =>
+      !financeIsOffline(api) &&
+      (_reopen ? widget.dependents.isEmpty || _agreed : _ready);
   @override
   String get title => _reopen ? 'Открыть период повторно' : 'Закрыть период';
   @override
   bool permitted(PermissionSnapshot access) =>
       access.hasPermission(_reopen ? 'finance.reopen' : 'finance.close');
+  @override
+  String? get reviewIssue {
+    if (financeIsOffline(api)) {
+      return 'Для подтверждения подключитесь к серверу.';
+    }
+    if (!_reopen &&
+        (!_ready || _pending?.data['revision'] != _preview?['revision'])) {
+      return 'Условия закрытия изменились. Нажмите «Изменить» и проверьте период ещё раз.';
+    }
+    if (!_reopen &&
+        _rows(
+          _pending?.data['carryovers'] ?? const [],
+        ).any((item) => !_staff.containsKey(item['responsible_id']))) {
+      return 'Ответственный больше не доступен. Нажмите «Изменить» и выберите сотрудника.';
+    }
+    return null;
+  }
 
   @override
   Future<void> load() async {
@@ -1144,35 +1258,328 @@ class _PeriodEditState extends _EditState<_PeriodEdit> {
     if (!sessionActive) return;
     today = DateTime.parse(response['today']);
     fields['through'] = widget.period?['through'] ?? _iso(today);
+    if (!_reopen) await _check();
   }
 
   @override
-  List<Widget> inputs() => [
-    if (_reopen)
-      Text(
-        "Период по ${_day(value('through'))}. Текущий итог № ${widget.period!['id']} сохранится в истории.",
-      )
-    else ...[
-      dateField('through', 'Закрыть по дату включительно'),
-      const Text(
-        'Итоги по счетам будут пересчитаны по журналу. Добавить операции задним числом в закрытый период будет нельзя.',
-      ),
-    ],
-    field(
-      'reason',
-      _reopen ? 'Причина и согласование' : 'Основание и открытые вопросы',
-      limit: 1000,
-    ),
-  ];
+  Future<void> refreshLive() async {
+    if (!_reopen) await _check();
+  }
+
+  Future<void> _check([String? date]) async {
+    if (!sessionActive) return;
+    final id = ++_read;
+    setState(() {
+      if (date != null) {
+        fields['through'] = date;
+        _error = null;
+        _preview = null;
+      }
+      _checking = true;
+      _checkError = null;
+    });
+    final through = value('through');
+    try {
+      if (financeIsOffline(api)) {
+        _preview = null;
+        return;
+      }
+      final data =
+          await api.getFresh(
+                '/journal/periods/preview',
+                query: {'through': through},
+              )
+              as _Row;
+      if (!sessionActive || id != _read) return;
+      if (through != data['through']) throw const FormatException();
+      final staff = _rows(data['transfers']).isEmpty
+          ? <int, String>{}
+          : _names(_rows(await api.getFresh('/staff')));
+      if (!sessionActive || id != _read) return;
+      _preview = data;
+      _staff = staff;
+      _owners.removeWhere((_, owner) => !_staff.containsKey(owner));
+    } catch (error) {
+      if (!sessionActive || id != _read) return;
+      final status = error is DioException ? error.response?.statusCode : null;
+      _revoked = status == 401 || status == 403;
+      _preview = null;
+      _checkError = financeError(error);
+    } finally {
+      if (mounted && id == _read) setState(() => _checking = false);
+    }
+  }
 
   @override
-  _Intent prepare() => _Intent(
-    _reopen
-        ? '/journal/periods/${widget.period!['id']}/reopen'
-        : '/journal/periods/close',
-    {'reason': value('reason'), if (!_reopen) 'through': value('through')},
-    ['$title · по ${_day(value('through'))} включительно', value('reason')],
-  );
+  Future<void> _submit({bool checkOnly = false}) async {
+    await super._submit(checkOnly: checkOnly);
+    // Keep an uncertain request intact for /results. A definite refusal
+    // requires a new preview and a new confirmation, preserving typed fields.
+    if (!sessionActive ||
+        _busy ||
+        _stored ||
+        _unknown ||
+        _reopen ||
+        checkOnly ||
+        _error == null ||
+        _pending == null) {
+      return;
+    }
+    setState(() => _pending = null);
+    await _check();
+  }
+
+  Future<void> _pickDay() async {
+    final selected = await showDatePicker(
+      context: context,
+      firstDate: DateTime(1900),
+      lastDate: today,
+      initialDate: DateTime.parse(value('through')),
+      currentDate: today,
+    );
+    if (sessionActive && selected != null) await _check(_iso(selected));
+  }
+
+  Widget _problem(_Row item) {
+    final has = ref.read(permissionStateProvider).hasPermission;
+    final read = has('finance.read');
+    final shift =
+        read ||
+        has('finance.cashier') ||
+        has('finance.correct') ||
+        has('finance.reconcile');
+    final (label, argument) = switch (item['target']) {
+      'bank' when read || has('finance.reconcile') => (
+        'Сверить с банком',
+        item['resource_id'],
+      ),
+      'shifts' when shift => ('Проверить смену', item['resource_id']),
+      'payment' when shift => ('Проверить оплату', item['resource_id']),
+      'accounts' when read || has('finance.manage') => ('Кассы и счета', null),
+      'journal' when read => ('Открыть журнал', item['account_id']),
+      'payroll'
+          when const [
+            'payroll.read',
+            'payroll.pay',
+            'payroll.manage',
+          ].any(has) =>
+        ('Проверить ведомости', null),
+      _ => (null, null),
+    };
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 10,
+          children: [
+            Text(
+              item['message'],
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            if (item['day'] != null || item['account_id'] != null)
+              Text(
+                [
+                  if (item['day'] != null) _day(item['day']),
+                  if (item['account_id'] != null)
+                    'Счёт № ${item['account_id']}',
+                ].join(' · '),
+              ),
+            if (item['difference_cents'] is int &&
+                item['difference_cents'] != 0)
+              Text('Разница · ${formatMoney(item['difference_cents'])}'),
+            if (item['prior_period_id'] != null) ...[
+              Text(
+                'Поздний документ относится к итогу № ${item['prior_period_id']}. Согласуйте исправление или повторное открытие.',
+              ),
+              if (has('finance.reopen'))
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const JournalLabel(
+                    Icons.history_rounded,
+                    'Вернуться к итогам',
+                  ),
+                ),
+            ],
+            if (item['code'] == 'repair_order')
+              OutlinedButton(
+                onPressed: () => _check(item['day']),
+                child: const JournalLabel(
+                  Icons.event_repeat_rounded,
+                  'Перейти к пересчёту',
+                ),
+              ),
+            if (label != null)
+              OutlinedButton(
+                onPressed: () async {
+                  await Navigator.of(context).pushNamed(
+                    '/finance/${item['target']}',
+                    arguments: argument,
+                  );
+                  if (sessionActive) await _check();
+                },
+                child: JournalLabel(Icons.arrow_forward_rounded, label),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _transfer(_Row move) {
+    final id = _transferKey(move);
+    final end = DateTime.parse(value('through'));
+    return [
+      JournalHeading(
+        Icons.swap_horiz_rounded,
+        _movement(move),
+        hint: id == 'payroll'
+            ? 'Одно решение по организации. Не указывайте сотрудников и суммы выплат в основании.'
+            : 'На дату закрытия деньги были в пути. Кто проверит поступление и когда?',
+      ),
+      field('carry_$id', 'Причина переноса', limit: 1000),
+      KeyedSubtree(
+        key: ValueKey('owner_$id'),
+        child: choice<int>('Ответственный', _owners[id], _staff, (owner) {
+          if (owner != null) setState(() => _owners[id] = owner);
+        }),
+      ),
+      dateField(
+        'due_$id',
+        'Срок контроля',
+        first: DateTime(end.year, end.month, end.day + 1),
+        future: true,
+        optional: true,
+      ),
+    ];
+  }
+
+  @override
+  List<Widget> inputs() {
+    final data = _preview;
+    return [
+      if (financeIsOffline(api))
+        const JournalNote(
+          'Чтобы проверить и подтвердить период, подключитесь к серверу.',
+          warning: true,
+        ),
+      if (_reopen) ...[
+        Text(
+          'Период по ${_day(value('through'))}. Текущий итог № ${widget.period!['id']} сохранится в истории.',
+        ),
+        if (widget.dependents.isNotEmpty) ...[
+          const JournalNote(
+            'Откроются и следующие периоды. После исправления закройте их заново по очереди, начиная с самого раннего.',
+            warning: true,
+          ),
+          for (final period in widget.dependents)
+            Text('По ${_day(period['through'])} · итог № ${period['id']}'),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _agreed,
+            onChanged: (v) => setState(() => _agreed = v == true),
+            title: const Text(
+              'Согласовано открытие всех перечисленных периодов',
+            ),
+          ),
+        ],
+      ] else ...[
+        OutlinedButton(
+          onPressed: _pickDay,
+          child: JournalLabel(
+            Icons.calendar_today_outlined,
+            'Закрыть по ${_day(value('through'))} включительно',
+          ),
+        ),
+        if (_checking) const LinearProgressIndicator(),
+        if (_checkError != null) JournalNote(_checkError!, warning: true),
+        if (data != null) ...[
+          if (data['from'] != null) ...[
+            JournalHeading(
+              Icons.fact_check_outlined,
+              '${_day(data['from'])} — ${_day(data['through'])}',
+              hint: data['total_cents'] == null
+                  ? null
+                  : 'На конец · ${formatMoney(data['total_cents'])}',
+            ),
+            ..._periodScope(data),
+          ],
+          if (data['ready'] == false)
+            const JournalNote(
+              'Закрытие приостановлено. Устраните замечания и обновите проверку.',
+              warning: true,
+            )
+          else if (!_checking && !financeIsOffline(api))
+            JournalNote(
+              _transfers.isEmpty
+                  ? 'Проверка пройдена. После закрытия изменить период можно только через повторное открытие.'
+                  : 'Укажите основание, ответственного и срок для каждого перевода в пути.',
+            ),
+          for (final issue in _rows(data['blockers'])) _problem(issue),
+        ],
+        OutlinedButton(
+          onPressed: _checking || financeIsOffline(api) ? null : () => _check(),
+          child: const JournalLabel(Icons.refresh_rounded, 'Обновить проверку'),
+        ),
+        for (final move in _transfers) ..._transfer(move),
+      ],
+      field(
+        'reason',
+        _reopen ? 'Причина и согласование' : 'Основание закрытия',
+        limit: 1000,
+      ),
+    ];
+  }
+
+  @override
+  _Intent prepare() {
+    if (!_allowed) throw const FormatException('Проверьте условия закрытия.');
+    final carryovers = <_Row>[];
+    for (final move in _transfers) {
+      final id = _transferKey(move);
+      final due = value('due_$id');
+      if (due.compareTo(value('through')) <= 0) {
+        throw FormatException(
+          '${_transferTitle(move)}. Укажите срок контроля после даты закрытия.',
+        );
+      }
+      carryovers.add({
+        if (id == 'payroll')
+          'kind': 'payroll'
+        else
+          'transfer_id': move['transfer_id'],
+        'responsible_id': _owners[id],
+        'reason': value('carry_$id'),
+        'due_date': due,
+      });
+    }
+    return _Intent(
+      _reopen
+          ? '/journal/periods/${widget.period!['id']}/reopen'
+          : '/journal/periods/close',
+      {
+        'reason': value('reason'),
+        if (_reopen && widget.dependents.isNotEmpty)
+          'dependent_period_ids': [for (final p in widget.dependents) p['id']],
+        if (!_reopen) ...{
+          'through': value('through'),
+          'revision': _preview!['revision'],
+          'carryovers': carryovers,
+        },
+      },
+      [
+        '$title · по ${_day(value('through'))} включительно',
+        for (final period in widget.dependents)
+          'Также откроется итог № ${period['id']} по ${_day(period['through'])}',
+        if (_preview?['total_cents'] != null)
+          'На конец · ${formatMoney(_preview!['total_cents'])}',
+        for (final item in carryovers)
+          '${_transferTitle(item)} · ${_staff[item['responsible_id']]} до ${_day(item['due_date'])} · ${item['reason']}',
+        value('reason'),
+      ],
+    );
+  }
 }
 
 const _maxProofLength = 5 * 1024 * 1024;
