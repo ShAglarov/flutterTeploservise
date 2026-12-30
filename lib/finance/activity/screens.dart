@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
@@ -16,6 +17,8 @@ import '../finance_sync.dart';
 part 'data.dart';
 part 'preparation.dart';
 part 'preview.dart';
+part 'archive.dart';
+part 'evidence.dart';
 
 class ActivityReportScreen extends ConsumerWidget {
   const ActivityReportScreen({super.key});
@@ -190,7 +193,7 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
     }
   }
 
-  Future<void> _save() async {
+  Future<void> _save({int? versionId, int? number}) async {
     final data = _report;
     if (data == null || _busy || !_allowed(export: true)) return;
     setState(() {
@@ -200,10 +203,12 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
     });
     var saving = false;
     try {
-      final bytes = await widget.api.bytes(
-        '/activity/export/pdf',
-        query: {'year': data.year, 'snapshot': data.snapshot},
-      );
+      final bytes = versionId == null
+          ? await widget.api.bytes(
+              '/activity/export/pdf',
+              query: {'year': data.year, 'snapshot': data.snapshot},
+            )
+          : await widget.api.bytes('/activity/versions/$versionId/pdf');
       if (!mounted ||
           !_allowed(export: true) ||
           ModalRoute.isCurrentOf(context) != true) {
@@ -212,7 +217,8 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
       if (String.fromCharCodes(bytes.take(5)) != '%PDF-') {
         throw const FormatException();
       }
-      final name = 'ФХД_${data.org}_${data.year}.pdf';
+      final suffix = number == null ? '' : '_v$number';
+      final name = 'ФХД_${data.org}_${data.year}$suffix.pdf';
       saving = true;
       if (kIsWeb) {
         await triggerWebDownload(bytes, name, mimeType: 'application/pdf');
@@ -227,10 +233,18 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
         if (saved == null) return;
       }
       if (mounted && _allowed(export: true)) {
-        setState(() => _saved = (data.year, data.snapshot));
+        if (versionId == null) {
+          setState(() => _saved = (data.year, data.snapshot));
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(kIsWeb ? 'PDF передан браузеру.' : 'PDF сохранён.'),
+            content: Text(
+              kIsWeb
+                  ? 'PDF передан браузеру.'
+                  : number == null
+                  ? 'PDF сохранён.'
+                  : 'Архивный PDF версии № $number сохранён.',
+            ),
           ),
         );
       }
@@ -325,6 +339,19 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
                     offline: offline,
                     saved: _saved,
                     onSave: _busy || offline ? null : _save,
+                    archive: data.latestVersion == null
+                        ? null
+                        : _Archive(
+                            report: data,
+                            api: widget.api,
+                            busy: _busy,
+                            offline: offline,
+                            onRefresh: _refresh,
+                            onExport: canExport
+                                ? (id, number) =>
+                                      _save(versionId: id, number: number)
+                                : null,
+                          ),
                   ),
           ),
         ),

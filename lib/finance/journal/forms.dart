@@ -790,6 +790,8 @@ class _JournalFormState extends _EditState<JournalForm> {
   Map<int, String> _staff = {}, _houses = {};
   _Row _entry = {};
   int? _source, _destination, _sender, _recipient, _house;
+  final _sharedHouses = <int>{};
+  bool _equal = false;
   bool _transit = false, _split = false, _both = true;
   String _direction = 'unallocated';
   late String _category = (_isIncome ? _income : _expense).first;
@@ -888,7 +890,9 @@ class _JournalFormState extends _EditState<JournalForm> {
         (!_staff.containsKey(_sender) || !_staff.containsKey(_recipient))) {
       return 'Проверьте участников перевода.';
     }
-    if (_house != null && !_houses.containsKey(_house)) {
+    if (_equal
+        ? !_sharedHouses.every(_houses.containsKey)
+        : _house != null && !_houses.containsKey(_house)) {
       return 'Проверьте выбор дома.';
     }
     if (!_both && (_split || _direction == 'rso')) {
@@ -1131,7 +1135,24 @@ class _JournalFormState extends _EditState<JournalForm> {
           'Связи с домом и договором',
           hint: 'Заполните при наличии.',
         ),
-        if (_houses.isNotEmpty || _house != null)
+        if (_action == 'expense' && (_houses.length >= 2 || _equal))
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Поровну между домами'),
+            subtitle: const Text(
+              'Одно списание. Остаток по копейке получают дома с меньшими номерами в системе. Правило версии 1.',
+            ),
+            value: _equal,
+            onChanged: (v) => setState(() {
+              _equal = v;
+              if (v && _sharedHouses.isEmpty && _houses.containsKey(_house)) {
+                _sharedHouses.add(_house!);
+              }
+            }),
+          ),
+        if (_equal)
+          _houseSelection()
+        else if (_houses.isNotEmpty || _house != null)
           choice<int>(
             'Дом',
             _house,
@@ -1151,6 +1172,41 @@ class _JournalFormState extends _EditState<JournalForm> {
         field('service_period', 'Период услуги', optional: true),
       ],
     ];
+  }
+
+  Widget _houseSelection() {
+    final missing = _sharedHouses.where((id) => !_houses.containsKey(id));
+    return ExpansionTile(
+      initiallyExpanded: true,
+      tilePadding: EdgeInsets.zero,
+      title: Text('Выбрано домов · ${_sharedHouses.length}'),
+      subtitle: const Text(
+        'Отметьте от 2 до 500 домов. Доли видны перед подтверждением.',
+      ),
+      children: [
+        if (missing.isNotEmpty)
+          TextButton(
+            onPressed: () => setState(
+              () => _sharedHouses.removeWhere((id) => !_houses.containsKey(id)),
+            ),
+            child: const Text('Убрать недоступные дома'),
+          ),
+        for (final home in _houses.entries)
+          CheckboxListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: Text(home.value),
+            subtitle: Text('№ ${home.key} в системе'),
+            value: _sharedHouses.contains(home.key),
+            onChanged: (v) => setState(() {
+              if (v == true) {
+                _sharedHouses.add(home.key);
+              } else {
+                _sharedHouses.remove(home.key);
+              }
+            }),
+          ),
+      ],
+    );
   }
 
   String _change(int id, int delta) {
@@ -1253,6 +1309,26 @@ class _JournalFormState extends _EditState<JournalForm> {
         'Суммы УК и РСО должны совпадать с общей суммой',
       );
     }
+    final ids = _sharedHouses.toList()..sort();
+    if (_equal) {
+      if (ids.length < 2 ||
+          ids.length > 500 ||
+          !ids.every(_houses.containsKey)) {
+        throw const FormatException('Выберите от 2 до 500 доступных домов.');
+      }
+      if (amount < ids.length) {
+        throw const FormatException(
+          'На каждый дом нужна хотя бы одна копейка.',
+        );
+      }
+      summary.add('Поровну · версия 1 · одно списание');
+      for (final (index, id) in ids.indexed) {
+        final share =
+            amount ~/ ids.length + (index < amount % ids.length ? 1 : 0);
+        summary.add('${_houses[id]} (№ $id) · ${formatMoney(share)}');
+      }
+      summary.add('Не распределено · ${formatMoney(0)}');
+    }
     return _Intent(
       '/journal/manual',
       {
@@ -1268,7 +1344,10 @@ class _JournalFormState extends _EditState<JournalForm> {
           ],
         'counterparty': value('counterparty'),
         'reason': value('reason'),
-        if (_house != null) 'house_id': _house,
+        if (_equal)
+          'house_rule': {'method': 'equal', 'version': 1, 'house_ids': ids}
+        else if (_house != null)
+          'house_id': _house,
         if (value('incident_id').isNotEmpty)
           'incident_id': int.parse(value('incident_id')),
         for (final k in ['contract', 'service_period'])
@@ -1282,7 +1361,7 @@ class _JournalFormState extends _EditState<JournalForm> {
           'УК · ${formatMoney(cents('uk'))}    РСО · ${formatMoney(cents('rso'))}'
         else
           _directions[_direction]!,
-        if (_house != null) _houses[_house]!,
+        if (!_equal && _house != null) _houses[_house]!,
         if (value('incident_id').isNotEmpty)
           'Инцидент № ${value('incident_id')}',
         if (value('contract').isNotEmpty) 'Договор · ${value('contract')}',

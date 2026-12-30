@@ -16,6 +16,7 @@ class _Preview extends StatefulWidget {
   const _Preview(
     this.data, {
     required this.status,
+    required this.archive,
     required this.onYear,
     required this.onSource,
     required this.canExport,
@@ -26,6 +27,7 @@ class _Preview extends StatefulWidget {
 
   final _Report data;
   final Widget status;
+  final Widget? archive;
   final ValueChanged<int>? onYear;
   final ValueChanged<String>? onSource;
   final bool canExport, offline;
@@ -98,6 +100,7 @@ class _PreviewState extends State<_Preview> {
                   offline: widget.offline,
                   saved: widget.saved,
                 ),
+                ?widget.archive,
                 FinanceGuide(
                   topic: 'activity',
                   year: report.year,
@@ -256,6 +259,7 @@ class _Summary extends StatelessWidget {
           if (data.requisites.isNotEmpty) Text(data.requisites),
           Text('Сформирован ${data.updated} по времени организации.'),
         ], icon: CupertinoIcons.info_circle),
+        if (data.unallocated != null) _Evidence(data),
       ],
     );
   }
