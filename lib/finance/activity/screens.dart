@@ -1,16 +1,20 @@
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
+import '../../utils/app_theme.dart';
 import '../../utils/web_download.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
 
 part 'data.dart';
+part 'preparation.dart';
 part 'preview.dart';
 
 class ActivityReportScreen extends ConsumerWidget {
@@ -38,7 +42,28 @@ class ActivityReportScreen extends ConsumerWidget {
 
 Widget _denied() => Scaffold(
   appBar: AppBar(title: const Text('Годовой отчёт')),
-  body: const Center(child: Text('Нет доступа к финансовым отчётам.')),
+  body: const SafeArea(
+    child: Center(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.all(24),
+        child: Column(
+          children: [
+            Icon(CupertinoIcons.lock, size: 32),
+            SizedBox(height: 12),
+            Text(
+              'Нет доступа к финансовым отчётам.',
+              textAlign: TextAlign.center,
+            ),
+            SizedBox(height: 8),
+            Text(
+              'Выберите организацию с функцией УК и проверьте право на просмотр финансов.',
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    ),
+  ),
 );
 
 class _Page extends ConsumerStatefulWidget {
@@ -52,8 +77,9 @@ class _Page extends ConsumerStatefulWidget {
 }
 
 class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
-  int? _year, _defaultYear;
+  int? _year, _defaultYear, _retryYear;
   _Report? _report;
+  (int, String)? _saved;
   String? _error;
   bool _busy = false;
   bool _refreshPending = false;
@@ -116,6 +142,7 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
     if (_busy || !_allowed()) return;
     setState(() {
       _refreshPending = false;
+      _retryYear = null;
       _year = year;
       _busy = true;
       _error = null;
@@ -150,6 +177,7 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
         }
         final previous = _report;
         if (previous != null && previous.year != year) {
+          _retryYear = year;
           _year = previous.year;
           _error =
               'Не удалось открыть $year год. Показан ${previous.year} год.';
@@ -167,6 +195,7 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
     if (data == null || _busy || !_allowed(export: true)) return;
     setState(() {
       _busy = true;
+      _retryYear = null;
       _error = null;
     });
     var saving = false;
@@ -198,6 +227,7 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
         if (saved == null) return;
       }
       if (mounted && _allowed(export: true)) {
+        setState(() => _saved = (data.year, data.snapshot));
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(kIsWeb ? 'PDF передан браузеру.' : 'PDF сохранён.'),
@@ -222,11 +252,19 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
     }
   }
 
+  Future<void> _openSource(String route) async {
+    if (_busy || !_allowed()) return;
+    await Navigator.of(context).pushNamed(route);
+    // Возврат из журнала и событие от сервера могут прийти одновременно.
+    if (_allowed() && !_busy) await _refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
     watchFinance(widget.api, _refresh);
     if (_revoked) return _denied();
     final data = _report;
+    final offline = financeIsOffline(widget.api);
     final canExport = ref
         .watch(permissionStateProvider)
         .hasPermission('finance.export');
@@ -234,22 +272,13 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         FinanceSyncBar(api: widget.api),
-        if (_busy) const LinearProgressIndicator(),
+        if (_busy) const LinearProgressIndicator(semanticsLabel: 'Загрузка'),
         if (_error != null)
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              children: [
-                Text(
-                  _error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-                TextButton(
-                  onPressed: _busy ? null : () => _load(_year),
-                  child: const Text('Обновить'),
-                ),
-              ],
-            ),
+          _LoadError(
+            error: _error!,
+            offline: offline,
+            retryYear: _retryYear,
+            onRetry: () => _load(_retryYear ?? _year),
           ),
       ],
     );
@@ -263,7 +292,7 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
           IconButton(
             tooltip: 'Обновить отчёт',
             onPressed: _busy ? null : () => _load(_year),
-            icon: const Icon(Icons.refresh_rounded),
+            icon: const Icon(CupertinoIcons.refresh),
           ),
         ],
       ),
@@ -273,15 +302,29 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 840),
             child: data == null
-                ? ListView(children: [status])
+                ? ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      status,
+                      if (_busy)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 18),
+                          child: Text(
+                            'Собираем отчёт…',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                    ],
+                  )
                 : _Preview(
                     data,
                     status: status,
                     onYear: _busy ? null : _load,
+                    onSource: _busy ? null : _openSource,
                     canExport: canExport,
-                    onSave: _busy || financeIsOffline(widget.api)
-                        ? null
-                        : _save,
+                    offline: offline,
+                    saved: _saved,
+                    onSave: _busy || offline ? null : _save,
                   ),
           ),
         ),

@@ -1,14 +1,15 @@
 part of 'screens.dart';
 
 enum _View {
-  summary('Итоги'),
-  directions('Направления'),
-  houses('Дома'),
-  categories('Статьи'),
-  months('Месяцы');
+  summary('Итоги', CupertinoIcons.chart_pie),
+  months('Месяцы', CupertinoIcons.calendar),
+  categories('Статьи', CupertinoIcons.list_bullet),
+  houses('Дома', CupertinoIcons.house),
+  directions('Направления', CupertinoIcons.square_grid_2x2);
 
-  const _View(this.title);
+  const _View(this.title, this.icon);
   final String title;
+  final IconData icon;
 }
 
 class _Preview extends StatefulWidget {
@@ -16,14 +17,19 @@ class _Preview extends StatefulWidget {
     this.data, {
     required this.status,
     required this.onYear,
+    required this.onSource,
     required this.canExport,
+    required this.offline,
+    required this.saved,
     required this.onSave,
   });
 
   final _Report data;
   final Widget status;
-  final ValueChanged<int?>? onYear;
-  final bool canExport;
+  final ValueChanged<int>? onYear;
+  final ValueChanged<String>? onSource;
+  final bool canExport, offline;
+  final (int, String)? saved;
   final VoidCallback? onSave;
 
   @override
@@ -32,120 +38,176 @@ class _Preview extends StatefulWidget {
 
 class _PreviewState extends State<_Preview> {
   _View _view = _View.summary;
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final report = widget.data;
     final theme = Theme.of(context);
+    final small = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     final groups = switch (_view) {
       _View.directions => report.directions,
       _View.categories => report.categories,
       _View.months => report.months,
       _ => const <_Group>[],
     };
-    final houses = _view == _View.houses;
-    final rows = houses ? report.houses.length : groups.length;
-    return CustomScrollView(
-      slivers: [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+    final byHouse = _view == _View.houses;
+    final query = _search.text.trim().toLowerCase();
+    final houses = !byHouse || query.isEmpty
+        ? report.houses
+        : report.houses
+              .where((h) => h.label.toLowerCase().contains(query))
+              .toList();
+    final rows = byHouse ? houses.length : groups.length;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
+          SliverToBoxAdapter(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                widget.status,
-                Text(
-                  'Финансово-хозяйственная деятельность',
-                  style: theme.textTheme.titleLarge,
-                ),
                 const SizedBox(height: 8),
-                Text(report.name, style: theme.textTheme.titleMedium),
-                Text(report.period),
+                widget.status,
+                Semantics(
+                  header: true,
+                  child: Text(
+                    'Финансово-хозяйственная деятельность',
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _Preparation(
+                  report,
+                  onYear: widget.onYear,
+                  onSource: widget.onSource,
+                  onSave: widget.onSave,
+                  canExport: widget.canExport,
+                  offline: widget.offline,
+                  saved: widget.saved,
+                ),
+                FinanceGuide(
+                  topic: 'activity',
+                  year: report.year,
+                  title: 'Предпросмотр за ${report.year} год',
+                  hint: 'Сверьте начисления в разделе «Дома».',
+                  steps: const [
+                    'Выберите год по дате организации. За текущий год показаны операции по указанную дату.',
+                    'Нажмите «Проверить данные». Сверьте остатки по счетам и операции в журнале.',
+                    'В предпросмотре сравните месяцы и статьи. Раскройте «Обороты и возвраты», чтобы увидеть исходные суммы.',
+                    'Сохраните PDF и проверьте реквизиты. Подпишите файл и разместите его самостоятельно. Приложение не отправляет отчёт в ГИС ЖКХ.',
+                  ],
+                ),
                 Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
+                  spacing: 8,
                   runSpacing: 8,
                   children: [
-                    DropdownButton<int>(
-                      value: report.year,
-                      menuMaxHeight: 360,
-                      items: [
-                        for (var year = report.lastYear; year >= 1900; year--)
-                          DropdownMenuItem(
-                            value: year,
-                            child: Text('$year год'),
-                          ),
-                      ],
-                      onChanged: widget.onYear,
-                    ),
-                    if (widget.canExport)
-                      FilledButton.icon(
-                        onPressed: widget.onSave,
-                        icon: const Icon(Icons.picture_as_pdf_outlined),
-                        label: const Text('Сохранить PDF'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  report.complete
-                      ? 'Полная кассовая история'
-                      : 'Неполная кассовая история',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: report.complete
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.error,
-                  ),
-                ),
-                for (final warning in report.warnings)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(warning, style: theme.textTheme.bodySmall),
-                  ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  children: [
                     for (final view in _View.values)
-                      ChoiceChip(
-                        label: Text(view.title),
-                        showCheckmark: false,
+                      Semantics(
                         selected: _view == view,
-                        onSelected: (_) => setState(() => _view = view),
+                        child: _Action(
+                          label: view.title,
+                          icon: view.icon,
+                          primary: _view == view,
+                          onPressed: () => setState(() => _view = view),
+                        ),
                       ),
                   ],
                 ),
-                if (houses || _view == _View.directions)
-                  Text(
-                    'Оплата труда входит в общие расходы организации. По домам и направлениям её не распределяем.',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                if (_view != _View.summary)
-                  Text(
-                    rows == 0
-                        ? 'За период нет данных.'
-                        : 'Суммы после возвратов. Каждая группа учитывает только свою долю движения.',
-                    style: theme.textTheme.bodySmall,
-                  ),
+                if (_view != _View.summary) ...[
+                  const SizedBox(height: 10),
+                  if (byHouse || _view == _View.directions)
+                    Text(
+                      'Оплата труда входит в общие расходы организации. По домам и направлениям её не распределяем.',
+                      style: small,
+                    ),
+                  if (rows > 0)
+                    Text(switch (_view) {
+                      _View.houses =>
+                        'У каждого дома своя доля операции. Начисления показаны отдельно.',
+                      _View.directions =>
+                        'В каждом направлении учтена только его доля после возвратов.',
+                      _View.months =>
+                        'Поступления и выплаты за вычетом возвратов могут быть отрицательными.',
+                      _ => 'Суммы по статьям уже учитывают возвраты.',
+                    }, style: small),
+                  if (byHouse &&
+                      (report.houses.length > 1 ||
+                          _search.text.isNotEmpty)) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _search,
+                      textInputAction: TextInputAction.search,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        labelText: 'Найти дом',
+                        prefixIcon: const Icon(CupertinoIcons.search),
+                        suffixIcon: _search.text.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: 'Очистить поиск',
+                                icon: const Icon(
+                                  CupertinoIcons.xmark_circle_fill,
+                                ),
+                                onPressed: () => setState(_search.clear),
+                              ),
+                      ),
+                    ),
+                    if (query.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          'Поиск действует только в предпросмотре.',
+                          style: small,
+                        ),
+                      ),
+                  ],
+                  if (rows == 0)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      child: Text(
+                        byHouse && query.isNotEmpty
+                            ? 'Дом не найден. Попробуйте часть адреса.'
+                            : 'За период нет данных. Проверьте год и журнал операций.',
+                      ),
+                    ),
+                ],
+                const SizedBox(height: 6),
+                if (_view == _View.summary) _Summary(report),
               ],
             ),
           ),
-        ),
-        if (_view == _View.summary)
-          SliverToBoxAdapter(child: _Summary(report))
-        else
-          SliverList.builder(
-            key: ValueKey(_view),
-            itemCount: rows,
-            itemBuilder: (_, index) {
-              if (houses) return _HouseCard(report.houses[index]);
-              final group = groups[index];
-              return _Panel(group.label, _flows(group));
-            },
-          ),
-        const SliverToBoxAdapter(child: SizedBox(height: 24)),
-      ],
+          if (_view != _View.summary)
+            SliverList.builder(
+              key: ValueKey((_view, report.year)),
+              itemCount: rows,
+              itemBuilder: (_, index) {
+                if (byHouse) {
+                  final house = houses[index];
+                  return _HouseCard(
+                    house,
+                    key: ValueKey(house.id ?? house.label),
+                  );
+                }
+                final group = groups[index];
+                return _Panel(group.label, _flows(group), icon: _view.icon);
+              },
+            ),
+          const SliverToBoxAdapter(child: SizedBox(height: 24)),
+        ],
+      ),
     );
   }
 }
@@ -156,37 +218,44 @@ class _Summary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final small = Theme.of(context).textTheme.bodySmall;
+    final theme = Theme.of(context);
+    final small = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     return Column(
       children: [
         _Panel('Движение денег', [
-          const Text(
-            'Кассовый метод. Поступления и выплаты показаны после возвратов. Изменение денег не является бухгалтерской прибылью.',
+          Text(
+            'Кассовый метод. Поступления и выплаты указаны после возвратов. Изменение денег не является бухгалтерской прибылью.',
+            style: small,
           ),
           if (!data.hasMovements) const Text('За период нет движений.'),
           const Divider(),
           ..._flows(data.totals, summary: true),
-        ]),
+        ], icon: CupertinoIcons.arrow_right_arrow_left),
         _Panel('Остатки организации и сверка', [
           _Amount('На начало периода', data.opening),
-          _Amount('Старт новых счетов', data.added),
+          _Amount('Начальные остатки новых счетов', data.added),
           _Amount('Изменение с переводами', data.totals.change),
           const Divider(),
           _Amount('На конец периода', data.closing, strong: true),
-          _Amount('Расхождение на сегодня', data.difference),
+          _Amount('Расхождение на дату сверки', data.difference),
           Text(
-            'Сравниваем текущий остаток с расчётом за всю историю счетов.',
+            data.hasMismatch
+                ? 'Сверьте операции и выписки по каждому счёту, даже если общий итог совпал.'
+                : 'Сверка охватывает всю историю счетов по дату формирования отчёта.',
             style: small,
           ),
-        ]),
+        ], icon: CupertinoIcons.creditcard),
         _Panel('Начисления', [
-          _Amount('По платёжным документам', data.accrued),
+          _Amount('По платёжным документам', data.accrued, strong: true),
+          Text('Начисления не прибавляются к поступлениям.', style: small),
           Text(data.accrualNote, style: small),
-        ]),
+        ], icon: CupertinoIcons.doc_text),
         _Panel('Сведения об отчёте', [
           if (data.requisites.isNotEmpty) Text(data.requisites),
           Text('Сформирован ${data.updated} по времени организации.'),
-        ]),
+        ], icon: CupertinoIcons.info_circle),
       ],
     );
   }
@@ -215,7 +284,7 @@ List<Widget> _flows(_Flow flow, {bool summary = false}) => [
 ];
 
 class _HouseCard extends StatelessWidget {
-  const _HouseCard(this.house);
+  const _HouseCard(this.house, {super.key});
   final _House house;
 
   @override
@@ -264,24 +333,39 @@ class _HouseCard extends StatelessWidget {
             ],
           ],
         ),
-  ]);
+  ], icon: CupertinoIcons.house);
 }
 
 class _Panel extends StatelessWidget {
-  const _Panel(this.title, this.children);
+  const _Panel(this.title, this.children, {required this.icon});
   final String title;
   final List<Widget> children;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+    margin: const EdgeInsets.symmetric(vertical: 6),
     child: Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
+          Row(
+            children: [
+              Icon(icon, size: 20, color: AppTheme.accent(context)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           ...children,
         ],
       ),
@@ -298,7 +382,7 @@ class _Amount extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 5),
+    padding: const EdgeInsets.symmetric(vertical: 6),
     child: SizedBox(
       width: double.infinity,
       child: Wrap(
@@ -306,10 +390,16 @@ class _Amount extends StatelessWidget {
         alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Text(label),
+          Text(
+            label,
+            style: strong ? Theme.of(context).textTheme.titleSmall : null,
+          ),
           Text(
             cents == null ? 'Нет данных' : formatMoney(cents!),
             style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+              color: cents == null
+                  ? Theme.of(context).colorScheme.onSurfaceVariant
+                  : null,
               fontFeatures: const [FontFeature.tabularFigures()],
               fontWeight: strong ? FontWeight.bold : FontWeight.w500,
             ),
