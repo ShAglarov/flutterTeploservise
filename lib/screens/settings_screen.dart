@@ -33,6 +33,7 @@ import '../services/user_service.dart';
 import '../services/avatar_cache_service.dart';
 import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
+import '../services/sber_connection_service.dart';
 import '../services/tenant_service.dart';
 import '../services/full_dump_service.dart';
 import '../services/installer_downloads.dart';
@@ -68,6 +69,7 @@ import 'profile_screen.dart';
 import 'vpn_help_screen.dart';
 import 'payment_documents_screen.dart';
 import 'qr_payments/review_screen.dart';
+import 'qr_payments/sber_connection_screen.dart';
 import 'off_balance_screen.dart';
 import 'data_import_screen.dart';
 import 'import_center/import_center_screen.dart';
@@ -1014,6 +1016,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ],
                 page: const PaymentDocumentsScreen(),
               ),
+              if (canManageSber(perms, hasUk: orgFunction.hasUk))
+                SettingsEntry(
+                  id: 'sber_connection',
+                  title: 'СберБизнес API',
+                  subtitle: 'Подключить выписку для автоматического учёта оплат по QR',
+                  icon: Icons.account_balance_outlined,
+                  iconColor: Colors.teal,
+                  keywords: const [
+                    'Сбербанк', 'Сбер Бизнес', 'Sber', 'API', 'банк', 'QR',
+                    'сверка', 'выписка', 'подключение', 'сертификат', 'токен',
+                  ],
+                  page: const SberConnectionScreen(),
+                ),
               if (perms.canReviewQrPayments(hasUk: orgFunction.hasUk))
                 SettingsEntry(
                   id: 'qr_payments_review',

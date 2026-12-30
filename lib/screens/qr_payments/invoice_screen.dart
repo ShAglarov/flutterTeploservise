@@ -8,6 +8,7 @@ import '../../services/qr_payments_service.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
 import '../../widgets/bank_qr_image.dart';
+import 'qr_guidance.dart';
 
 /// Opening or refreshing this screen is read-only. Issuing a payment request
 /// never records money, and only a paid server response refreshes the cashier.
@@ -19,12 +20,14 @@ class QrInvoiceScreen extends ConsumerStatefulWidget {
     required this.account,
     required this.debtKopecks,
     required this.onPaid,
+    this.onReceipt,
   });
   final int documentId;
   final int accountId;
   final String account;
   final int debtKopecks;
   final VoidCallback onPaid;
+  final VoidCallback? onReceipt;
 
   @override
   ConsumerState<QrInvoiceScreen> createState() => _QrInvoiceScreenState();
@@ -35,6 +38,7 @@ class _QrInvoiceScreenState extends ConsumerState<QrInvoiceScreen> {
   late final AppLifecycleListener _lifecycle;
   QrInvoice? _invoice;
   String? _error;
+  bool _bankDisconnected = false;
   Timer? _timer;
   bool _busy = false;
   bool _active = true;
@@ -87,6 +91,7 @@ class _QrInvoiceScreenState extends ConsumerState<QrInvoiceScreen> {
       setState(() {
         _invoice = invoice;
         _error = null;
+        _bankDisconnected = false;
       });
       if (invoice?.status == InvoiceStatus.paid &&
           _notified != invoice!.reference) {
@@ -101,7 +106,10 @@ class _QrInvoiceScreenState extends ConsumerState<QrInvoiceScreen> {
     } catch (e) {
       // Do not display a stale code after a rejected request or lost response.
       if (!_valid) return;
-      setState(() => _error = qrFailure(e));
+      setState(() {
+        _bankDisconnected = isQrBankDisconnected(e);
+        _error = qrFailure(e);
+      });
       if (_active &&
           !issue &&
           isNetworkError(e) &&
@@ -151,7 +159,25 @@ class _QrInvoiceScreenState extends ConsumerState<QrInvoiceScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (_busy) const LinearProgressIndicator(),
-                  if (warning != null)
+                  if (valid && !offline && _bankDisconnected)
+                    QrBankNotice(
+                      onSettingsClosed: _load,
+                      hasDebt: hasDebt,
+                      hasInvoice: _invoice != null,
+                      onReceipt: _busy || widget.onReceipt == null
+                          ? null
+                          : () {
+                              if (_valid &&
+                                  !ref.read(isOfflineProvider) &&
+                                  _bankDisconnected &&
+                                  !_busy &&
+                                  hasDebt &&
+                                  _invoice == null) {
+                                widget.onReceipt!();
+                              }
+                            },
+                    )
+                  else if (warning != null)
                     Text(
                       warning,
                       style: TextStyle(color: theme.colorScheme.error),
@@ -225,7 +251,7 @@ class _QrInvoiceScreenState extends ConsumerState<QrInvoiceScreen> {
                     const SizedBox(height: 10),
                     Text(switch (invoice?.status) {
                       InvoiceStatus.pending =>
-                        'Отсканируйте код в приложении банка. Сохраните сумму и назначение платежа. Если уже отправили перевод, не платите повторно. Статус обновляется автоматически.',
+                        'Отсканируйте код в приложении банка. Проверьте получателя, сохраните сумму и назначение, затем подтвердите перевод. Если уже оплатили, дождитесь обновления статуса.',
                       InvoiceStatus.paid =>
                         'Банк подтвердил перевод${invoice!.bookedOn == null ? '' : ' ${formatDateRu(invoice.bookedOn)}'}. Повторная оплата не нужна.',
                       InvoiceStatus.review =>

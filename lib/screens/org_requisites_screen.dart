@@ -4,6 +4,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/permission_service.dart';
+import '../services/sber_connection_service.dart';
+import '../services/tenant_service.dart';
+import 'qr_payments/sber_connection_screen.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
@@ -637,6 +641,27 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
               ),
             ),
           ],
+
+          if (isDefault || _items.length == 1)
+            Consumer(
+              builder: (context, ref, _) {
+                final rights = ref.watch(permissionStateProvider);
+                final mode = ref.watch(currentOrganizationFunctionProvider);
+                if (!canManageSber(rights, hasUk: mode.hasUk)) {
+                  return const SizedBox.shrink();
+                }
+                return TextButton.icon(
+                  onPressed: () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const SberConnectionScreen(),
+                    ),
+                  ),
+                  icon: const Icon(Icons.account_balance_outlined),
+                  label: const Text('СберБизнес API'),
+                );
+              },
+            ),
 
           // Руководитель, телефон, адрес
           if (contactRows.isNotEmpty) ...[
