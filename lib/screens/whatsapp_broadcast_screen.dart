@@ -919,6 +919,7 @@ class _WhatsappBroadcastScreenState
 
   int _versionRecipients = 0;
   Future<void> _loadRecipients({bool silent = false, WhatsappDraft? review}) async {
+    if (!silent) _searchDebounce?.cancel();
     final version = ++_versionRecipients;
     if (_restricted) _audienceRevision.value++;
     if (!_currentOwner || !_canReadRecipients ||
@@ -2322,6 +2323,7 @@ class _WhatsappBroadcastScreenState
 
   int _versionMonthlyReport = 0;
   Future<void> _loadMonthlyReport({bool silent = false}) async {
+    if (!silent) _monthlySearchDebounce?.cancel();
     final version = ++_versionMonthlyReport;
     if (!silent) {
       setState(() {

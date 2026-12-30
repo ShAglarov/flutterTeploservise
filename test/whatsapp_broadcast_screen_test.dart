@@ -905,6 +905,74 @@ void main() {
     },
   );
 
+  for (final monthly in [false, true]) {
+    final path = monthly ? '/whatsapp/monthly-report' : '/whatsapp/recipients';
+    testWidgets('Очистка поиска WhatsApp вызывает одну загрузку $path', (tester) async {
+      tester.view.physicalSize = const Size(1280, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.endsWith('/whatsapp/session/status')) {
+          return {'org_id': '1', 'status': 'ready'};
+        }
+        if (opts.path.contains('/boiler-houses/') || opts.path.contains('/locations/')) {
+          return const [];
+        }
+        if (opts.path.endsWith('/whatsapp/monthly-report')) {
+          return {
+            'month': opts.queryParameters['month'], 'month_label': 'Декабрь',
+            'items': const [], 'total': 0, 'summary': const {},
+          };
+        }
+        return {'items': const [], 'total': 0};
+      });
+      final dio = Dio()..httpClientAdapter = adapter;
+      addTearDown(dio.close);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+        ],
+        child: MaterialApp(theme: AppTheme.lightTheme, home: const WhatsappBroadcastScreen()),
+      ));
+      await tester.pumpAndSettle();
+      if (monthly) {
+        await tester.tap(find.text('По месяцам'));
+        await tester.pumpAndSettle();
+      }
+      final field = find.byWidgetPredicate((w) =>
+          w is TextField && w.decoration?.hintText?.startsWith('Поиск') == true);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, 'подвал');
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      final calls = adapter.requests.where((r) => r.path.endsWith(path));
+      expect(calls.last.queryParameters['search'], 'подвал');
+      final before = calls.length;
+      await tester.tap(find.byTooltip('Очистить'));
+      await tester.pump();
+      await tester.pump(Duration.zero);
+      expect(calls.length, before + 1);
+      expect(calls.last.queryParameters.containsKey('search'), isFalse);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(calls.length, before + 1);
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+
+      // Второй запрос ещё не успел уйти. Его таймер тоже снимается.
+      await tester.enterText(field, 'этаж');
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(calls.length, before + 1);
+      await tester.tap(find.byTooltip('Очистить'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(calls.length, before + 2);
+      expect(calls.last.queryParameters.containsKey('search'), isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'WhatsappBroadcastScreen: бейдж «Получал в этом мес.», фильтр и вкладка «По месяцам»',
     (tester) async {
