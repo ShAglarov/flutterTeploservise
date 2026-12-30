@@ -431,19 +431,28 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport>
                           key: const ValueKey('purchase-controls'),
                           child: _Panel(
                             children: [
-                              Text('Обновлено ${page.stamp}'),
+                              _SectionTitle(
+                                widget.report.organisation,
+                                Icons.shopping_bag_outlined,
+                              ),
+                              Text(
+                                'Обновлено ${page.stamp}',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              const SizedBox(height: 12),
                               Wrap(
                                 spacing: 8,
+                                runSpacing: 8,
                                 children: [
-                                  TextButton.icon(
-                                    icon: const Icon(Icons.date_range_outlined),
-                                    onPressed: _busy
-                                        ? null
-                                        : () => _calendar(page),
-                                    label: Text(_period(page.start, page.end)),
+                                  _Action(
+                                    _period(page.start, page.end),
+                                    _busy ? null : () => _calendar(page),
+                                    icon: Icons.date_range_outlined,
+                                    hint: 'Задать период закупок',
                                   ),
-                                  TextButton(
-                                    onPressed: _busy
+                                  _Action(
+                                    'Текущий месяц',
+                                    _busy
                                         ? null
                                         : () => _load({
                                             ..._query,
@@ -455,11 +464,11 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport>
                                             ),
                                             'to_date': _iso(page.today),
                                           }),
-                                    child: const Text('Текущий месяц'),
+                                    icon: Icons.today_rounded,
                                   ),
                                 ],
                               ),
-                              const Text(
+                              const _Hint(
                                 'По дате покупки. До покупки используется дата создания заявки.',
                               ),
                               if (_query.containsKey('house_id'))
@@ -485,13 +494,18 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport>
                         SliverToBoxAdapter(
                           child: _Panel(
                             title: 'Доступные заявки · ${page.count}',
+                            icon: Icons.analytics_outlined,
                             children: [
                               if (page.count == 0)
                                 const Text(
-                                  'Нет заявок за выбранный период с этими фильтрами.',
+                                  'Нет заявок за выбранный период с этими фильтрами. Увеличьте период или снимите фильтры.',
                                 )
                               else ...[
                                 Text('Совершено покупок · ${page.actualCount}'),
+                                if (page.actualCount > 0)
+                                  const _Hint(
+                                    'Для расчёта отклонения сравниваем факт до возвратов со сметой совершённых покупок.',
+                                  ),
                                 _PurchaseAmounts(page.totals, total: true),
                               ],
                             ],
@@ -509,12 +523,17 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport>
                         ),
                         if (page.rows.length < page.count)
                           SliverToBoxAdapter(
-                            child: TextButton(
-                              onPressed: _busy
-                                  ? null
-                                  : () => _load(_query, append: true),
-                              child: Text(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              child: _Action(
                                 'Показать ещё · ${page.rows.length} из ${page.count}',
+                                _busy
+                                    ? null
+                                    : () => _load(_query, append: true),
+                                icon: Icons.expand_more_rounded,
                               ),
                             ),
                           ),
@@ -575,6 +594,7 @@ class _PurchaseFiltersState extends State<_PurchaseFilters> {
     final options = widget.page.options;
     return ExpansionTile(
       title: const Text('Фильтры закупок'),
+      leading: Icon(Icons.tune_rounded, color: _accent(context)),
       subtitle: _updated
           ? const Text(
               'Данные закупок обновились. Введённые фильтры сохранены.',
@@ -594,6 +614,7 @@ class _PurchaseFiltersState extends State<_PurchaseFilters> {
                 maxLength: 120,
                 decoration: const InputDecoration(
                   labelText: 'Поиск по заявкам',
+                  prefixIcon: Icon(Icons.search_rounded),
                   helperText: 'Номер, название, адрес или поставщик',
                   helperMaxLines: 3,
                   counterText: '',
@@ -605,6 +626,9 @@ class _PurchaseFiltersState extends State<_PurchaseFilters> {
                 initialValue: _draft['incident_id']?.toString(),
                 decoration: const InputDecoration(
                   labelText: '№ инцидента',
+                  helperText: 'Только цифры из карточки инцидента',
+                  helperMaxLines: 3,
+                  prefixIcon: Icon(Icons.tag_rounded),
                   errorMaxLines: 2,
                 ),
                 keyboardType: TextInputType.number,
@@ -628,28 +652,35 @@ class _PurchaseFiltersState extends State<_PurchaseFilters> {
               }.entries)
                 _Pick(
                   field.value,
+                  hint: field.key == 'comparison'
+                      ? 'Выберите экономию, перерасход или заявки без покупки.'
+                      : 'Показывает заявки на выбранном этапе согласования и покупки.',
                   options: options[field.key]!,
                   selected: _draft[field.key],
                   change: (key) => setState(() => _set(field.key, key)),
                 ),
               Wrap(
-                spacing: 8,
+                spacing: 10,
+                runSpacing: 8,
                 children: [
-                  TextButton(
-                    onPressed: widget.apply == null
+                  _Action(
+                    'Сбросить',
+                    widget.apply == null
                         ? null
                         : () => widget.apply!(widget.page.dates),
-                    child: const Text('Сбросить'),
+                    icon: Icons.restart_alt_rounded,
                   ),
-                  FilledButton(
-                    onPressed: widget.apply == null
+                  _Action(
+                    'Применить',
+                    widget.apply == null
                         ? null
                         : () {
                             if (_form.currentState!.validate()) {
                               widget.apply!({..._draft});
                             }
                           },
-                    child: const Text('Применить'),
+                    icon: Icons.check_rounded,
+                    primary: true,
                   ),
                 ],
               ),
@@ -702,6 +733,15 @@ class _PurchaseAmounts extends StatelessWidget {
                 ? 'Перерасход'
                 : 'В пределах сметы',
             variance.abs(),
+            strong: true,
+            colour: variance == 0
+                ? _accent(context)
+                : _flowColour(context, variance < 0),
+            icon: variance == 0
+                ? Icons.check_rounded
+                : variance < 0
+                ? Icons.savings_outlined
+                : Icons.trending_up_rounded,
           ),
           if (total || values['refunded_cents'] > 0)
             _Amount('Получено возвратов', values['refunded_cents']),
@@ -734,7 +774,12 @@ class _PurchaseDetails extends StatelessWidget {
         Text('Инцидент № ${row['incident_id']} · Версия ${row['revision']}'),
         if (row['address'].isNotEmpty) Text(row['address']),
         if (row['supplier'].isNotEmpty) Text(row['supplier']),
-        TextButton(onPressed: open, child: const Text('Решение и версии цен')),
+        _Action(
+          'Решение и версии цен',
+          open,
+          icon: Icons.open_in_new_rounded,
+          hint: 'Открыть карточку закупки и решения по смете',
+        ),
       ],
     );
     final amounts = _PurchaseAmounts(row);
@@ -754,6 +799,7 @@ class _PurchaseDetails extends StatelessWidget {
           )
         else ...[
           info,
+          const Divider(height: 20),
           amounts,
         ],
       ],
