@@ -203,16 +203,23 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
       [
         _Fact('Сумма связи', formatMoney(link['amount_cents'])),
         if (_present(link['reason'])) Text(link['reason']),
-        if (_present(link['detached_reason'])) Text(link['detached_reason']),
+        if (_present(link['detached_reason']))
+          _Fact('Основание снятия', link['detached_reason']),
+        if (active && session.reconcile && session.correct)
+          const _Cue(
+            '«Разделить пару» снимает связь. Сумма в журнале сохранится.',
+            icon: Icons.link_off_rounded,
+          ),
         if (link['entry_source'] == 'bank' && link['can_reverse'] == false)
           const Text('Исправление доступно в разделе закупок.'),
         Wrap(
           spacing: 8,
+          runSpacing: 8,
           children: [
             if (session.read)
               TextButton(
                 onPressed: () => _entry(id),
-                child: const Text('Журнал'),
+                child: const _Label(Icons.menu_book_rounded, 'Журнал'),
               ),
             if (active && session.reconcile && session.correct) ...[
               OutlinedButton(
@@ -228,7 +235,7 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                     }),
                   ),
                 ),
-                child: const Text('Разделить пару'),
+                child: const _Label(Icons.link_off_rounded, 'Разделить пару'),
               ),
               if (link['entry_source'] == 'bank' &&
                   link['can_reverse'] != false &&
@@ -243,12 +250,13 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                       today: widget.today,
                     ),
                   ),
-                  child: const Text('Исправить движение'),
+                  child: const _Label(Icons.undo_rounded, 'Исправить движение'),
                 ),
             ],
           ],
         ),
       ],
+      icon: active ? Icons.link_rounded : Icons.link_off_rounded,
     );
   }
 
@@ -256,7 +264,7 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
     final d = row['details'] as _Json;
     final services = d['services'];
     return _Section('Основание', [
-      if (_present(d['warning'])) Text(d['warning']),
+      if (_present(d['warning'])) _Cue(d['warning'], warning: true),
       if (d['channel'] == 'csv') const Text('Загружено из CSV'),
       if (d['channel'] == 'manual') const Text('Введено по выписке вручную'),
       if (d['external_recipient'] == true)
@@ -334,30 +342,34 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
           onPressed: () => _entry(row['entry_id']),
           child: Text('Журнал № ${row['entry_id']}'),
         ),
-    ]);
+    ], icon: Icons.description_outlined);
   }
 
   Widget _selectionTools(_Json row, _Json account) => Wrap(
     spacing: 8,
+    runSpacing: 8,
     children: [
       if (parts.isNotEmpty)
         TextButton(
           onPressed: savingSelection || selectionChanged
               ? null
               : () => _selection(row, account, 'save'),
-          child: const Text('Сохранить подбор'),
+          child: const _Label(Icons.save_outlined, 'Сохранить подбор'),
         ),
       TextButton(
         onPressed: savingSelection
             ? null
             : () => _selection(row, account, 'restore'),
-        child: const Text('Восстановить подбор'),
+        child: const _Label(Icons.restore_rounded, 'Восстановить подбор'),
       ),
       TextButton(
         onPressed: savingSelection
             ? null
             : () => _selection(row, account, 'delete'),
-        child: const Text('Удалить сохранённый подбор'),
+        child: const _Label(
+          Icons.delete_outline_rounded,
+          'Удалить сохранённый подбор',
+        ),
       ),
     ],
   );
@@ -455,6 +467,41 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
       (candidate['remaining_cents'] as int).sign ==
           (row['remaining_cents'] as int).sign;
 
+  Widget _selectionSummary() {
+    // A receipt and a register can describe the same settlement. Never add
+    // them into a single total or show a second receipt of funds.
+    final bySource = <String, int>{};
+    for (final item in parts.values) {
+      final source = item['source'] as String;
+      bySource[source] =
+          (bySource[source] ?? 0) + (item['remaining_cents'] as int);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 8,
+          children: [
+            for (final c in parts.values)
+              InputChip(
+                label: Text('${_sources[c['source']]} № ${c['id']}'),
+                onDeleted: () => setState(() => parts.remove(c['id'])),
+              ),
+          ],
+        ),
+        for (final source in bySource.entries)
+          _Fact('${_sources[source.key]} · выбрано', formatMoney(source.value)),
+        if (bySource.length > 1)
+          const _Cue(
+            'Источники подтверждают один платёж. Суммы разных источников не складываются.',
+            icon: Icons.link_rounded,
+          ),
+      ],
+    );
+  }
+
   Widget _candidate(_Json row, _Json candidate, _Json? account) {
     final id = candidate['id'] as int;
     final canAdd = _canAdd(row, candidate, account);
@@ -490,8 +537,19 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
             }),
           ),
         if (candidate['entry_id'] != null)
-          Text(
+          _Cue(
             'Уже проведено. Найдите движение № ${candidate['entry_id']} в журнале ниже.',
+            warning: true,
+          )
+        else if (candidate['source'] == row['source'])
+          const _Cue(
+            'Строки из одного источника нельзя объединить. Проверьте возможный повтор.',
+            warning: true,
+          )
+        else if (candidate['details']['missing_version_id'] != null)
+          const _Cue(
+            'Строка пропала из реестра. Сначала сравните версии.',
+            warning: true,
           ),
         const Divider(),
       ],
@@ -518,16 +576,23 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
 
   Widget _journal(_Json row, _Json item, _Json? account) {
     final remaining = row['remaining_cents'] as int;
+    final cash = item['account_kind'] == 'cash';
     final canUse =
+        !cash &&
         session.reconcile &&
         account != null &&
         account['id'] == item['account_id'] &&
         (!_salary(row) || item['source'] == 'payroll');
     final delta = item['delta_cents'] as int;
     final available = item['available_cents'] as int;
-    final cash = item['account_kind'] == 'cash';
     final includesFee =
         item['fee_entry_id'] != null && row['source'] == 'statement';
+    final comparable = available - (includesFee ? item['fee_cents'] as int : 0);
+    final sameAccount = account != null && account['id'] == item['account_id'];
+    final canLink =
+        canUse &&
+        available.sign == remaining.sign &&
+        (!includesFee || session.post && comparable > 0);
     final source = const {
       'bank': 'Банк',
       'cashier': 'Кассир',
@@ -545,11 +610,33 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
         if (item['reasons'] case final List reasons when reasons.isNotEmpty)
           Text('Совпало — ${reasons.join(', ')}'),
         if (cash)
-          const Text(
+          const _Cue(
             'Кассир указал наличные. Сравните чек и выписку, прежде чем проводить ещё один платёж.',
+            warning: true,
           )
-        else
+        else ...[
           _Fact('Доступно для связи', formatMoney(available)),
+          if (account != null && !sameAccount)
+            const _Cue('Движение относится к другому счёту.', warning: true)
+          else if (available == 0 && delta.sign == remaining.sign)
+            const _Cue(
+              'Свободной суммы нет. Проверьте, не учтён ли платёж ранее.',
+              warning: true,
+            )
+          else if (sameAccount && comparable.sign == remaining.sign)
+            if (comparable == remaining)
+              const _Label(
+                Icons.check_circle_outline_rounded,
+                'Сумма для связи совпадает',
+              )
+            else
+              _Fact(
+                comparable.abs() < remaining.abs()
+                    ? 'После связи останется сверить'
+                    : 'Останется в движении',
+                formatMoney((comparable - remaining).abs()),
+              ),
+        ],
         if (item['source'] == 'bank' && item['can_reverse'] == false)
           const Text('Оформите возврат в разделе закупок.'),
         if (includesFee)
@@ -558,18 +645,20 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
           ),
         Wrap(
           spacing: 8,
+          runSpacing: 8,
           children: [
             if (session.read)
               TextButton(
                 onPressed: () => _entry(item['id']),
-                child: const Text('Открыть в журнале'),
+                child: const _Label(
+                  Icons.menu_book_rounded,
+                  'Открыть в журнале',
+                ),
               ),
-            if (canUse &&
-                available.sign == remaining.sign &&
-                (!includesFee || session.post && available > item['fee_cents']))
+            if (canLink)
               FilledButton.tonal(
                 onPressed: () => _confirm(row, account, entry: item),
-                child: const Text('Связать с движением'),
+                child: const _Label(Icons.link_rounded, 'Связать с движением'),
               ),
             if (canUse &&
                 item['source'] == 'bank' &&
@@ -580,11 +669,12 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
               OutlinedButton(
                 onPressed: () =>
                     _confirm(row, account, entry: item, refund: true),
-                child: const Text('Оформить возврат'),
+                child: const _Label(Icons.undo_rounded, 'Оформить возврат'),
               ),
           ],
         ),
       ],
+      icon: cash ? Icons.payments_outlined : Icons.menu_book_rounded,
       tint: cash ? AppTheme.orange(context) : null,
     );
   }
@@ -636,7 +726,18 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
             (d['split'] != null || hasParts);
         final candidates = _rows(row['candidates']);
         final entries = _rows(row['entries']);
+        final possibleRepeat =
+            entries.any(
+              (item) =>
+                  item['reasons'] is List &&
+                  (item['reasons'] as List).contains('Номер банка'),
+            ) ||
+            candidates.any(
+              (c) => c['entry_id'] != null || c['source'] == row['source'],
+            ) ||
+            _rows(row['links']).any((link) => link['active'] == false);
         return ListView(
+          cacheExtent: 720,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           children: [
@@ -652,8 +753,12 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                 onPressed: () => _act(
                   _Split(api: session.api, row: row, accounts: splitAccounts),
                 ),
-                child: const Text('Разделить по счетам'),
+                child: const _Label(
+                  Icons.call_split_rounded,
+                  'Разделить по счетам',
+                ),
               ),
+            if (canSplit || canUndo) const SizedBox(height: 8),
             if (canUndo)
               TextButton(
                 onPressed: () => _act(
@@ -667,7 +772,7 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                     }),
                   ),
                 ),
-                child: const Text('Отменить разделение'),
+                child: const _Label(Icons.undo_rounded, 'Отменить разделение'),
               ),
             for (final hold in _rows(row['holds']))
               _Hold(
@@ -700,7 +805,10 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                         }),
                       ),
                     ),
-                    child: const Text('Оставить зачисление по выписке'),
+                    child: const _Label(
+                      Icons.task_alt_rounded,
+                      'Оставить зачисление по выписке',
+                    ),
                   ),
               ], tint: AppTheme.orange(context)),
             if (pending &&
@@ -721,9 +829,24 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                       _reload();
                     },
                   ),
-                const Text(
-                  'Сравните также соседние месяцы. Сумма и дата сами по себе не подтверждают повтор.',
-                ),
+                if (possibleRepeat)
+                  const _Cue(
+                    'Возможный повтор. Сначала проверьте журнал. Если платёж уже учтён, повторно проводить его нельзя.',
+                    warning: true,
+                  )
+                else if (row['status'] == 'conflict')
+                  const _Cue(
+                    'Нужна ручная проверка. Сравните реквизиты с выпиской и проверьте основание расхождения.',
+                    warning: true,
+                  )
+                else if (account == null && row['account_id'] == null)
+                  const _Cue(
+                    'Выберите счёт по выписке. Затем проверьте совпадения.',
+                  )
+                else
+                  const Text(
+                    'Сверьте номер банка и контрагента. Одинаковая сумма и дата ещё не означают повтор.',
+                  ),
                 TextField(
                   controller: search,
                   textInputAction: TextInputAction.search,
@@ -766,27 +889,24 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                       ),
                     ],
                   ),
-                if (parts.isNotEmpty)
-                  Wrap(
-                    spacing: 6,
-                    children: [
-                      for (final c in parts.values)
-                        InputChip(
-                          label: Text('${_sources[c['source']]} № ${c['id']}'),
-                          onDeleted: () =>
-                              setState(() => parts.remove(c['id'])),
-                        ),
-                    ],
-                  ),
+                if (parts.isNotEmpty) _selectionSummary(),
                 if (candidates.isEmpty && entries.isEmpty)
                   const Text(
                     'Совпадений нет. Уточните поиск или проверьте реквизиты.',
                   ),
-              ]),
+              ], icon: Icons.manage_search_rounded),
               if (candidates.isNotEmpty)
                 ExpansionTile(
                   initiallyExpanded: candidates.length <= 6,
+                  tilePadding: EdgeInsets.zero,
                   title: Text('Другие источники (${candidates.length})'),
+                  subtitle:
+                      session.reconcile &&
+                          candidates.any((c) => _canAdd(row, c, account))
+                      ? const Text(
+                          'Отметьте строки одного платежа. В следующем окне можно уточнить доли.',
+                        )
+                      : null,
                   children: [
                     for (final c in candidates) _candidate(row, c, account),
                   ],
@@ -794,7 +914,11 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
               if (entries.isNotEmpty)
                 ExpansionTile(
                   initiallyExpanded: entries.length <= 6,
+                  tilePadding: EdgeInsets.zero,
                   title: Text('Движения журнала (${entries.length})'),
+                  subtitle: const Text(
+                    'При связывании основная сумма не проводится повторно.',
+                  ),
                   children: [
                     for (final e in entries) _journal(row, e, account),
                   ],
@@ -812,11 +936,20 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                   session.post &&
                   account != null &&
                   account['opening_date'] != null) ...[
-                if (remaining > 0 || row['source'] == 'statement')
-                  FilledButton(
-                    onPressed: () => _confirm(row, account),
-                    child: const Text('Новое движение'),
-                  ),
+                if (remaining > 0 || row['source'] == 'statement') ...[
+                  const SizedBox(height: 10),
+                  if (entries.isNotEmpty || possibleRepeat)
+                    OutlinedButton(
+                      onPressed: () => _confirm(row, account),
+                      child: const _Label(Icons.add_rounded, 'Новое движение'),
+                    )
+                  else
+                    FilledButton(
+                      onPressed: () => _confirm(row, account),
+                      child: const _Label(Icons.add_rounded, 'Новое движение'),
+                    ),
+                  const SizedBox(height: 8),
+                ],
               ],
               if (remaining < 0 && session.reconcile) ...[
                 const Text(
@@ -824,21 +957,28 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                 ),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
                     if (session.purchaseRead)
                       TextButton(
                         onPressed: () => _section('/finance/purchases'),
-                        child: const Text('Закупки'),
+                        child: const _Label(
+                          Icons.shopping_bag_outlined,
+                          'Закупки',
+                        ),
                       ),
                     if (session.payrollRead)
                       TextButton(
                         onPressed: () => _section('/finance/payroll'),
-                        child: const Text('Выплаты'),
+                        child: const _Label(Icons.payments_outlined, 'Выплаты'),
                       ),
                     if (session.canOpenAccounts)
                       TextButton(
                         onPressed: () => _section('/finance/accounts'),
-                        child: const Text('Счета и переводы'),
+                        child: const _Label(
+                          Icons.swap_horiz_rounded,
+                          'Счета и переводы',
+                        ),
                       ),
                   ],
                 ),
@@ -854,8 +994,12 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                             row['source'] == 'cashier'))))
               OutlinedButton(
                 onPressed: () => _act(_Exclude(api: session.api, row: row)),
-                child: const Text('Платёж другому получателю'),
+                child: const _Label(
+                  Icons.person_outline_rounded,
+                  'Платёж другому получателю',
+                ),
               ),
+            const SizedBox(height: 8),
             if (session.reconcile &&
                 !_hasSplit(row) &&
                 pending &&
@@ -867,15 +1011,19 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                   _Reason(
                     title: 'Исключить строку № ${row['id']}',
                     description:
-                        '${formatMoney(row['amount_cents'])}. Укажите, почему запись повторяется или не подтверждает движение.',
+                        '${formatMoney(row['amount_cents'])}. Строка будет исключена из сверки без изменения остатка. Укажите, почему это повтор или ошибочная запись.',
                     save: (reason) => session.api.post('$path/ignore', {
                       'revision': row['revision'],
                       'reason': reason,
                     }),
                   ),
                 ),
-                child: const Text('Исключить с пояснением'),
+                child: const _Label(
+                  Icons.block_rounded,
+                  'Исключить с пояснением',
+                ),
               ),
+            const SizedBox(height: 8),
             TextButton.icon(
               onPressed: _reload,
               icon: const Icon(Icons.refresh),

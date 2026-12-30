@@ -158,6 +158,7 @@ class _SplitState extends State<_Split> {
             (p == parts.last && remainder > 0 && left != 0))
           Wrap(
             spacing: 8,
+            runSpacing: 8,
             children: [
               if (p == parts.last && remainder > 0 && left != 0)
                 TextButton(
@@ -166,12 +167,18 @@ class _SplitState extends State<_Split> {
                     p.amountText = null;
                     p.edits++;
                   }),
-                  child: Text('Внести остаток ${formatMoney(remainder)}'),
+                  child: _Label(
+                    Icons.add_circle_outline_rounded,
+                    'Внести остаток ${formatMoney(remainder)}',
+                  ),
                 ),
               if (parts.length > 2 && !locked)
                 TextButton(
                   onPressed: () => setState(() => parts.remove(p)),
-                  child: const Text('Убрать часть'),
+                  child: const _Label(
+                    Icons.remove_circle_outline,
+                    'Убрать часть',
+                  ),
                 ),
             ],
           ),
@@ -183,6 +190,9 @@ class _SplitState extends State<_Split> {
   Widget build(BuildContext context) => _Editor<bool>(
     title: 'Разделить по счетам',
     action: 'Подтвердить разделение',
+    effect: left == 0
+        ? 'Суммы сходятся · без зачисления'
+        : '${left > 0 ? 'Осталось распределить' : 'Превышение'} · ${formatMoney(left.abs())}',
     validate: _validate,
     submit: _save,
     draft: _BankDraft(
@@ -196,10 +206,11 @@ class _SplitState extends State<_Split> {
         const Text(
           'Выберите отдельный счёт УК для каждой части. Остатки счетов не изменятся. Подтвердите каждое зачисление отдельно по банку.',
         ),
-        const Text(
+        const _Cue(
           'После первого подтверждения отменить разделение будет нельзя.',
+          warning: true,
         ),
-      ]),
+      ], icon: Icons.call_split_rounded),
       for (var i = 0; i < parts.length; i++) _part(i),
       if (parts.length < 20 &&
           parts.length < widget.accounts.length &&
@@ -216,6 +227,7 @@ class _SplitState extends State<_Split> {
       _Field(
         'Основание разделения',
         (v) => reason = v,
+        help: 'Укажите, по каким реквизитам определили доли каждого счёта.',
         initial: reason,
         max: 500,
       ),
@@ -256,7 +268,10 @@ class _SplitEvidence extends StatelessWidget {
       else
         TextButton(
           onPressed: () => open(part['candidate_id']),
-          child: Text('Открыть часть № ${part['candidate_id']}'),
+          child: _Label(
+            Icons.arrow_forward_rounded,
+            'Открыть часть № ${part['candidate_id']}',
+          ),
         ),
     ],
   ];
@@ -292,7 +307,11 @@ class _SplitEvidence extends StatelessWidget {
             _Fact('Осталось сверить', formatMoney(row['remaining_cents'])),
           ]),
         if (d['split'] != null)
-          _Section('Части по счетам УК', _accounts(d['split'])),
+          _Section(
+            'Части по счетам УК',
+            _accounts(d['split']),
+            icon: Icons.call_split_rounded,
+          ),
         if (d['parent_id'] != null)
           _Section(
             d['split_cancelled'] == true
