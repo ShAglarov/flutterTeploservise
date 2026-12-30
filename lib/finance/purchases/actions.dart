@@ -145,6 +145,7 @@ class _OperationState extends State<_Operation>
   _Json? _entry;
   String? _notice;
   bool _changed = false;
+  late final _budgets = _ApprovalBudgets(p);
   bool get _requiresServer => _receipts.contains(op) || op == 'approve';
   bool get _offline => _requiresServer && financeIsOffline(api);
   late final String _original;
@@ -164,6 +165,7 @@ class _OperationState extends State<_Operation>
       'has_act',
       'control_id',
       'entry_id',
+      if (op == 'approve') 'budget_options',
       if (op == 'submit') ...['preview_hash', 'recipient_name', 'similar'],
     ])
       order[key],
@@ -514,6 +516,10 @@ class _OperationState extends State<_Operation>
       }
       data.addAll({
         'buyer_id': _buyer,
+        if (_method != 'external' &&
+            _budgets.enabled &&
+            _amount(_limit) >= p['total_cents'])
+          'budgets': _budgets.payload(_amount(_limit)),
         'limit_cents': _amount(_limit, label: 'лимит'),
         'deadline': _deadline,
         'conditions': _conditions.trim(),
@@ -703,6 +709,7 @@ class _OperationState extends State<_Operation>
         _limit,
         (v) => setState(() {
           _limit = v;
+          _budgets.clearDecisions();
           _confirmed = false;
         }),
         money: true,
@@ -718,6 +725,7 @@ class _OperationState extends State<_Operation>
         _methods,
         (v) => setState(() {
           _method = v;
+          _budgets.clearDecisions();
           _account = null;
           _confirmed = false;
         }),
@@ -890,6 +898,7 @@ class _OperationState extends State<_Operation>
           );
         }
         final total = op == 'buy' ? _sum(_items, _prices) : null;
+        final requested = op == 'approve' ? parseMoney(_limit) : null;
         final over = total != null && total > p['limit_cents'];
         final action = over ? 'revise' : op;
         final disabled =
@@ -950,6 +959,18 @@ class _OperationState extends State<_Operation>
               icon: Icons.shopping_bag_outlined,
             ),
             if (op == 'approve') _approval(),
+            if (requested != null &&
+                requested <= 1000000000000 &&
+                _method != 'external' &&
+                _budgets.enabled &&
+                requested >= p['total_cents'])
+              _budgets.panel(
+                context,
+                widget.session,
+                requested,
+                enabled: !_changed && !_offline,
+                update: (fn) => setState(fn),
+              ),
             if (_cashApproval) _cashForm(),
             if (const ['buy', 'issue', 'settle'].contains(op))
               if (p['decision']?['cash'] case final _Json cash)

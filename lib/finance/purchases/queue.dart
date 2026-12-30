@@ -31,6 +31,25 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
   int _refreshId = 0;
   bool _loading = false;
   bool _pending = false;
+  bool _director = false;
+  int _check = 0;
+
+  Future<void> _budgetAccess() async {
+    if (session.can('finance.manage') || !session.can('purchase.approve')) {
+      return;
+    }
+    final token = ++_check;
+    bool canManage = false;
+    try {
+      canManage = (await api.get('/purchases/budget-access'))['manage'] == true;
+    } catch (_) {
+      // Closed by default. Purchase access does not imply budget access.
+    }
+    if (mounted && _check == token && _director != canManage) {
+      setState(() => _director = canManage);
+    }
+  }
+
   final _search = TextEditingController();
   final _chips = ScrollController();
 
@@ -53,6 +72,7 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
   @override
   void initState() {
     super.initState();
+    unawaited(_budgetAccess());
     _load();
     if (widget.create && _canCreate) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -62,6 +82,7 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
   }
 
   Future<void> _onLive() async {
+    unawaited(_budgetAccess());
     if (_loading) {
       _pending = true;
       return;
@@ -412,7 +433,10 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
           PopupMenuButton<String>(
             tooltip: 'Каталог и правила закупок',
             onSelected: (action) async {
-              if (action == 'catalog') {
+              if (action == 'budgets') {
+                await _open<void>(context, _Budgets(session));
+                if (mounted) await _load(force: true);
+              } else if (action == 'catalog') {
                 _open<_Json>(context, _Catalog(session, choose: false));
               } else {
                 final updated = await _open<_Json>(context, _Settings(session));
@@ -420,6 +444,14 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
               }
             },
             itemBuilder: (_) => [
+              if (_director || session.can('finance.manage'))
+                const PopupMenuItem(
+                  value: 'budgets',
+                  child: PurchaseButtonLabel(
+                    Icons.account_balance_wallet_outlined,
+                    'Бюджеты домов',
+                  ),
+                ),
               const PopupMenuItem(
                 value: 'catalog',
                 child: PurchaseButtonLabel(

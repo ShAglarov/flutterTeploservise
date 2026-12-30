@@ -715,6 +715,10 @@ class _PurchaseAmounts extends StatelessWidget {
           scale: total ? null : scale,
         ),
         if (limit != null) _Amount('Согласованный лимит', limit),
+        if (!total && (values['reserved_cents'] ?? 0) > 0) ...[
+          _Amount('Денежный резерв', values['reserved_cents']),
+          _Amount('Высвобождено из резерва', values['released_reserve_cents']),
+        ],
         if (!total && limit != null && limit != estimate)
           _Amount('Разница лимита и сметы', limit - estimate, signed: true),
         if (purchased) ...[

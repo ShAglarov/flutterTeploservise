@@ -21,6 +21,8 @@ import 'presentation.dart';
 
 part 'actions.dart';
 part 'act_template.dart';
+part 'budget.dart';
+part 'budget_approval.dart';
 part 'detail.dart';
 part 'drafts.dart';
 part 'editor.dart';
@@ -98,6 +100,12 @@ class PurchaseSettingsScreen extends StatelessWidget {
                 children: [
                   FinanceSyncBar(api: session.api),
                   for (final (icon, title, hint, page) in [
+                    (
+                      Icons.account_balance_wallet_outlined,
+                      'Бюджеты домов',
+                      'Утвердите лимит статьи на период и проверьте остаток.',
+                      _Budgets(session),
+                    ),
                     (
                       Icons.assignment_ind_outlined,
                       'Директор и замещение',
