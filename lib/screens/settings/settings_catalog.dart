@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../billing_access.dart';
+
 /// Один пункт настроек внутри подкатегории.
 ///
 /// Может быть либо навигационным/действием ([onTap]), либо встроенным
@@ -27,6 +29,9 @@ class SettingsEntry {
     if (target != null) return (context) => Navigator.pushNamed(context, target);
     final destination = page;
     if (destination == null) return null;
+    if (BillingAccess.appliesTo(destination)) {
+      return (context) => BillingAccess.open(context, destination);
+    }
     return (context) => Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => destination),

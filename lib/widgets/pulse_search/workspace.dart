@@ -71,6 +71,29 @@ class _WorkspaceState extends ConsumerState<PulseSearchWorkspace> {
     super.dispose();
   }
 
+  Route<dynamic> _workspaceRoute({
+    required RouteSettings settings,
+    required WidgetBuilder builder,
+  }) {
+    if (settings.name == '/') {
+      return MaterialPageRoute<void>(settings: settings, builder: builder);
+    }
+    if (settings.name?.startsWith('/finance/') == true) {
+      // Корневой генератор проверяет действующий сеанс и аргументы.
+      // Сам маршрут остаётся в стеке поиска вместе с результатами.
+      final root = Navigator.of(context, rootNavigator: true);
+      final route = root.widget.onGenerateRoute?.call(settings);
+      if (route != null) return route;
+    }
+    return MaterialPageRoute<void>(
+      settings: settings,
+      builder: (_) => Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Раздел недоступен.')),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => FutureBuilder(
     future: _catalog,
@@ -93,7 +116,7 @@ class _WorkspaceState extends ConsumerState<PulseSearchWorkspace> {
         onPopWithResult: (_) => _navigator.currentState?.maybePop(),
         child: Navigator(
           key: _navigator,
-          onGenerateRoute: (settings) => MaterialPageRoute<void>(
+          onGenerateRoute: (settings) => _workspaceRoute(
             settings: settings,
             builder: (inner) {
               final back = BackButton(

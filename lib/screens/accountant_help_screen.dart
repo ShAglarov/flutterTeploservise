@@ -8,6 +8,7 @@ import '../utils/app_theme.dart';
 import '../utils/meter_number.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/offline_guard.dart';
+import 'billing_access.dart';
 import 'billing_screen.dart';
 import 'gis_screen.dart';
 import 'meters/meter_bulk_readings_screen.dart';
@@ -99,6 +100,21 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
   // только при переходе из инструкции к рабочему разделу.
   void _open(GuideDestination destination) {
     FocusScope.of(context).unfocus();
+    final settings = RouteSettings(name: '/accountant/${destination.name}');
+    final page = switch (destination) {
+      GuideDestination.rules => const ResourceRulesScreen(),
+      GuideDestination.readings => const MeterBulkReadingsScreen(),
+      GuideDestination.billing => const BillingScreen(),
+      GuideDestination.receipts => const ReceiptGenerationScreen(),
+      GuideDestination.gis => const OfflineGuard(
+        feature: 'ГИС ЖКХ',
+        child: GisScreen(),
+      ),
+    };
+    if (BillingAccess.appliesTo(page)) {
+      BillingAccess.open(context, page, settings: settings);
+      return;
+    }
     final permissions = ProviderScope.containerOf(
       context,
       listen: false,
@@ -123,19 +139,7 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
       return;
     }
     Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        settings: RouteSettings(name: '/accountant/${destination.name}'),
-        builder: (_) => switch (destination) {
-          GuideDestination.rules => const ResourceRulesScreen(),
-          GuideDestination.readings => const MeterBulkReadingsScreen(),
-          GuideDestination.billing => const BillingScreen(),
-          GuideDestination.receipts => const ReceiptGenerationScreen(),
-          GuideDestination.gis => const OfflineGuard(
-            feature: 'ГИС ЖКХ',
-            child: GisScreen(),
-          ),
-        },
-      ),
+      MaterialPageRoute<void>(settings: settings, builder: (_) => page),
     );
   }
 
