@@ -303,6 +303,7 @@ class _AllocateState extends State<_Allocate> {
 }
 
 bool _canSplit(_Json row) =>
+    !_qrPayment(row) &&
     (row['source'] == 'xls' || row['source'] == 'cashier') &&
     !_hasSplit(row) &&
     row['status'] == 'pending' &&

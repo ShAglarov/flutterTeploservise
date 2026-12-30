@@ -166,7 +166,10 @@ class _StatementState extends State<_Statement> {
       _Choice<int>('Расчётный счёт', accounts, accountId, (v) => accountId = v),
       if (widget.upload) ...[
         const Text(
-          'Выберите выписку для одного счёта. До 5 МБ и 5 000 строк, UTF-8 или Windows-1251.',
+          'Один счёт, до 5 МБ и 5 000 строк, UTF-8 или Windows-1251. Для полной сверки включите поступления, списания и комиссии.',
+        ),
+        const _Cue(
+          'После перерыва захватите последний проверенный день. Повтор строки с тем же номером не добавит деньги. Затем проверьте остатки и обороты за каждый день.',
         ),
         OutlinedButton.icon(
           onPressed: _pick,
@@ -367,7 +370,18 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (data['pending_count'] > 0)
+                  if ((data['missing_credit_count'] ?? 0) > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _Cue(
+                        'Банк подтвердил поступления без строки выписки — ${data['missing_credit_count']}. '
+                        'Загрузите выписку за этот день. Сверьте номер, дату и сумму. '
+                        'Спорный перевод можно учесть «До выяснения».',
+                        warning: true,
+                      ),
+                    ),
+                  if (data['pending_count'] >
+                      (data['missing_credit_count'] ?? 0))
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: _Cue(
@@ -377,6 +391,31 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
                         warning: true,
                       ),
                     ),
+                  if (data['incoming_cents'] is int)
+                    _Section('Строки выписки', [
+                      _Fact('Поступления', formatMoney(data['incoming_cents'])),
+                      _Fact('Списания', formatMoney(data['outgoing_cents'])),
+                      _Fact(
+                        'Комиссии в журнале',
+                        formatMoney(data['commission_cents']),
+                      ),
+                      if ((data['commission_refund_cents'] ?? 0) > 0)
+                        _Fact(
+                          'Возвращено комиссий',
+                          formatMoney(data['commission_refund_cents']),
+                        ),
+                      if ((data['qr_count'] ?? 0) > 0) ...[
+                        _Fact('Входящие QR', formatMoney(data['qr_cents'])),
+                        const Text(
+                          'Платежи QR показаны для сравнения. К сумме выписки повторно не прибавляются.',
+                        ),
+                      ],
+                      if (check?['full_statement'] != true)
+                        const _Cue(
+                          'Полная выписка за день не подтверждена. Сравните оба оборота и остатки с документом банка.',
+                          warning: true,
+                        ),
+                    ], icon: Icons.receipt_long_outlined),
                   _Section('По журналу', [
                     _Fact('На начало', formatMoney(data['opening_cents'])),
                     _Fact('На конец', formatMoney(data['closing_cents'])),
@@ -396,7 +435,14 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
                               for (final id in ids)
                                 TextButton(
                                   onPressed: () => widget.openCandidate(id),
-                                  child: Text('Выписка № $id'),
+                                  child: Text(
+                                    (data['pending_qr_ids'] as List?)?.contains(
+                                              id,
+                                            ) ==
+                                            true
+                                        ? 'Оплата QR № $id'
+                                        : 'Выписка № $id',
+                                  ),
                                 ),
                               for (final id in entries)
                                 if (widget.session.read)
@@ -413,7 +459,8 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
                             ],
                           ),
                           if (ids.length + entries.length <
-                              data['pending_count'])
+                              data['pending_count'] -
+                                  (data['missing_credit_count'] ?? 0))
                             const Text(
                               'Показана часть расхождений. Для полной проверки откройте операции за день.',
                             ),
@@ -422,10 +469,29 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
                   ], icon: Icons.menu_book_rounded),
                   if (check != null)
                     _Section(
-                      check['status'] == 'matched'
+                      check['full_statement'] == true
                           ? 'День сверён'
+                          : check['status'] == 'matched'
+                          ? 'Сверены только остатки'
                           : 'Есть расхождения',
                       [
+                        if (check['checked_at'] != null)
+                          _Fact(
+                            'Дата проверки',
+                            _decisionTime(check['checked_at']),
+                          ),
+                        if (check['actor_id'] != null)
+                          _Fact('Проверил сотрудник', '№ ${check['actor_id']}'),
+                        if (check['incoming_cents'] != null)
+                          _Fact(
+                            'Поступления по документу',
+                            formatMoney(check['incoming_cents']),
+                          ),
+                        if (check['outgoing_cents'] != null)
+                          _Fact(
+                            'Списания по документу',
+                            formatMoney(check['outgoing_cents']),
+                          ),
                         _Fact(
                           'По выписке на начало',
                           formatMoney(check['opening_cents']),
@@ -452,10 +518,10 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
                           ),
                         Text(check['reason']),
                       ],
-                      icon: check['status'] == 'matched'
+                      icon: check['full_statement'] == true
                           ? Icons.task_alt_rounded
                           : Icons.warning_amber_rounded,
-                      tint: check['status'] == 'matched'
+                      tint: check['full_statement'] == true
                           ? AppTheme.green(context)
                           : AppTheme.orange(context),
                     )
@@ -495,7 +561,10 @@ class _CheckForm extends StatefulWidget {
 }
 
 class _CheckFormState extends State<_CheckForm> {
-  int? opening, closing;
+  int? opening, closing, incoming, outgoing;
+  String incomingText = '', outgoingText = '';
+  late String? revision = widget.totals.value['revision'];
+  bool get withTurnover => widget.totals.value['incoming_cents'] is int;
   String openingText = '', closingText = '', reason = '';
 
   _BankDraft get _draft => _BankDraft(
@@ -505,6 +574,11 @@ class _CheckFormState extends State<_CheckForm> {
       'day': widget.day,
       'opening': openingText,
       'closing': closingText,
+      if (withTurnover) ...{
+        'incoming': incomingText,
+        'outgoing': outgoingText,
+        'revision': revision,
+      },
       'reason': reason,
     },
     restore: (data) {
@@ -517,10 +591,23 @@ class _CheckFormState extends State<_CheckForm> {
       }
       final start = _draftMoneyText(data, 'opening');
       final end = _draftMoneyText(data, 'closing');
+      final credit = data.containsKey('incoming')
+          ? _draftMoneyText(data, 'incoming')
+          : '';
+      final debit = data.containsKey('outgoing')
+          ? _draftMoneyText(data, 'outgoing')
+          : '';
       final explanation = _draftText(data, 'reason', 500);
       setState(() {
         openingText = start;
         closingText = end;
+        incomingText = credit;
+        outgoingText = debit;
+        incoming = parseMoney(credit);
+        outgoing = parseMoney(debit);
+        if (withTurnover && data['revision'] is String) {
+          revision = data['revision'];
+        }
         opening = parseMoney(start);
         closing = parseMoney(end);
         reason = explanation;
@@ -534,12 +621,20 @@ class _CheckFormState extends State<_CheckForm> {
       title: 'Сверка за ${_date(widget.day)}',
       action: 'Сохранить сверку',
       draft: _draft,
+      validate: () => revision != widget.totals.value['revision']
+          ? 'Проверьте изменения и подтвердите актуальность сумм'
+          : null,
       submit: () async {
         await widget.session.api.post('/bank/day', {
           'day': widget.day,
           'account_id': widget.account['id'],
           'opening_cents': opening,
           'closing_cents': closing,
+          if (withTurnover) ...{
+            'incoming_cents': incoming,
+            'outgoing_cents': outgoing,
+            if (revision != null) 'revision': revision,
+          },
           'reason': reason.trim(),
         });
         return true;
@@ -566,6 +661,26 @@ class _CheckFormState extends State<_CheckForm> {
           onRawChanged: (v) => closingText = v,
           allowZero: true,
         ),
+        if (withTurnover) ...[
+          const _Cue(
+            'Введите итоги из полной выписки без знака минус. Если движений не было, укажите нули.',
+          ),
+          _Money(
+            'Поступления по выписке',
+            (v) => setState(() => incoming = v),
+            initialText: incomingText,
+            onRawChanged: (v) => incomingText = v,
+            allowZero: true,
+          ),
+          _Money(
+            'Списания по выписке',
+            (v) => setState(() => outgoing = v),
+            initialText: outgoingText,
+            onRawChanged: (v) => outgoingText = v,
+            allowZero: true,
+            help: 'Включите комиссии, показанные отдельным списанием.',
+          ),
+        ],
         ValueListenableBuilder<_Json>(
           valueListenable: widget.totals,
           builder: (_, journal, _) => _Section('Сравнение с журналом', [
@@ -591,9 +706,37 @@ class _CheckFormState extends State<_CheckForm> {
                   closing! - opening! - (journal['statement_cents'] as int),
                 ),
               ),
+            if (withTurnover && incoming != null)
+              _Fact(
+                'Разница по поступлениям',
+                formatMoney(incoming! - (journal['incoming_cents'] as int)),
+              ),
+            if (withTurnover && outgoing != null)
+              _Fact(
+                'Разница по списаниям',
+                formatMoney(outgoing! - (journal['outgoing_cents'] as int)),
+              ),
             Text('Ожидают сверки — ${journal['pending_count']}'),
-            if (opening != null && closing != null)
-              if (opening != journal['opening_cents'] ||
+            if (revision != journal['revision']) ...[
+              const _Cue(
+                'Данные дня изменились. Сверьте суммы с обновлённым журналом.',
+                warning: true,
+              ),
+              OutlinedButton(
+                onPressed: () => setState(() => revision = journal['revision']),
+                child: const _Label(
+                  Icons.fact_check_outlined,
+                  'Суммы перепроверены',
+                ),
+              ),
+            ],
+            if (opening != null &&
+                closing != null &&
+                (!withTurnover || incoming != null && outgoing != null))
+              if (withTurnover &&
+                      (incoming != journal['incoming_cents'] ||
+                          outgoing != journal['outgoing_cents']) ||
+                  opening != journal['opening_cents'] ||
                   closing != journal['closing_cents'] ||
                   closing! - opening! != journal['statement_cents'] ||
                   journal['pending_count'] > 0)
