@@ -132,6 +132,7 @@ class _Harness {
   Future<SberConnectionStatus> connect(
     SberConnectionStatus current, {
     int length = 2,
+    bool autoSecret = false,
   }) => api.connect(
     current: current,
     clientId: 'demo-id',
@@ -139,6 +140,7 @@ class _Harness {
     refreshToken: 'refresh-marker',
     certificate: Uint8List(length),
     password: ' password marker ',
+    autoSecret: autoSecret,
   );
 }
 
@@ -216,6 +218,96 @@ void main() {
       },
     );
   }
+
+  test('Auto renewal is explicit and unavailable on legacy servers', () async {
+    final env = _Harness();
+    final old = await env.api.status();
+    expect(old.autoSecret, isNull);
+    await expectLater(env.connect(old, autoSecret: true), rejected);
+    expect(env.adapter.calls, hasLength(1));
+    env.adapter.payload.addAll({'auto_secret': false, 'secret_mode': 'manual'});
+    final modern = await env.api.status();
+    for (final consent in [false, true]) {
+      await env.connect(modern, autoSecret: consent);
+      final body = jsonDecode(env.adapter.calls.last.data as String);
+      expect(body['auto_secret'], consent);
+    }
+
+    env.adapter.payload.addAll({
+      'state': 'connected',
+      'connected': true,
+      'auto_secret': true,
+      'can_update_certificate': true,
+      'secret_mode': 'rotating',
+      'last_check': '2026-12-30T12:00:00+03:00',
+      'next_rotation': '2027-01-10T00:00:00Z',
+      'attention': true,
+      'notice': 'Обновите сертификат.',
+    });
+    final active = await env.api.status();
+    expect(active.autoSecret, isTrue);
+    expect(active.secretMode, 'rotating');
+    expect(active.lastCheck, DateTime.utc(2026, 12, 30, 9));
+    expect(active.nextRotation, DateTime.utc(2027, 1, 10));
+    expect(active.attention, isTrue);
+    expect(active.notice, 'Обновите сертификат.');
+
+    Future<SberConnectionStatus> renew(
+      SberConnectionStatus current,
+      int length,
+    ) => env.api.replaceCertificate(
+      current: current,
+      certificate: Uint8List(length),
+      password: ' password marker ',
+    );
+    final before = env.adapter.calls.length;
+    await expectLater(renew(old, 2), rejected);
+    await expectLater(renew(modern, 2), rejected);
+    await expectLater(renew(active, sberCertificateLimit + 1), rejected);
+    expect(env.adapter.calls.length, before);
+    await renew(active, 2);
+    final request = env.adapter.calls.last;
+    expect(request.uri.path, '/api/v1/qr-payments/sber/certificate');
+    expect(jsonDecode(request.data as String), {
+      'organization_id': 7,
+      'revision': 'v1',
+      'certificate': 'AAA=',
+      'password': ' password marker ',
+    });
+    expect(env.intercepted, 0);
+  });
+
+  test('Verify opaque reminders online in the active session', () async {
+    final env = _Harness();
+    for (final value in [null, 1, 'foo', 'A' * 32, 'f' * 31, '0' * 33]) {
+      expect(await env.api.checkReminder(value), isFalse);
+    }
+    expect(env.adapter.calls, isEmpty);
+    final ticket = 'a0' * 16;
+    for (final valid in [false, true]) {
+      env.adapter.payload
+        ..clear()
+        ..['available'] = valid;
+      expect(await env.api.checkReminder(ticket), valid);
+      final req = env.adapter.calls.last;
+      expect(req.uri.path, '/api/v1/qr-payments/sber/reminders/check');
+      expect(req.method, 'POST');
+      expect(jsonDecode(req.data as String), {'ticket': ticket});
+      expect(req.headers['Cache-Control'], 'no-store');
+    }
+    env.auth.invalidateSession();
+    await expectLater(env.api.checkReminder(ticket), rejected);
+    expect(env.adapter.calls, hasLength(2));
+    expect(env.intercepted, 0);
+  });
+
+  test('Settings and bank screen share a concurrent status GET', () async {
+    final env = _Harness();
+    final first = env.api.status();
+    final second = env.api.status();
+    expect(await first, same(await second));
+    expect(env.adapter.calls, hasLength(1));
+  });
 
   test(
     'No replay on redirection, authorization, HTTP and transport errors',

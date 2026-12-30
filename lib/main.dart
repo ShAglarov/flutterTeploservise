@@ -21,7 +21,9 @@ import 'screens/residents_management_screen.dart';
 import 'widgets/boiler_house/digital_twin/twin_shell_sections.dart';
 import 'screens/incident_chat_screen.dart';
 import 'screens/incident_detail_screen.dart';
+import 'screens/qr_payments/sber_connection_screen.dart';
 import 'services/incident_push_navigation.dart';
+import 'services/sber_connection_service.dart';
 import 'providers/auth_providers.dart';
 import 'services/server_manager.dart';
 import 'providers/cached_tile_provider.dart';
@@ -585,7 +587,32 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     try {
       final reminder = payload['type'] == financeReminderType;
       final Route<void> route;
-      if (reminder) {
+      if (payload['type'] == sberReminderType) {
+        if (identity.org == null || ref.read(isOfflineProvider)) return;
+        await ref.read(permissionStateProvider.notifier).loadFromServer();
+        if (!current() ||
+            !canManageSber(
+              ref.read(permissionStateProvider),
+              hasUk: ref.read(currentOrganizationFunctionProvider).hasUk,
+            )) {
+          return;
+        }
+        final subscription = ref.listenManual(sberConnectionProvider, (_, _) {});
+        try {
+          final bank = subscription.read();
+          if (!await bank.checkReminder(payload['ticket']) ||
+              !current() ||
+              !identical(bank, subscription.read())) {
+            return;
+          }
+          route = MaterialPageRoute<void>(
+            settings: const RouteSettings(name: '/settings/sber'),
+            builder: (_) => const SberConnectionScreen(),
+          );
+        } finally {
+          subscription.close();
+        }
+      } else if (reminder) {
         final destination = await financeReminderTarget(
           payload,
           current: () => current() && identity.org != null &&
