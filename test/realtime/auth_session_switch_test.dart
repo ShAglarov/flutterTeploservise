@@ -39,6 +39,8 @@ class _Storage extends SecureStorageService {
   String? access;
   String? refresh;
   int reads = 0;
+  Completer<void>? clearing;
+  Completer<void>? release;
   final local = <String, String>{};
   @override
   Future<String?> getAccessToken() async {
@@ -56,6 +58,10 @@ class _Storage extends SecureStorageService {
   Future<void> deleteRefreshToken() async => refresh = null;
   @override
   Future<void> clearAuthData() async {
+    if (clearing != null && !clearing!.isCompleted) {
+      clearing!.complete();
+      await release!.future;
+    }
     access = null;
     refresh = null;
   }
@@ -286,13 +292,14 @@ void main() {
     });
   }
 
-  for (final (wasOffline, emptyFirstPage) in [
-    (false, false),
-    (true, false),
-    (false, true),
+  for (final (wasOffline, emptyFirstPage, forced) in [
+    (false, false, false),
+    (true, false, false),
+    (false, true, false),
+    (false, false, true),
   ]) {
     test(
-      'immediate logout/login publishes only the new owner and rights (wasOffline=$wasOffline, emptyFirstPage=$emptyFirstPage)',
+      'immediate logout/login publishes only the new owner and rights (wasOffline=$wasOffline, emptyFirstPage=$emptyFirstPage, forced=$forced)',
       () async {
         SharedPreferences.setMockInitialValues({});
         await TenantService.clear();
@@ -456,9 +463,23 @@ void main() {
         final first = container.read(databaseProvider);
         if (wasOffline) reachability.oldServerUnavailable();
         expect(container.read(isOfflineProvider), wasOffline);
-        final pending = auth.logout();
+        if (forced) {
+          storage.clearing = Completer<void>();
+          storage.release = Completer<void>();
+        }
+        final pending = auth.logout(clearOfflineVault: forced);
         final login = auth.login('second', 'local');
-        await Future.wait([pending, login]);
+        // A second old confirmation must not log out the next employee.
+        final duplicate = forced ? auth.logout() : null;
+        if (forced) {
+          await storage.clearing!.future.timeout(const Duration(seconds: 3));
+          expect(gate.mode, BackgroundProcessMode.transitioning);
+          expect(id, 1);
+          storage.release!.complete();
+        }
+        await Future.wait([pending, login, ?duplicate]);
+        expect(storage.access, _token(2));
+        expect(storage.refresh, 'local-2');
         expect(container.read(authProvider).status, AuthStatus.authenticated);
         expect(container.read(isOfflineProvider), isFalse);
         expect((await container.read(currentUserProvider.future)).id, 2);

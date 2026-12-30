@@ -646,8 +646,18 @@ class Auth extends _$Auth {
     }
   }
 
-  Future<void> logout({bool clearOfflineVault = false}) =>
-      _changeSession(() => _logout(clearOfflineVault));
+  Future<void> logout({bool clearOfflineVault = false}) {
+    final generation = TenantService.sessionGeneration;
+    final owner = ref.read(offlineIdentityProvider);
+    return _changeSession(() async {
+      // A repeated confirmation may be queued behind a logout and a new login.
+      if (generation != TenantService.sessionGeneration ||
+          owner != ref.read(offlineIdentityProvider)) {
+        return;
+      }
+      await _logout(clearOfflineVault);
+    });
+  }
 
   // Финальный pong ставим в очередь до синхронного закрытия сокета
   // через pauseForGate. Между отправкой и остановкой очередей нет await.
@@ -665,6 +675,11 @@ class Auth extends _$Auth {
 
   Future<void> _logout(bool clearOfflineVault) async {
     _freezeForLogout();
+    if (clearOfflineVault) {
+      // force_logout: revoke tokens before remote cleanup, in the same
+      // serialized operation as the rest of the session teardown.
+      await ref.read(secureStorageServiceProvider).clearAuthData();
+    }
     if (AppPlatform.isMobile || AppPlatform.isWindows) {
       if (AppPlatform.isMobile) {
         await _cleanup(() => ref.read(workLocationServiceProvider).disconnect(remote: true));

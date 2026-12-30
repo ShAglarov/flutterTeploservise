@@ -32,6 +32,7 @@ import 'finance/receipts/screens.dart' show CashReceiptScreen, CashShiftsScreen;
 import 'screens/payment_documents_screen.dart' show PaymentDocumentsScreen;
 import 'services/sber_connection_service.dart';
 import 'providers/auth_providers.dart';
+import 'providers/navigation_session.dart';
 import 'services/server_manager.dart';
 import 'providers/cached_tile_provider.dart';
 
@@ -155,10 +156,14 @@ class MyApp extends ConsumerStatefulWidget {
 }
 
 class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
-  final _mapKey = GlobalKey<MapScreenState>();
+  late GlobalKey<NavigatorState> _navigatorKey;
+  late GlobalKey<MapScreenState> _mapKey;
+  late List<NavigatorObserver> _rootObservers;
+  NavigationSession? _navigation;
+  late final BackgroundProcessGate _gate;
+  bool _closing = false;
   StreamSubscription<Map<String, dynamic>>? _pushOpens;
   WindowsNotificationService? _windowsNotifications;
-  final _rootObservers = _newRootObservers();
   final _pushRoutes = NotificationRoutes();
   int _tapSequence = 0;
   OfflineIdentity? _syncIdentity;
@@ -181,9 +186,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   bool _catchUpAgain = false;
 
   bool _sameSession(int epoch, OfflineIdentity? owner) =>
-      mounted && epoch == _sessionEpoch && owner?.user != null &&
-      owner == _syncIdentity && owner == ref.read(offlineIdentityProvider) &&
-      ref.read(authProvider).status == AuthStatus.authenticated;
+      mounted && !_closing && epoch == _sessionEpoch && owner?.user != null &&
+      owner == _syncIdentity && owner == _navigation?.owner &&
+      _navigation!.current(ref);
 
   Future<void>? _draining;
   int? _drainGeneration;
@@ -376,9 +381,20 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     // переживает смену экранов без повторных запросов и перестройки MaterialApp.
     ref.listenManual(appUpdateVersionProvider, (_, _) {});
     // До подтверждения авторизации фоновые сетевые процессы закрыты.
-    ref.read(backgroundProcessGateProvider).transitionTo(
-      BackgroundProcessMode.login,
-      reason: 'app_init',
+    _gate = ref.read(backgroundProcessGateProvider);
+    _gate.transitionTo(BackgroundProcessMode.login, reason: 'app_init');
+    // Freeze the old stack before a slow logout can rebuild it with the
+    // old identity and a freshly cleared tenant. Going offline is not logout.
+    _gate.registerPauseHook('session_navigation', (mode) {
+      if (!mounted || _closing || !_syncInitialized ||
+          mode == BackgroundProcessMode.offline) {
+        return;
+      }
+      setState(() => _closing = true);
+    });
+    ref.listenManual(
+      authProvider.select((state) => state.status == AuthStatus.authenticated),
+      (_, _) => _closing = false,
     );
     // Start the background sync worker (outgoing pending changes).
     // OFFLINE: listenManual, а не однократный read: провайдер пересоздаётся
@@ -440,6 +456,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _gate.unregisterPauseHook('session_navigation');
     _cancelSessionSubscriptions();
     _syncWorkerSub?.close();
     _outboxSyncSub?.close();
@@ -725,11 +742,12 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           },
         );
       }
-      if (_mapKey.currentContext == null) await WidgetsBinding.instance.endOfFrame;
+      if (_navigatorKey.currentState == null) {
+        await WidgetsBinding.instance.endOfFrame;
+      }
       if (!current() || stillAllowed?.call() == false) return;
-      final context = _mapKey.currentContext;
-      if (context == null || !context.mounted) return;
-      final navigator = Navigator.of(context, rootNavigator: true);
+      final navigator = _navigatorKey.currentState;
+      if (navigator == null || !navigator.mounted) return;
       await _pushRoutes.open(
         navigator,
         route,
@@ -845,22 +863,15 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
 
       // 1.5 КРИТИЧНО: Слушаем force_logout (деактивация/блокировка админом)
       _forceLogoutSub?.cancel();
-      _forceLogoutSub = realtimeService.onForceLogout.listen((reason) async {
+      _forceLogoutSub = realtimeService.onForceLogout.listen((reason) {
         if (!currentSession()) return;
         logDebug('⛔ [Main] Force logout received: $reason');
-        
-        // Очищаем сохраненные токены
-        final storage = ref.read(secureStorageServiceProvider);
-        await storage.clearAuthData();
-        if (!currentSession()) return;
-        
-        // Отключаем WebSocket (уже сделано в RealtimeService, но для надёжности)
-        realtimeService.disconnect();
-        
-        // Обновляем состояние авторизации → выкидываем на экран логина
-        // и очищаем OfflineAuthVault, чтобы заблокированный аккаунт не мог войти офлайн.
-        ref.read(authProvider.notifier).logout(clearOfflineVault: true);
-        
+
+        // Закрываем доступ сразу. Очистка токенов выполняется внутри
+        // очереди Auth, где следующий вход не обгонит выход.
+        gate.transitionTo(BackgroundProcessMode.transitioning, reason: 'force_logout');
+        unawaited(ref.read(authProvider.notifier).logout(clearOfflineVault: true));
+
         // Показываем уведомление пользователю
         final message = reason == 'deactivated'
             ? 'Ваш аккаунт был деактивирован администратором'
@@ -1059,27 +1070,34 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final authState = ref.watch(authProvider);
 
-    // Быстрая смена аккаунта может пройти между двумя кадрами. Сверяем
-    // саму сессию, даже если оба кадра показывают авторизованного пользователя.
-    final identity = authState.status == AuthStatus.authenticated
-        ? ref.watch(offlineIdentityProvider)
-        : null;
-    if (_syncInitialized && identity != _syncIdentity) {
-      _cancelSessionSubscriptions();
-      if (AppPlatform.isMobile) ref.read(mobilePushServiceProvider).cancel();
-      ref.read(backgroundProcessGateProvider).transitionTo(
-        BackgroundProcessMode.login,
-        reason: 'session_changed',
-      );
+    final session = ref.watch(navigationSessionProvider);
+    final signedIn = session.owner != null && !_closing;
+    if (!identical(_navigation, session) || (_closing && _syncInitialized)) {
+      if (_navigation != null) {
+        final wasSyncing = _syncInitialized;
+        _cancelSessionSubscriptions();
+        if (wasSyncing && AppPlatform.isMobile) {
+          ref.read(mobilePushServiceProvider).cancel();
+        }
+        if (wasSyncing && _gate.canResume) {
+          _gate.transitionTo(BackgroundProcessMode.login, reason: 'session_changed');
+        }
+      }
+      _navigation = session;
+      _navigatorKey = GlobalKey<NavigatorState>();
+      // Reusing the map key would graft its State into the next stack.
+      _mapKey = GlobalKey<MapScreenState>();
+      _rootObservers = _newRootObservers();
     }
-
-    if (identity != null && identity.user != null && !_syncInitialized) {
+    final identity = session.owner;
+    if (signedIn && identity != null && identity.user != null && !_syncInitialized) {
       _initializeSyncPipeline(identity);
     }
 
     final themeMode = ref.watch(themeModeProvider);
 
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       navigatorObservers: _rootObservers,
       title: 'Teplo Service',
       debugShowCheckedModeBanner: false,
@@ -1098,9 +1116,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       locale: const Locale('ru'),
       builder: (context, child) {
         if (child == null) return const SizedBox.shrink();
-        final content = authState.status == AuthStatus.authenticated
+        final content = signedIn
             ? OperatorShortcuts(
-                openPalette: () => _mapKey.currentState?.openCommandPalette(),
+                openPalette: () {
+                  if (mounted && !_closing && session.current(ref)) {
+                    _mapKey.currentState?.openCommandPalette();
+                  }
+                },
                 child: _SafeAreaBannerOverlay(child: child),
               )
             : child;
@@ -1109,8 +1131,10 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           child: content,
         );
       },
-      onGenerateRoute: authState.status == AuthStatus.authenticated ? financeRoute : null,
-      home: _getHome(authState),
+      onGenerateRoute: signedIn ? financeRoute : null,
+      home: _closing
+          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+          : _getHome(authState),
     );
   }
 
