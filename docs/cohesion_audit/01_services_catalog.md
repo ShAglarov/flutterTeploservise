@@ -859,7 +859,7 @@
 - Класс `QrPaymentsService:229` → `close:241`, `latest:286`, `issue:297`, `find:306`, `reviews:315`, `history:327`, `options:342`, `resolve:350`, `match:390`
 - Типы `InvoiceStatus:45`, `QrBankTransfer:113`, `QrResolution:134`, `QrDecision:188`
 - Функции `isQrBankDisconnected:419`, `qrFailure:426`
-- Доступ к провайдерам `currentOrganizationProvider:20`, `tenantSessionProvider:21`, `currentOrganizationFunctionProvider:22`, `dioProvider:37`
+- Доступ к провайдерам `currentOrganizationProvider:20`, `tenantSessionProvider:21`, `currentOrganizationFunctionProvider:22`, `permissionStateProvider:23`, `dioProvider:37`
 - Подключение из `import` `lib/screens/qr_payments/decision_screen.dart:10`
 
 ### `lib/services/sber_connection_service.dart`
