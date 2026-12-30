@@ -36,6 +36,17 @@ void _watchChanges(Ref ref, Set<String> entities, Future<void> Function() refres
   ref.onDispose(sub.cancel);
 }
 
+// Ref принадлежит конкретной сборке провайдера. Проверяем его, а не
+// новый ref того же Notifier после переключения пользователя/организации.
+bool Function() _measurementScope(Ref owner) {
+  final session = TenantService.sessionGeneration;
+  final identity = owner.read(offlineIdentityProvider);
+  final org = owner.read(currentOrganizationProvider);
+  return () => owner.mounted && session == TenantService.sessionGeneration &&
+      owner.read(offlineIdentityProvider) == identity &&
+      owner.read(currentOrganizationProvider) == org;
+}
+
 /// Актуализация журнала и обращений при смене состояния события.
 final telemetryAlertsProvider = StreamProvider.autoDispose<Map<String, dynamic>>(
   (ref) => ref.watch(realtimeServiceProvider).onBoilerTelemetryAlert,
@@ -63,11 +74,13 @@ class TelemetryOverviewNotifier extends Notifier<Map<int, TelemetryOverviewModel
 
   @override
   Map<int, TelemetryOverviewModel> build() {
+    ref.watch(tenantSessionProvider);
     ref.listen(isOfflineProvider, (before, offline) {
       if (offline) {
         ++_request;
         _refreshing = false;
         state = {for (final e in state.entries) e.key: e.value.asOffline()};
+        if (state.isEmpty) unawaited(_initLoad());
       } else if (before == true) {
         unawaited(refresh());
       }
@@ -116,18 +129,16 @@ class TelemetryOverviewNotifier extends Notifier<Map<int, TelemetryOverviewModel
   }
 
   Future<void> _initLoad() async {
-    final session = ref;
+    final current = _measurementScope(ref);
+    final request = _request;
     try {
-      if (!ref.mounted) return;
       final service = ref.read(telemetryServiceProvider);
-      final request = _request;
       final cached = await service.getCachedOverview();
-      if (ref.mounted && request == _request && cached.isNotEmpty && state.isEmpty) {
-        state = {for (final item in cached) item.boilerHouseId: item};
+      if (current() && request == _request && cached.isNotEmpty) {
+        state = {for (final item in cached) item.boilerHouseId: item, ...state};
       }
     } catch (_) {}
-    if (!session.mounted) return;
-    await refresh();
+    if (current() && request == _request) await refresh();
   }
 
   void poll({bool force = false}) {
@@ -150,15 +161,21 @@ class TelemetryOverviewNotifier extends Notifier<Map<int, TelemetryOverviewModel
     final request = ++_request;
     _refreshing = true;
     final before = state;
+    final scope = _measurementScope(ref);
+    bool current() => scope() && request == _request;
     try {
-      final list = await ref.read(telemetryServiceProvider).fetchOverview();
-      if (!ref.mounted || request != _request) return;
+      final list = await ref.read(telemetryServiceProvider).fetchOverview(isCurrent: current);
+      if (!current()) return;
       final next = {for (final item in list) item.boilerHouseId: item};
       for (final entry in state.entries) {
         final newer = entry.value;
         final snapshot = next[entry.key];
-        if (newer != before[entry.key] && (snapshot == null ||
-            (newer.source == snapshot.source && newer.measuredAt.isAfter(snapshot.measuredAt)))) {
+        final arrived = newer != before[entry.key];
+        final real = newer.source != 'simulator' && snapshot?.source != 'simulator';
+        if (snapshot == null && arrived ||
+            snapshot != null && (real || arrived && newer.source == snapshot.source) &&
+                (newer.measuredAt.isAfter(snapshot.measuredAt) ||
+                    arrived && newer.measuredAt.isAtSameMomentAs(snapshot.measuredAt))) {
           next[entry.key] = newer;
         }
       }
@@ -166,7 +183,7 @@ class TelemetryOverviewNotifier extends Notifier<Map<int, TelemetryOverviewModel
       _lastFrames.removeWhere((id, _) => next[id]?.isLive != true);
       state = next;
     } catch (_) {
-      if (!ref.mounted || request != _request) return;
+      if (!current()) return;
       _retryOverview = true;
       state = {
         for (final entry in state.entries)
@@ -177,31 +194,39 @@ class TelemetryOverviewNotifier extends Notifier<Map<int, TelemetryOverviewModel
     }
   }
 
-  void _onLiveTelemetryFrame(Map<String, dynamic> data) {
+  Future<void> _onLiveTelemetryFrame(Map<String, dynamic> data) async {
+    if (!ref.mounted || !TelemetryService.validReading(data)) return;
     try {
       final latest = BoilerTelemetryLatestModel.fromJson(data);
-      if (latest.boilerHouseId <= 0) return;
-      final prev = state[latest.boilerHouseId];
-      if ((prev?.source == 'simulator') != (latest.source == 'simulator')) {
+      final id = latest.boilerHouseId;
+      final prev = state[id];
+      final simulated = latest.source == 'simulator';
+      if ((prev?.source == 'simulator') != simulated) {
         poll(force: true);
         return;
       }
-      if (prev != null && latest.measuredAt.isBefore(prev.measuredAt)) return;
-      final updated = TelemetryOverviewModel(
-        boilerHouseId: latest.boilerHouseId,
-        isOnline: latest.isOnline,
-        source: latest.source,
-        overallStatus: latest.overallStatus,
-        statusHeadline: latest.statusHeadline,
-        thermalPowerGcalH: latest.thermalPowerGcalH,
-        efficiencyPct: latest.efficiencyPct,
-        supplyTempC: latest.supplyTempC,
-        returnTempC: latest.returnTempC,
-        activeAlertsCount: prev?.activeAlertsCount ?? 0,
-        measuredAt: latest.measuredAt,
-      );
-      _lastFrames[latest.boilerHouseId] = DateTime.now();
-      state = {...state, latest.boilerHouseId: updated};
+      final scope = _measurementScope(ref);
+      bool current() {
+        if (!scope() || ref.read(isOfflineProvider)) return false;
+        final row = state[id];
+        return (row?.source == 'simulator') == simulated &&
+            (row == null || !latest.measuredAt.isBefore(row.measuredAt));
+      }
+      if (!current()) return;
+      final alerts = TelemetryService.alerts(data);
+      var count = alerts ?? prev?.activeAlertsCount ?? 0;
+      if (!simulated) {
+        final saved = await ref.read(telemetryServiceProvider).cacheLatestLocally(
+          latest, activeAlertsCount: alerts, isCurrent: current,
+        );
+        if (!current() || saved.latest.measuredAt.isAfter(latest.measuredAt)) return;
+        count = saved.activeAlertsCount;
+      }
+      final updated = TelemetryOverviewModel.fromJson({
+        ...data, 'active_alerts_count': count,
+      });
+      _lastFrames[id] = DateTime.now();
+      state = {...state, id: updated};
     } catch (_) {}
   }
 }
@@ -327,6 +352,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
 
   @override
   BoilerDigitalTwinState build() {
+    ref.watch(tenantSessionProvider);
     ref.watch(offlineIdentityProvider);
     ref.watch(currentOrganizationProvider);
     final realtime = ref.watch(realtimeServiceProvider);
@@ -339,11 +365,18 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     _lastFrame = null;
     _generation++;
     ref.listen(isOfflineProvider, (before, offline) {
-      final twin = state.twin;
-      final latest = twin?.latest;
-      if (offline && twin != null && latest != null && latest.isOnline) {
-        final cached = BoilerTelemetryLatestModel.fromJson({...latest.toJson(), 'is_online': false});
-        state = state.copyWith(twin: twin.copyWith(latest: cached));
+      if (offline) {
+        ++_refreshRequest;
+        final twin = state.twin;
+        final latest = twin?.latest;
+        if (state.isLoading && twin == null) {
+          unawaited(_loadInitial());
+        } else if (twin != null && latest != null && latest.isOnline) {
+          final cached = BoilerTelemetryLatestModel.fromJson({...latest.toJson(), 'is_online': false});
+          state = state.copyWith(twin: twin.copyWith(latest: cached), isLoading: false);
+        } else if (state.isLoading) {
+          state = state.copyWith(isLoading: false);
+        }
       } else if (!offline && before == true) {
         unawaited(refresh());
       }
@@ -366,6 +399,23 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     return const BoilerDigitalTwinState(isLoading: true);
   }
 
+  BoilerDigitalTwinModel _withLatest(BoilerDigitalTwinModel twin) {
+    final incoming = twin.latest;
+    if (twin.boilerHouseId != boilerHouseId ||
+        incoming != null && incoming.boilerHouseId != boilerHouseId) {
+      throw const FormatException('Запрошена другая котельная');
+    }
+    final previous = state.twin?.latest;
+    if (previous == null || previous.source == 'simulator' ||
+        twin.config.activeScenarioCode != null || incoming?.source == 'simulator') {
+      return twin;
+    }
+    if (incoming == null || incoming.measuredAt.isBefore(previous.measuredAt)) {
+      return twin.copyWith(latest: previous);
+    }
+    return twin;
+  }
+
   // При потере WS контроль свежести показаний остаётся на сервере.
   Future<void> _pollIfIdle() async {
     if (_disposed || !ref.mounted || !ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed || ref.read(isOfflineProvider) || _polling || state.isLoading || state.isSubmitting ||
@@ -375,15 +425,20 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     final last = _lastFrame;
     if (last != null && DateTime.now().difference(last) < const Duration(seconds: 5)) return;
     final generation = _generation;
-    final request = _refreshRequest;
+    final request = ++_refreshRequest;
     final session = ref;
+    final scope = _measurementScope(session);
+    bool current() => scope() && !_disposed && generation == _generation &&
+        request == _refreshRequest && !state.isSubmitting && _lastFrame == last;
     _polling = true;
     try {
-      final twin = await ref.read(telemetryServiceProvider).fetchDigitalTwin(boilerHouseId);
-      if (_disposed || generation != _generation || request != _refreshRequest || state.isSubmitting || _lastFrame != last) return;
-      state = state.copyWith(twin: twin, clearError: true);
+      final twin = await ref.read(telemetryServiceProvider).fetchDigitalTwin(
+        boilerHouseId, isCurrent: current,
+      );
+      if (!current()) return;
+      state = state.copyWith(twin: _withLatest(twin), clearError: true);
     } catch (_) {
-      if (_disposed || generation != _generation || request != _refreshRequest || _lastFrame != last) return;
+      if (!current()) return;
       final twin = state.twin;
       final latest = twin?.latest;
       if (twin != null && latest != null && latest.isOnline) {
@@ -403,11 +458,14 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
   Future<void> _loadInitial() async {
     if (_disposed) return;
     final generation = _generation;
+    final request = _refreshRequest;
+    final scope = _measurementScope(ref);
+    bool current() => scope() && !_disposed && generation == _generation && request == _refreshRequest;
     final service = ref.read(telemetryServiceProvider);
     // 1. Мгновенный офлайн-кэш из Drift
     try {
       final cached = await service.getCachedLatest(boilerHouseId);
-      if (!_disposed && generation == _generation && cached != null && state.twin == null) {
+      if (current() && cached != null && cached.boilerHouseId == boilerHouseId && state.twin == null) {
         state = state.copyWith(
           twin: BoilerDigitalTwinModel(
             boilerHouseId: boilerHouseId,
@@ -420,27 +478,29 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     } catch (_) {}
 
     // 2. Свежие данные с сервера
-    if (!_disposed && generation == _generation) await refresh();
+    if (current()) await refresh();
   }
 
   Future<void> refresh({bool scenarios = true}) async {
     if (_disposed) return;
     final generation = _generation;
     final request = ++_refreshRequest;
+    final scope = _measurementScope(ref);
+    bool current() => scope() && !_disposed && generation == _generation && request == _refreshRequest;
     final lastFrame = _lastFrame;
     final service = ref.read(telemetryServiceProvider);
     try {
       final results = await Future.wait([
-        service.fetchDigitalTwin(boilerHouseId),
+        service.fetchDigitalTwin(boilerHouseId, isCurrent: current),
         if (scenarios || state.scenarios.isEmpty) service.fetchScenarios(),
       ]);
-      if (_disposed || generation != _generation || request != _refreshRequest) return;
-      var twin = results[0] as BoilerDigitalTwinModel;
+      if (!current()) return;
+      var twin = _withLatest(results[0] as BoilerDigitalTwinModel);
       final previous = state.twin?.latest;
       if (_lastFrame != lastFrame && previous != null &&
           twin.latest?.source == previous.source &&
           twin.latest?.scenarioCode == previous.scenarioCode &&
-          twin.latest!.measuredAt.isBefore(previous.measuredAt)) {
+          !twin.latest!.measuredAt.isAfter(previous.measuredAt)) {
         twin = twin.copyWith(latest: previous);
       }
       final scenarioList = results.length > 1
@@ -459,7 +519,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
         _ensureSimTimer();
       }
     } catch (e) {
-      if (_disposed || generation != _generation || request != _refreshRequest) return;
+      if (!current()) return;
       state = state.copyWith(
         isLoading: false,
         errorMessage: ref.read(isOfflineProvider)
@@ -471,28 +531,39 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     }
   }
 
-  void _handleWsTelemetry(Map<String, dynamic> data) {
-    if (_disposed) return;
-    final bhId = (data['boiler_house_id'] as num?)?.toInt();
-    if (bhId != boilerHouseId) return;
+  Future<void> _handleWsTelemetry(Map<String, dynamic> data) async {
+    if (_disposed || !ref.mounted || !TelemetryService.validReading(data, boilerHouseId)) return;
     try {
       final latest = BoilerTelemetryLatestModel.fromJson(data);
-      final cur = state.twin;
-      if (cur != null) {
-        // Режим устанавливает конфигурация сервера, а не порядок доставки WS.
-        final scenario = cur.config.activeScenarioCode;
+      final generation = _generation;
+      final scope = _measurementScope(ref);
+      bool current() {
+        if (!scope() || _disposed || generation != _generation || ref.read(isOfflineProvider)) return false;
+        final twin = state.twin;
+        final scenario = twin?.config.activeScenarioCode;
         if ((scenario != null) != (latest.source == 'simulator') ||
-            (scenario != null && latest.scenarioCode != scenario)) {
-          return;
+            scenario != null && latest.scenarioCode != scenario) {
+          return false;
         }
-        final previous = cur.latest;
-        if (previous != null && previous.source == latest.source &&
-            latest.measuredAt.isBefore(previous.measuredAt)) {
-          return;
-        }
-        _lastFrame = DateTime.now();
-        state = state.copyWith(twin: cur.copyWith(latest: latest), clearError: true);
+        final previous = twin?.latest;
+        return previous == null ||
+            (previous.source == 'simulator') != (latest.source == 'simulator') ||
+            !latest.measuredAt.isBefore(previous.measuredAt);
       }
+      if (!current()) return;
+      if (latest.source != 'simulator') {
+        final saved = await ref.read(telemetryServiceProvider).cacheLatestLocally(
+          latest, activeAlertsCount: TelemetryService.alerts(data), isCurrent: current,
+        );
+        if (!current() || saved.latest.measuredAt.isAfter(latest.measuredAt)) return;
+      }
+      final twin = state.twin ?? BoilerDigitalTwinModel(
+        boilerHouseId: boilerHouseId,
+        boilerHouseAddress: 'Котельная #$boilerHouseId',
+        config: BoilerTelemetryConfigModel(boilerHouseId: boilerHouseId),
+      );
+      _lastFrame = DateTime.now();
+      state = state.copyWith(twin: twin.copyWith(latest: latest), clearError: true);
     } catch (_) {}
   }
 

@@ -95,7 +95,7 @@ class _Telemetry extends Fake implements TelemetryService {
   Future<List<TelemetryScenarioInfo>> fetchScenarios() async => [];
 
   @override
-  Future<BoilerDigitalTwinModel> fetchDigitalTwin(int boilerHouseId) async =>
+  Future<BoilerDigitalTwinModel> fetchDigitalTwin(int boilerHouseId, {bool Function()? isCurrent}) async =>
       BoilerDigitalTwinModel(
         boilerHouseId: boilerHouseId,
         boilerHouseAddress: 'Котельная ${++reads}',

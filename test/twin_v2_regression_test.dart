@@ -55,7 +55,7 @@ class _Backend extends Fake implements TelemetryService {
   Future<List<TelemetryScenarioInfo>> fetchScenarios() async => [];
 
   @override
-  Future<BoilerDigitalTwinModel> fetchDigitalTwin(int boilerHouseId) async =>
+  Future<BoilerDigitalTwinModel> fetchDigitalTwin(int boilerHouseId, {bool Function()? isCurrent}) async =>
       BoilerDigitalTwinModel(
         boilerHouseId: boilerHouseId,
         boilerHouseAddress: 'Котельная №42',
@@ -70,7 +70,7 @@ class _Backend extends Fake implements TelemetryService {
   Future<List<TelemetryOverviewModel>> getCachedOverview() async => [];
 
   @override
-  Future<List<TelemetryOverviewModel>> fetchOverview() async {
+  Future<List<TelemetryOverviewModel>> fetchOverview({bool Function()? isCurrent}) async {
     if (unreachable) throw StateError('Нет связи');
     return [
       TelemetryOverviewModel.fromJson(_reading(scenario: scenario).toJson()),
