@@ -213,6 +213,74 @@ void main() {
     await api.submit(t, 1);
   });
 
+  for (final remote in [false, true]) {
+    final path = remote ? '/accounts/1' : '/payment-documents/';
+    testWidgets('2.04 Маршрут поверх выбора во время GET $path не блокирует повторную попытку', (t) async {
+      final pending = Completer<void>();
+      final account = _row(1, name: 'Смирнов', number: 209);
+      final api = _Directory()..rows = [account, if (remote) for (var i = 2; i <= 200; i++) _row(i)];
+      if (remote) {
+        api.onDetail = (id) async {
+          await pending.future;
+          return api.reply(account);
+        };
+      } else {
+        api.documents = pending;
+      }
+      await api.open(t);
+      await t.tap(find.text(_changed));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 20));
+      expect(api.requests.last.path, path);
+
+      final navigator = Navigator.of(t.element(find.text('Выбор ЛС')));
+      final overlay = navigator.push<void>(MaterialPageRoute(
+        builder: (_) => const Scaffold(body: Text('Входящее уведомление')),
+      ));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      pending.complete();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text('Входящее уведомление'), findsOneWidget);
+      navigator.pop();
+      await overlay;
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text('Выбор ЛС'), findsOneWidget);
+      expect(t.widget<ListTile>(find.widgetWithText(ListTile, _changed)).onTap, isNotNull);
+      await t.tap(find.text(_changed));
+      await t.pumpAndSettle();
+      expect(api.requests.where((r) => r.path == path), hasLength(2));
+      await api.submit(t, 1);
+    });
+  }
+
+  testWidgets('2.04 ПД первой попытки не снимает блокировку нового выбора того же ЛС', (t) async {
+    final first = Completer<void>();
+    final second = Completer<void>();
+    final api = _Directory()..documents = first..rows = [_row(1, name: 'Смирнов', number: 209)];
+    await api.open(t);
+    await t.tap(find.text(_changed));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 5));
+    expect(api.requests.last.path, '/payment-documents/');
+    await t.enterText(find.byType(TextField).last, 'Смир');
+    await t.pumpAndSettle();
+    api.documents = second;
+    await t.tap(find.text(_changed));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 5));
+    expect(api.requests.where((r) => r.path == '/payment-documents/'), hasLength(2));
+    first.complete();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 20));
+    expect(t.widget<ListTile>(find.widgetWithText(ListTile, _changed)).onTap, isNull);
+    second.complete();
+    await t.pumpAndSettle();
+    await api.submit(t, 1);
+  });
+
   testWidgets('2.04 Удаление ЛС во время загрузки ПД предлагает выбрать другой', (t) async {
     final api = _Directory()..documents = Completer<void>();
     await api.open(t);

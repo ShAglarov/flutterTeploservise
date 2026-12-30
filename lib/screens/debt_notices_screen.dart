@@ -2622,14 +2622,16 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
 
   Future<void> _pick(int shownId) async {
     if (_selected != null || !_directory.active) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return;
     final remote = _directory.page?.more == true;
     final ticket = ++_selection;
     setState(() {
       _selected = shownId;
       _message = null;
     });
-    bool current() => mounted && ticket == _selection && _directory.active && _selected == shownId &&
-        ModalRoute.of(context)?.isCurrent == true;
+    bool ownsSelection() => mounted && ticket == _selection && _selected == shownId;
+    bool current() => ownsSelection() && _directory.active && route.isCurrent;
     void reject(String message) {
       if (!current()) return;
       setState(() {
@@ -2675,6 +2677,10 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
       });
     } catch (_) {
       reject('Не удалось сверить ЛС. Обновите список и повторите выбор.');
+    } finally {
+      // A route above the picker prevents pop, but this attempt is over.
+      // A retry can already be waiting for documents for the very same ID.
+      if (ownsSelection() && route.isActive) setState(() => _selected = null);
     }
   }
 
