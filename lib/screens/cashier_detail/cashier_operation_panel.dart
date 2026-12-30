@@ -32,6 +32,8 @@ enum CashierPanelMode { pay, recalc, charge, correct, undoRedo }
 
 enum CashierPaySubMode { smart, byService, manual }
 
+enum _SmartAmountSource { typed, preset, period }
+
 /// Панель кассовых операций с живым предпросмотром «Было → Стало».
 ///
 /// Работает и в sticky-колонке Desktop (`>= 960px`), и внутри
@@ -97,7 +99,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   String _undoRedoTarget = 'undo'; // 'undo' | 'redo'
   bool _capToDebt = false;
   DateTimeRange? _paymentPeriod;
-  bool _amountFromChip = false;
+  _SmartAmountSource _amountSource = _SmartAmountSource.preset;
+  String? _periodHint;
   bool _autoWriteoffRounding = false;
   bool _recalcIsMinus = true;
   String _paymentMethod = 'cashier'; // 'cashier' (Касса) | 'bank' (Банк)
@@ -245,7 +248,13 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       if (_mode != CashierPanelMode.correct) {
         _syncCorrectFieldValue();
       }
-      if (_buildPreviewBody() != null) {
+      final range = _calculatedPeriod;
+      if (!_busy && range != null) {
+        // Остатки из старого предпросмотра относятся к предыдущей версии.
+        _preview = null;
+        _fillPeriodAmount(range);
+        _schedulePreview(immediate: true);
+      } else if (_buildPreviewBody() != null) {
         _schedulePreview(immediate: true);
       }
     }
@@ -313,7 +322,10 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
 
   void _resetPaymentOptions() {
     _paymentPeriod = null;
-    _amountFromChip = false;
+    if (_amountSource == _SmartAmountSource.period) {
+      _amountSource = _SmartAmountSource.preset;
+    }
+    _periodHint = null;
     _autoWriteoffRounding = false;
   }
 
@@ -327,17 +339,46 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     'auto_writeoff_rounding': _autoWriteoffRounding,
   };
 
-  void _selectPeriod(DateTimeRange? range, double? amount) {
+  DateTimeRange? get _calculatedPeriod =>
+      _amountSource == _SmartAmountSource.period ? _paymentPeriod : null;
+
+  void _fillPeriodAmount(DateTimeRange range) {
+    final amount = cashierPeriodAmount(
+      widget.details,
+      _preview,
+      range,
+      capToDebt: _capToDebt,
+    );
+    _amountSource = _SmartAmountSource.period;
+    _periodHint = amount.hint;
+    final cents = amount.cents;
+    _smartAmountCtrl.text = cents == null ? '' : (cents / 100).toStringAsFixed(2);
+    _amountFieldError = null;
+  }
+
+  void _selectPeriod(DateTimeRange? range, {bool fromChip = false}) {
     setState(() {
       _paymentPeriod = range;
-      if (_paySubMode == CashierPaySubMode.smart &&
-          amount != null &&
-          (_smartAmountCtrl.text.trim().isEmpty || _amountFromChip)) {
-        _smartAmountCtrl.text = amount.toStringAsFixed(2);
-        _amountFromChip = true;
-        _amountFieldError = null;
+      _periodHint = null;
+      // «От» и «По» запрашивают новый расчёт. Быстрые кнопки сохраняют
+      // сумму, которую кассир ввёл сам, например с округлением.
+      final keepTyped = fromChip &&
+          _amountSource == _SmartAmountSource.typed &&
+          _smartAmountCtrl.text.trim().isNotEmpty;
+      if (range != null && !keepTyped &&
+          _paySubMode == CashierPaySubMode.smart &&
+          _allocation == null) {
+        _fillPeriodAmount(range);
       }
     });
+    _schedulePreview(immediate: true);
+  }
+
+  void _useAmountPreset(double amount) {
+    _smartAmountCtrl.text = amount.toStringAsFixed(2);
+    _amountSource = _SmartAmountSource.preset;
+    _periodHint = null;
+    _amountFieldError = null;
     _schedulePreview(immediate: true);
   }
 
@@ -1503,14 +1544,19 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(
               labelText: 'Сумма оплаты (₽)',
-              hintText: formatMoneyNumberForUi(debt > 0 ? debt : 0),
+              hintText: _periodHint == null
+                  ? formatMoneyNumberForUi(debt > 0 ? debt : 0)
+                  : null,
+              helperText: _periodHint,
+              helperMaxLines: 3,
               suffixText: '₽',
               errorText: _amountFieldError,
               isDense: true,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
             ),
             onChanged: (_) {
-              _amountFromChip = false;
+              _amountSource = _SmartAmountSource.typed;
+              _periodHint = null;
               if (_amountFieldError != null) {
                 setState(() => _amountFieldError = null);
               }
@@ -1526,27 +1572,13 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                 ActionChip(
                   label: Text('Весь долг (${formatRubForUi(debt)})', style: const TextStyle(fontSize: 11.5)),
                   visualDensity: VisualDensity.compact,
-                  onPressed: _busy
-                      ? null
-                      : () {
-                          _smartAmountCtrl.text = debt.toStringAsFixed(2);
-                          _amountFieldError = null;
-                          _amountFromChip = false;
-                          _schedulePreview(immediate: true);
-                        },
+                  onPressed: _busy ? null : () => _useAmountPreset(debt),
                 ),
               if (charged >= 0.005)
                 ActionChip(
                   label: Text('Начислено (${formatRubForUi(charged)})', style: const TextStyle(fontSize: 11.5)),
                   visualDensity: VisualDensity.compact,
-                  onPressed: _busy
-                      ? null
-                      : () {
-                          _smartAmountCtrl.text = charged.toStringAsFixed(2);
-                          _amountFieldError = null;
-                          _amountFromChip = false;
-                          _schedulePreview(immediate: true);
-                        },
+                  onPressed: _busy ? null : () => _useAmountPreset(charged),
                 ),
             ],
           ),
@@ -1566,7 +1598,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             onChanged: _busy
                 ? null
                 : (v) {
-                    setState(() => _capToDebt = v);
+                    setState(() {
+                      _capToDebt = v;
+                      final range = _calculatedPeriod;
+                      if (range != null) _fillPeriodAmount(range);
+                    });
                     _schedulePreview(immediate: true);
                   },
           ),

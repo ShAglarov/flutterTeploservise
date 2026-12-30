@@ -9,6 +9,7 @@ import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/cashier_detail/cashier_operation_panel.dart';
+import 'package:teploservice_flutter/screens/cashier_detail/cashier_payment_period.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 
@@ -112,6 +113,7 @@ Future<_CashierApi> _panel(
   WidgetTester tester, {
   CashierPaySubMode mode = CashierPaySubMode.smart,
   OfflineOutboxRepository? repo,
+  CashierDocumentDetails? details,
   bool gap = false,
 }) async {
   final api = _CashierApi();
@@ -132,7 +134,7 @@ Future<_CashierApi> _panel(
             child: SizedBox(
               width: 370,
               child: CashierOperationPanel(
-                details: _details(gap: gap),
+                details: details ?? _details(gap: gap),
                 initialPaySubMode: mode,
                 canCreate: true,
                 canUpdate: true,
@@ -163,7 +165,200 @@ Future<void> _amount(WidgetTester tester, String text) async {
   await tester.pumpAndSettle();
 }
 
+String _smartAmount(WidgetTester tester) => tester
+    .widget<TextField>(_key('cashier_smart_amount_field'))
+    .controller!
+    .text;
+
+Future<void> _throughJanuary(WidgetTester tester) async {
+  await _tap(tester, 'cashier_period_to');
+  await _tap(tester, 'month_picker_next_year');
+  await _tap(tester, 'month_picker_m_1');
+}
+
 void main() {
+  test('Аванс покрывает будущие месяцы по порядку, включая часть месяца', () {
+    final details = CashierDocumentDetails.fromJson({
+      'period_date': '2026-12-01',
+      'totals': {'charged': 0, 'debt_end': -3500.15},
+      'period_history': [
+        {'period_date': '2026-10-01', 'charged': 2900},
+        {'period_date': '2026-11-01', 'charged': 3017.45},
+      ],
+    });
+    int? due(int first, int last) => cashierPeriodAmount(
+      details,
+      null,
+      DateTimeRange(start: DateTime(2027, first), end: DateTime(2027, last)),
+      capToDebt: false,
+    ).cents;
+
+    expect(due(1, 1), 0);
+    expect(due(1, 2), 253475);
+    expect(due(2, 2), 253475);
+    expect(due(3, 3), 301745);
+  });
+
+  testWidgets(
+    'Ноябрь–январь включительно заменяет сумму за два месяца в поле, предпросмотре и оплате',
+    (tester) async {
+      final details = CashierDocumentDetails.fromJson({
+        'id': 77,
+        'period_date': '2026-12-01',
+        'debt_breakdown': [
+          {'kind': 'period', 'period_date': '2026-11-01', 'amount': 3017.45},
+          {'kind': 'period', 'period_date': '2026-12-01', 'amount': 3017.45},
+        ],
+        'services': [
+          {'key': 'maintenance', 'charged': 3017.45, 'debt_end': 6034.90},
+        ],
+        'totals': {'charged': 3017.45, 'debt_end': 6034.90},
+      });
+      final api = await _panel(tester, details: details);
+      await _tap(tester, 'cashier_period_2m');
+      expect(_smartAmount(tester), '6034.90');
+      await _throughJanuary(tester);
+      expect(_smartAmount(tester), '9052.35');
+      expect(find.textContaining('Аванс рассчитан по'), findsOneWidget);
+      expect(api.previews.last['amount'], 9052.35);
+      await _tap(tester, 'cashier_sheet_submit_btn');
+      expect(api.payments.single.data['total_amount'], 9052.35);
+      for (final body in [api.previews.last, api.payments.single.data]) {
+        expect(body['period_from'], '2026-11-01');
+        expect(body['period_to'], '2027-01-01');
+        expect(body['overpayment_mode'], 'advance');
+      }
+    },
+  );
+
+  testWidgets(
+    'Выбор границ пересчитывает введённую сумму, после выбора доступна ручная правка',
+    (tester) async {
+      final api = await _panel(tester);
+      await _amount(tester, '6034,90');
+      await _tap(tester, 'cashier_period_from');
+      await _tap(tester, 'month_picker_m_11');
+      expect(_smartAmount(tester), '3017.45');
+      await _throughJanuary(tester);
+      expect(_smartAmount(tester), '9052.35');
+      expect(find.textContaining('долг за другие месяцы'), findsOneWidget);
+      await _amount(tester, '9052');
+      expect(find.textContaining('долг за другие месяцы'), findsNothing);
+      expect(api.previews.last['amount'], 9052);
+      expect(api.previews.last['period_to'], '2027-01-01');
+    },
+  );
+
+  testWidgets(
+    'Весь долг и Авто не мешают пересчитать сумму при выборе месяца',
+    (tester) async {
+      await _panel(tester);
+      final allDebt = find.textContaining('Весь долг');
+      await tester.ensureVisible(allDebt);
+      await tester.tap(allDebt);
+      await tester.pumpAndSettle();
+      expect(_smartAmount(tester), '8973.75');
+      await _tap(tester, 'cashier_period_2m');
+      expect(_smartAmount(tester), '5956.30');
+      await _tap(tester, 'cashier_period_reset');
+      expect(_smartAmount(tester), '5956.30');
+      await _tap(tester, 'cashier_period_1m');
+      expect(_smartAmount(tester), '2938.85');
+    },
+  );
+
+  testWidgets(
+    'При обновлении документа меняется только рассчитанная по периоду сумма',
+    (tester) async {
+      await _panel(tester);
+      await _tap(tester, 'cashier_period_1m');
+      expect(_smartAmount(tester), '2938.85');
+      await _panel(
+        tester,
+        details: CashierDocumentDetails.fromJson({
+          ..._details().raw,
+          'debt_breakdown': [
+            {'kind': 'period', 'period_date': '2026-12-01', 'amount': 3017.45},
+          ],
+          'totals': {'charged': 3017.45, 'debt_end': 3017.45},
+        }),
+      );
+      expect(_smartAmount(tester), '0.00');
+      expect(_key('cashier_preview_diff_box'), findsNothing);
+      await _amount(tester, '100');
+      await _panel(tester);
+      expect(_smartAmount(tester), '100');
+    },
+  );
+
+  testWidgets(
+    'Изменение лимита убирает и возвращает аванс, не затирая ручную правку',
+    (tester) async {
+      final api = await _panel(tester);
+      await _throughJanuary(tester);
+      expect(_smartAmount(tester), '11991.20');
+      await _tap(tester, 'cashier_cap_to_debt_switch');
+      expect(_smartAmount(tester), '8973.75');
+      expect(api.previews.last['overpayment_mode'], 'cap_to_debt');
+      await _tap(tester, 'cashier_cap_to_debt_switch');
+      expect(_smartAmount(tester), '11991.20');
+      await _amount(tester, '100');
+      await _tap(tester, 'cashier_cap_to_debt_switch');
+      expect(_smartAmount(tester), '100');
+    },
+  );
+
+  testWidgets(
+    'За частично оплаченный месяц берётся остаток, оплаченный месяц пропускается',
+    (tester) async {
+      final api = await _panel(
+        tester,
+        details: CashierDocumentDetails.fromJson({
+          'id': 77,
+          'period_date': '2026-12-01',
+          'debt_breakdown': [
+            {'kind': 'period', 'period_date': '2026-10-01', 'amount': 100.05},
+            {'kind': 'period', 'period_date': '2026-12-01', 'amount': 3017.45},
+          ],
+          'totals': {'charged': 3017.45, 'debt_end': 3117.50},
+        }),
+      );
+      await _tap(tester, 'cashier_period_to');
+      await _tap(tester, 'month_picker_m_12');
+      expect(_smartAmount(tester), '3117.50');
+      await _tap(tester, 'cashier_period_to');
+      await _tap(tester, 'month_picker_m_11');
+      expect(api.previews.last['amount'], 100.05);
+      await _tap(tester, 'cashier_period_from');
+      await _tap(tester, 'month_picker_m_11');
+      expect(_smartAmount(tester), '0.00');
+      await _tap(tester, 'cashier_sheet_submit_btn');
+      expect(api.payments, isEmpty);
+    },
+  );
+
+  testWidgets('Без ставки аванса касса не оставляет старую сумму', (
+    tester,
+  ) async {
+    final api = await _panel(
+      tester,
+      details: CashierDocumentDetails.fromJson({
+        'id': 77,
+        'period_date': '2026-12-01',
+        'debt_breakdown': [
+          {'kind': 'period', 'period_date': '2026-11-01', 'amount': 100},
+        ],
+        'totals': {'charged': 0, 'debt_end': 100},
+      }),
+    );
+    await _tap(tester, 'cashier_period_1m');
+    await _throughJanuary(tester);
+    expect(_smartAmount(tester), isEmpty);
+    expect(find.textContaining('Введите сумму вручную'), findsOneWidget);
+    await _tap(tester, 'cashier_sheet_submit_btn');
+    expect(api.payments, isEmpty);
+  });
+
   testWidgets(
     'Предпросмотр скрывает только отмеченный сервером хвост округления',
     (tester) async {
@@ -264,7 +459,10 @@ void main() {
       final api = await _panel(tester);
       api.rounding = 0.50;
       await _amount(tester, '8973.25');
-      expect(find.textContaining('+0,50\u00A0₽ до 0,00\u00A0₽'), findsOneWidget);
+      expect(
+        find.textContaining('+0,50\u00A0₽ до 0,00\u00A0₽'),
+        findsOneWidget,
+      );
       await _tap(tester, 'cashier_rounding_switch');
       expect(api.previews.last['auto_writeoff_rounding'], isTrue);
       expect(find.text('Округление · ТО'), findsOneWidget);
@@ -300,7 +498,10 @@ void main() {
       api.rounding = -0.22;
       await _amount(tester, '8973.97');
       await _tap(tester, 'cashier_period_3m');
-      expect(find.textContaining('−0,22\u00A0₽ до 0,00\u00A0₽'), findsOneWidget);
+      expect(
+        find.textContaining('−0,22\u00A0₽ до 0,00\u00A0₽'),
+        findsOneWidget,
+      );
       await _tap(tester, 'cashier_rounding_switch');
       expect(api.previews.last['auto_writeoff_rounding'], isTrue);
       api.offline = true;

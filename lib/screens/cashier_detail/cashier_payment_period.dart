@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../models/cashier_detail_models.dart';
@@ -14,14 +16,127 @@ String _label(DateTime? month) => month == null
     ? 'ММ.ГГГГ'
     : '${month.month.toString().padLeft(2, '0')}.${month.year}';
 
-/// Выбор периода не меняет уже введённую кассиром сумму.
+/// В режиме «По услуге» берём только остатки этой услуги из предпросмотра.
+Map<DateTime, int> _unpaidCents(
+  CashierDocumentDetails details,
+  OperationPreviewResult? preview, {
+  required bool smart,
+}) {
+  final cents = <DateTime, int>{};
+  void add(String? iso, double amount) {
+    final date = _month(iso);
+    if (date != null && amount >= 0.005) {
+      cents[date] = (cents[date] ?? 0) + (amount * 100).round();
+    }
+  }
+
+  if (smart && details.debtBreakdown.isNotEmpty) {
+    for (final item in details.debtBreakdown) {
+      if (item.kind == 'period') add(item.periodDate, item.amount);
+    }
+  } else {
+    for (final row in preview?.coveredPeriods ?? const []) {
+      if (row['kind'] != 'period') continue;
+      add(
+        row['period_date']?.toString(),
+        (row['debt_before'] as num?)?.toDouble() ?? 0,
+      );
+    }
+  }
+  return cents;
+}
+
+/// В выставленных месяцах учитываем только непогашенные остатки. Аванс
+/// оцениваем по последнему начислению, как в серверном build_payment_plan.
+({int? cents, String? hint}) cashierPeriodAmount(
+  CashierDocumentDetails details,
+  OperationPreviewResult? preview,
+  DateTimeRange range, {
+  required bool capToDebt,
+}) {
+  final unpaid = _unpaidCents(details, preview, smart: true);
+  final document = _month(details.periodDate);
+  if (document == null ||
+      (!range.start.isAfter(document) &&
+          details.totals.debtEnd > 0 &&
+          details.debtBreakdown.isEmpty &&
+          unpaid.isEmpty)) {
+    return (
+      cents: null,
+      hint: 'Нет разбивки по месяцам. Введите сумму вручную.',
+    );
+  }
+  var debt = 0;
+  for (final entry in unpaid.entries) {
+    if (!entry.key.isBefore(range.start) && !entry.key.isAfter(range.end)) {
+      debt += entry.value;
+    }
+  }
+  if (!range.end.isAfter(document)) {
+    return (
+      cents: debt,
+      hint: debt == 0 ? 'За выбранный период долга нет.' : null,
+    );
+  }
+  if (capToDebt) {
+    return (
+      cents: debt,
+      hint: 'Для аванса отключите ограничение суммой долга.',
+    );
+  }
+  if (!details.isLatestPeriod) {
+    return (
+      cents: null,
+      hint: 'Для расчёта откройте последний документ лицевого счёта.',
+    );
+  }
+
+  var monthly = (details.totals.charged * 100).round();
+  if (monthly <= 0) {
+    DateTime? latest;
+    for (final row in details.periodHistory) {
+      final month = _month(row.periodDate);
+      if (month != null &&
+          !month.isAfter(document) &&
+          row.charged >= 0.005 &&
+          (latest == null || month.isAfter(latest))) {
+        latest = month;
+        monthly = (row.charged * 100).round();
+      }
+    }
+  }
+  if (monthly <= 0) {
+    return (
+      cents: null,
+      hint: 'Нет начисления для расчёта аванса. Введите сумму вручную.',
+    );
+  }
+
+  // Уже внесённый аванс покрывает месяцы сразу после документа, в том
+  // числе те, что предшествуют выбранному диапазону.
+  final balance = (details.totals.debtEnd * 100).round();
+  final credit = math.max(0, -balance);
+  int offset(DateTime month) =>
+      (month.year - document.year) * 12 + month.month - document.month;
+  int due(int months) => math.max(0, months * monthly - credit);
+  final advance = due(offset(range.end)) - due(offset(range.start) - 1);
+  final hint = switch (advance) {
+    0 => 'Будущие месяцы уже покрыты авансом.',
+    _ when balance > debt =>
+      'До зачисления аванса погасится долг за другие месяцы. Проверьте распределение.',
+    _ =>
+      'Аванс рассчитан по ${formatRubForUi(monthly / 100)} в месяц. Начисление может измениться.',
+  };
+  return (cents: debt + advance, hint: hint);
+}
+
 class CashierPaymentPeriod extends StatelessWidget {
   final CashierDocumentDetails details;
   final OperationPreviewResult? preview;
   final bool smart;
   final bool enabled;
   final DateTimeRange? selection;
-  final void Function(DateTimeRange? range, double? amount) onSelect;
+  final void Function(DateTimeRange? range, {bool fromChip}) onSelect;
   final bool writeoff;
   final ValueChanged<bool> onWriteoff;
 
@@ -36,33 +151,6 @@ class CashierPaymentPeriod extends StatelessWidget {
     required this.writeoff,
     required this.onWriteoff,
   });
-
-  /// В режиме «По услуге» используем только её собственные месяцы из
-  /// предпросмотра. Остатки всего счёта могут относиться к другим услугам.
-  Map<DateTime, int> _unpaidCents() {
-    final cents = <DateTime, int>{};
-    void add(String? iso, double amount) {
-      final date = _month(iso);
-      if (date != null && amount >= 0.005) {
-        cents[date] = (cents[date] ?? 0) + (amount * 100).round();
-      }
-    }
-
-    if (smart && details.debtBreakdown.isNotEmpty) {
-      for (final item in details.debtBreakdown) {
-        if (item.kind == 'period') add(item.periodDate, item.amount);
-      }
-    } else {
-      for (final row in preview?.coveredPeriods ?? const []) {
-        if (row['kind'] != 'period') continue;
-        add(
-          row['period_date']?.toString(),
-          (row['debt_before'] as num?)?.toDouble() ?? 0,
-        );
-      }
-    }
-    return cents;
-  }
 
   Future<void> _pick(
     BuildContext context,
@@ -84,12 +172,12 @@ class CashierPaymentPeriod extends StatelessWidget {
     // Перенос границы за другую границу выбирает один месяц.
     final first = start || from == null || from.isAfter(picked) ? picked : from;
     final last = !start || to == null || to.isBefore(picked) ? picked : to;
-    onSelect(DateTimeRange(start: first, end: last), null);
+    onSelect(DateTimeRange(start: first, end: last));
   }
 
   @override
   Widget build(BuildContext context) {
-    final cents = _unpaidCents();
+    final cents = _unpaidCents(details, preview, smart: smart);
     final months = cents.keys.toList()..sort();
     final first = months.firstOrNull;
     final from =
@@ -125,7 +213,7 @@ class CashierPaymentPeriod extends StatelessWidget {
               style: const TextStyle(fontSize: 11.5),
             ),
             tooltip: 'Остаток за период ${formatRubForUi(price)}',
-            onSelected: enabled ? (_) => onSelect(range, price) : null,
+            onSelected: enabled ? (_) => onSelect(range, fromChip: true) : null,
           ),
         );
       }
@@ -176,7 +264,7 @@ class CashierPaymentPeriod extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  onPressed: enabled ? () => onSelect(null, null) : null,
+                  onPressed: enabled ? () => onSelect(null) : null,
                   child: const Text('Авто'),
                 ),
               ] else
