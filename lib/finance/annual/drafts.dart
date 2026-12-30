@@ -91,11 +91,15 @@ extension _RawReport on _Report {
 class _DraftSlot {
   _DraftSlot(this.sync, _Report report)
     : org = report.organizationId,
-      year = report.year;
+      year = report.year,
+      _bundle = false;
+  _DraftSlot.bundle(this.sync, this.org, this.year) : _bundle = true;
+  final bool _bundle;
   final FinanceSync sync;
   final int org;
   final int year;
-  String get key => 'ui/annual/$org/$year';
+  String get key =>
+      _bundle ? 'ui/annual/bundle/$org/$year' : 'ui/annual/$org/$year';
   String? _stamp;
   int _revision = 0;
   static final _tails = Expando<Future<void>>();
@@ -136,9 +140,10 @@ class _DraftSlot {
     }
   }
 
-  Future<void> write(_Report report) {
+  Future<void> write(_Report report) => writeSnapshot(report.draft());
+
+  Future<void> writeSnapshot(_Json snapshot) {
     final revision = ++_revision;
-    final snapshot = report.draft();
     return _serial(() async {
       if (revision != _revision) return;
       await _ensureCurrent();
