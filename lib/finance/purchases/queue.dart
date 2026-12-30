@@ -31,6 +31,24 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
   int _refreshId = 0;
   bool _loading = false;
   bool _pending = false;
+  final _search = TextEditingController();
+  final _chips = ScrollController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _chips.dispose();
+    super.dispose();
+  }
+
+  void _resetFilters() {
+    _search.clear();
+    if (_chips.hasClients) _chips.jumpTo(0);
+    setState(() {
+      _filter = 'all';
+      _query = '';
+    });
+  }
 
   @override
   void initState() {
@@ -165,116 +183,217 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
     final wide = MediaQuery.sizeOf(context).width >= 980;
     final filtered = _list?.where(_include).toList();
     final count = _list?.where((p) => p['unread'] == true).length ?? 0;
-    final list = Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: TextField(
-            onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search),
-              hintText: 'Дом, товар, сотрудник, номер',
+    final searching = _query.isNotEmpty || _filter != 'all';
+    final list = RefreshIndicator(
+      onRefresh: () => _load(force: true),
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FinanceSyncBar(api: api),
+                  FinanceGuide(
+                    topic: 'purchases',
+                    title: 'От заявки до покупки',
+                    hint: _canCreate
+                        ? widget.incidentId == null
+                              ? 'Начните со сметы для открытого инцидента.'
+                              : 'Добавьте смету для этого инцидента.'
+                        : 'Откройте закупку, чтобы увидеть следующий шаг.',
+                    steps: [
+                      if (_canCreate)
+                        'Нажмите «Добавить закупку». Укажите объект и внесите товары и доставку отдельными строками.',
+                      'Сверьте смету, адресата и приложения к заявлению. Решение директора появится в карточке.',
+                      'Исполнитель прикладывает подписанный акт. Переключатель «Куплено» открывает проверку цен и чека.',
+                      'После монтажа вернитесь к инциденту и проверьте оставшиеся поручения.',
+                    ],
+                    showAi: session.can('purchase.read'),
+                  ),
+                  TextField(
+                    controller: _search,
+                    textInputAction: TextInputAction.search,
+                    onChanged: (v) =>
+                        setState(() => _query = v.trim().toLowerCase()),
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
+                      hintText: 'Адрес, товар или номер',
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Очистить поиск',
+                              icon: const Icon(Icons.cancel_outlined),
+                              onPressed: () {
+                                _search.clear();
+                                setState(() => _query = '');
+                              },
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
             ),
           ),
-        ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            spacing: 8,
-            children: [
-              for (final entry in {
-                'all': 'Все',
-                'unread': 'Уведомления · $count',
-                if (_filter == 'mine' ||
-                    (_list?.any((p) => p['on_my_control'] == true) ?? false))
-                  'mine': 'На моём контроле',
-                'submitted': 'На согласовании',
-                'approved': 'Поручено',
-                'returned': 'На доработке',
-                'open': 'В работе',
-                'exception': 'Требуют проверки',
-                'purchased': 'Куплено',
-              }.entries)
-                ChoiceChip(
-                  selected: entry.key == _filter,
-                  label: Text(entry.value),
-                  onSelected: (_) => setState(() => _filter = entry.key),
-                ),
-            ],
+          SliverToBoxAdapter(
+            child: SingleChildScrollView(
+              controller: _chips,
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                spacing: 10,
+                children: [
+                  for (final entry in {
+                    'all': 'Все',
+                    'unread': 'Уведомления · $count',
+                    if (_filter == 'mine' ||
+                        (_list?.any((p) => p['on_my_control'] == true) ??
+                            false))
+                      'mine': 'На моём контроле',
+                    'submitted': 'На согласовании',
+                    'approved': 'Поручено',
+                    'returned': 'На доработке',
+                    'open': 'В работе',
+                    'exception': 'Требуют проверки',
+                    'purchased': 'Куплено',
+                  }.entries)
+                    ChoiceChip(
+                      selected: entry.key == _filter,
+                      label: Text(entry.value),
+                      onSelected: (_) => setState(() => _filter = entry.key),
+                    ),
+                ],
+              ),
+            ),
           ),
-        ),
-        Expanded(
-          child: filtered == null
-              ? _Loading(_error, _load, api: api)
-              : RefreshIndicator(
-                  onRefresh: () => _load(force: true),
-                  child: ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    itemCount: 1 + (filtered.isEmpty ? 1 : filtered.length),
-                    itemBuilder: (_, index) {
-                      if (index == 0) {
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            FinanceSyncBar(api: api),
-                            if (_error != null)
-                              _Hint(financeError(_error!), warning: true),
-                          ],
-                        );
-                      }
-                      if (filtered.isEmpty) {
-                        return const _Hint('Закупок по этому запросу нет.');
-                      }
-                      final p = filtered[index - 1];
-                      final selected = wide && p['id'] == _selected;
-                      return Card(
-                        color: selected
-                            ? Theme.of(context).colorScheme.primaryContainer
-                            : null,
-                        margin: const EdgeInsets.only(bottom: 10),
-                        child: ListTile(
-                          onTap: () => _openDetail(p['id']),
-                          contentPadding: const EdgeInsets.all(14),
-                          title: Text('№ ${p['id']} · ${p['title']}'),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            spacing: 5,
+          if (filtered == null)
+            SliverFillRemaining(child: _Loading(_error, _load))
+          else ...[
+            if (_error != null)
+              SliverToBoxAdapter(
+                child: _Hint(financeError(_error!), warning: true),
+              ),
+            if (filtered.isEmpty)
+              SliverToBoxAdapter(
+                child: searching
+                    ? PurchaseEmpty(
+                        'Закупок по этому запросу нет.',
+                        'Попробуйте другой номер, адрес или статус.',
+                        action: OutlinedButton.icon(
+                          onPressed: _resetFilters,
+                          icon: const Icon(Icons.filter_alt_off_outlined),
+                          label: const Text('Сбросить фильтры'),
+                        ),
+                      )
+                    : PurchaseEmpty(
+                        'Здесь пока нет закупок',
+                        _canCreate
+                            ? 'Нажмите «Добавить закупку», чтобы начать смету.'
+                            : 'Здесь появятся доступные вам заявки и поручения.',
+                        icon: Icons.shopping_bag_outlined,
+                      ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                sliver: SliverList.builder(
+                  itemCount: filtered.length,
+                  itemBuilder: (_, index) {
+                    final p = filtered[index];
+                    final selected = wide && p['id'] == _selected;
+                    final colors = Theme.of(context).colorScheme;
+                    final text = Theme.of(context).textTheme;
+                    final overdue = _priority(p) < 2;
+                    return Card(
+                      color: selected
+                          ? Color.alphaBlend(
+                              colors.primary.withValues(alpha: .13),
+                              colors.surface,
+                            )
+                          : null,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => _openDetail(p['id']),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            spacing: 6,
                             children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '№ ${p['id']} · ${p['title']}',
+                                      style: text.titleMedium?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ],
+                              ),
                               Text(
                                 'Инцидент № ${p['incident_id']} · ${p['address'] ?? p['object_name']}',
                               ),
                               Text(
                                 '${p['author_name']} · к ${_day(p['needed_on'])}',
+                                style: text.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
                               ),
                               if (p['control_name'] != null)
                                 Text(
                                   'На контроле · ${p['control_name']} · № ${p['control_id']}',
                                 ),
-                              Text(
-                                [
-                                  if (p['unread'] == true) '● Новое',
-                                  if (p['urgent'] == true) 'Срочно',
-                                  if (_priority(p) < 2) 'Просрочено',
-                                  p['status_label'],
-                                ].join(' · '),
-                              ),
-                              Text(
-                                formatMoney(
-                                  p['actual_cents'] ?? p['total_cents'],
-                                ),
-                                style: Theme.of(context).textTheme.titleMedium,
+                              Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  Text(
+                                    [
+                                      if (p['unread'] == true) '● Новое',
+                                      if (p['urgent'] == true) 'Срочно',
+                                      if (overdue) 'Просрочено',
+                                      p['status_label'],
+                                    ].join(' · '),
+                                    style: text.labelLarge?.copyWith(
+                                      color: overdue
+                                          ? colors.error
+                                          : colors.primary,
+                                    ),
+                                  ),
+                                  Text(
+                                    formatMoney(
+                                      p['actual_cents'] ?? p['total_cents'],
+                                    ),
+                                    style: text.titleMedium?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
                         ),
-                      );
-                    },
-                  ),
+                      ),
+                    );
+                  },
                 ),
-        ),
-      ],
+              ),
+          ],
+        ],
+      ),
     );
     final pane = Scaffold(
       appBar: AppBar(
@@ -291,6 +410,7 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
             icon: const Icon(Icons.refresh),
           ),
           PopupMenuButton<String>(
+            tooltip: 'Каталог и правила закупок',
             onSelected: (action) async {
               if (action == 'catalog') {
                 _open<_Json>(context, _Catalog(session, choose: false));
@@ -302,25 +422,38 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
             itemBuilder: (_) => [
               const PopupMenuItem(
                 value: 'catalog',
-                child: Text('Каталог товаров'),
+                child: PurchaseButtonLabel(
+                  Icons.inventory_2_outlined,
+                  'Каталог товаров',
+                ),
               ),
               if (session.can('finance.manage'))
                 const PopupMenuItem(
                   value: 'settings',
-                  child: Text('Директор и замещение'),
+                  child: PurchaseButtonLabel(
+                    Icons.badge_outlined,
+                    'Директор и замещение',
+                  ),
                 ),
             ],
           ),
         ],
       ),
       body: SafeArea(child: list),
-      floatingActionButton: _canCreate
-          ? FloatingActionButton.extended(
-              onPressed: _add,
-              icon: const Icon(Icons.add),
-              label: const Text('Добавить закупку'),
-            )
-          : null,
+      bottomNavigationBar:
+          !_canCreate || MediaQuery.viewInsetsOf(context).bottom > 0
+          ? null
+          : SafeArea(
+              top: false,
+              minimum: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              child: FilledButton(
+                onPressed: _add,
+                child: const PurchaseButtonLabel(
+                  Icons.add_rounded,
+                  'Добавить закупку',
+                ),
+              ),
+            ),
     );
     if (!wide) return pane;
     return Row(
@@ -330,7 +463,15 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
         Expanded(
           child: _selected == null || _list == null
               ? const Scaffold(
-                  body: Center(child: Text('Выберите закупку для просмотра')),
+                  body: Center(
+                    child: SingleChildScrollView(
+                      child: PurchaseEmpty(
+                        'Выберите закупку для просмотра',
+                        'Здесь появятся смета, заявление и доступные действия.',
+                        icon: Icons.receipt_long_outlined,
+                      ),
+                    ),
+                  ),
                 )
               : _Detail(
                   session,
@@ -384,6 +525,7 @@ class _IncidentPickerState extends ConsumerState<_IncidentPicker> {
                     setState(() => query = value.toLowerCase().trim()),
                 decoration: const InputDecoration(
                   labelText: 'Номер или название',
+                  prefixIcon: Icon(Icons.search),
                 ),
               ),
             ),
@@ -397,10 +539,27 @@ class _IncidentPickerState extends ConsumerState<_IncidentPicker> {
                   : ListView.builder(
                       itemCount: list.isEmpty ? 2 : list.length + 1,
                       itemBuilder: (_, index) {
-                        if (index == 0) return FinanceSyncBar(api: widget.api);
+                        if (index == 0) {
+                          return Column(
+                            children: [
+                              FinanceSyncBar(api: widget.api),
+                              if (list.isNotEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: 12),
+                                  child: _Hint(
+                                    'Выберите инцидент. В смете появятся связанные дома и объекты.',
+                                    icon: Icons.apartment_rounded,
+                                  ),
+                                ),
+                            ],
+                          );
+                        }
                         if (list.isEmpty) {
-                          return const Center(
-                            child: Text('Нет открытых инцидентов'),
+                          return PurchaseEmpty(
+                            'Нет открытых инцидентов',
+                            query.isEmpty
+                                ? 'Сначала создайте инцидент в разделе «Инциденты». Откройте его и нажмите «Добавить закупку».'
+                                : 'Попробуйте другой номер, название или адрес.',
                           );
                         }
                         final incident = list[index - 1];
@@ -410,7 +569,11 @@ class _IncidentPickerState extends ConsumerState<_IncidentPicker> {
                           ),
                           subtitle: incident.id < 0
                               ? const Text('Черновик до синхронизации')
+                              : incident.title != null &&
+                                    incident.gisAddress != null
+                              ? Text(incident.gisAddress!)
                               : null,
+                          trailing: const Icon(Icons.chevron_right_rounded),
                           onTap: () => Navigator.pop(context, incident),
                         );
                       },
@@ -552,6 +715,8 @@ class _SettingsState extends State<_Settings> with FinanceLiveState<_Settings> {
                 director,
                 _approvers,
                 (v) => setState(() => director = v),
+                helper:
+                    'Этот сотрудник будет получать заявления на согласование.',
               ),
               _Choice<int>(
                 'Заместитель',
@@ -567,15 +732,20 @@ class _SettingsState extends State<_Settings> with FinanceLiveState<_Settings> {
                   limit,
                   (v) => limit = v,
                   money: true,
+                  helper:
+                      'Максимальная сумма одной закупки на период замещения.',
                 ),
               ],
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Резервировать деньги при согласовании'),
+                subtitle: const Text(
+                  'Резерв уменьшает свободный остаток. Списание отражается при оплате.',
+                ),
                 value: reserve,
                 onChanged: (v) => setState(() => reserve = v),
               ),
-            ]),
+            ], icon: Icons.assignment_ind_outlined),
           ],
           'Сохранить',
           _changed ? null : _save,

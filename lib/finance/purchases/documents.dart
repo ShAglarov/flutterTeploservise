@@ -14,6 +14,7 @@ import '../../services/permission_service.dart';
 import '../../widgets/private_document_viewer.dart';
 import '../finance_api.dart';
 import '../finance_sync.dart';
+import 'presentation.dart';
 
 part 'document_drafts.dart';
 
@@ -165,6 +166,7 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments>
       context: context,
       useRootNavigator: false,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Проверка акта'),
         content: const Text(
           'Все листы читаемы, акт подписан и соответствует поручению? '
@@ -233,6 +235,11 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments>
     final openedAll = pages.asMap().keys.every(
       (i) => _opened.contains((id, i)),
     );
+    final opened = pages
+        .asMap()
+        .keys
+        .where((i) => _opened.contains((id, i)))
+        .length;
     return ExpansionTile(
       key: ValueKey(id),
       tilePadding: EdgeInsets.zero,
@@ -247,13 +254,33 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments>
         "${doc['reason'] == '' ? '' : '\nПричина замены — ${doc['reason']}'}",
       ),
       children: [
+        if (verify)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 8,
+              children: [
+                Text('Просмотрено файлов · $opened из ${pages.length}'),
+                LinearProgressIndicator(
+                  value: pages.isEmpty ? 0 : opened / pages.length,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ],
+            ),
+          ),
         for (final (i, page) in pages.indexed)
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: Icon(
-              page['mime'] == 'application/pdf'
+              _opened.contains((id, i))
+                  ? Icons.check_circle_outline_rounded
+                  : page['mime'] == 'application/pdf'
                   ? Icons.picture_as_pdf_outlined
                   : Icons.image_outlined,
+              semanticLabel: _opened.contains((id, i))
+                  ? 'Просмотрен'
+                  : 'Открыть файл',
             ),
             title: Text('${i + 1}. ${page['name']}'),
             enabled: _online,
@@ -281,7 +308,9 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments>
           ),
         if (verify) ...[
           if (!openedAll)
-            const Text('Откройте каждый файл перед проверкой акта.'),
+            const Text(
+              'Откройте каждый файл и проверьте подписи и читаемость.',
+            ),
           FilledButton.tonalIcon(
             onPressed: openedAll && !_busy && _online
                 ? () => _verify(id)
@@ -329,13 +358,13 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 8,
           children: [
-            Text(
+            const PurchaseHeading(
               'Закрытые документы',
-              style: Theme.of(context).textTheme.titleMedium,
+              icon: Icons.folder_open_outlined,
             ),
-            const Text(
-              'Эти файлы видны только сотрудникам с доступом. В ответ жильцу они не входят. '
-              'Загруженные документы хранятся как копии. Электронная подпись не проверяется.',
+            const PurchaseNote(
+              'Копии доступны только уполномоченным сотрудникам. Жильцы их не видят. Электронная подпись не проверяется.',
+              icon: Icons.lock_outline,
             ),
             if (!_online) const Text(_onlineOnly),
             if (_busy) const LinearProgressIndicator(),
@@ -369,7 +398,9 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments>
                 icon: const Icon(Icons.description_outlined),
                 label: const Text('Составить акт для печати'),
               ),
-            if (_kinds.contains('act') && _order['has_act'] != true)
+            if (_kinds.contains('act') &&
+                _order['has_act'] != true &&
+                !_docs.any((d) => d['current'] == true && d['kind'] == 'act'))
               Text(
                 'Для покупки загрузите подписанный документ «${_actTitle(_order)}» и проверьте все листы.',
               ),
@@ -824,7 +855,22 @@ class _UploadState extends ConsumerState<_Upload>
     }
   }
 
+  Widget _fileAction(
+    String tooltip,
+    String label,
+    IconData icon,
+    VoidCallback? onPressed,
+  ) => Tooltip(
+    message: tooltip,
+    child: OutlinedButton.icon(
+      icon: Icon(icon, size: 18),
+      label: Text(label),
+      onPressed: onPressed,
+    ),
+  );
+
   Widget _entry(int i, _Page page) => Card(
+    margin: const EdgeInsets.symmetric(vertical: 6),
     child: Column(
       children: [
         ListTile(
@@ -845,42 +891,49 @@ class _UploadState extends ConsumerState<_Upload>
                   ),
                 ),
         ),
-        Wrap(
-          children: [
-            IconButton(
-              tooltip: 'Переместить выше',
-              icon: const Icon(Icons.arrow_upward),
-              onPressed: i == 0 || _busy
-                  ? null
-                  : () => setState(
-                      () => _pages.insert(i - 1, _pages.removeAt(i)),
-                    ),
-            ),
-            IconButton(
-              tooltip: 'Переместить ниже',
-              icon: const Icon(Icons.arrow_downward),
-              onPressed: i == _pages.length - 1 || _busy
-                  ? null
-                  : () => setState(
-                      () => _pages.insert(i + 1, _pages.removeAt(i)),
-                    ),
-            ),
-            if (!page.pdf)
-              IconButton(
-                tooltip: 'Повернуть снимок',
-                icon: const Icon(Icons.rotate_right),
-                onPressed: _busy
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              _fileAction(
+                'Переместить выше',
+                'Выше',
+                Icons.arrow_upward,
+                i == 0 || _busy
                     ? null
-                    : () => setState(() => page.turns = (page.turns + 1) % 4),
+                    : () => setState(
+                        () => _pages.insert(i - 1, _pages.removeAt(i)),
+                      ),
               ),
-            IconButton(
-              tooltip: 'Убрать из загрузки',
-              icon: const Icon(Icons.delete_outline),
-              onPressed: _busy
-                  ? null
-                  : () => setState(() => _pages.removeAt(i)),
-            ),
-          ],
+              _fileAction(
+                'Переместить ниже',
+                'Ниже',
+                Icons.arrow_downward,
+                i == _pages.length - 1 || _busy
+                    ? null
+                    : () => setState(
+                        () => _pages.insert(i + 1, _pages.removeAt(i)),
+                      ),
+              ),
+              if (!page.pdf)
+                _fileAction(
+                  'Повернуть снимок',
+                  'Повернуть',
+                  Icons.rotate_right,
+                  _busy
+                      ? null
+                      : () => setState(() => page.turns = (page.turns + 1) % 4),
+                ),
+              _fileAction(
+                'Убрать из загрузки',
+                'Убрать',
+                Icons.delete_outline,
+                _busy ? null : () => setState(() => _pages.removeAt(i)),
+              ),
+            ],
+          ),
         ),
       ],
     ),
@@ -897,6 +950,191 @@ class _UploadState extends ConsumerState<_Upload>
       builder: (_, _) => _body(context, allowed),
     );
   }
+
+  Widget _documentFields(bool mobile) => ListView(
+    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+    padding: const EdgeInsets.all(16),
+    children: [
+      FinanceSyncBar(api: widget.api),
+      if (!_online)
+        const PurchaseNote(
+          'Без сети можно подготовить и сохранить листы. Отправка доступна только вручную при подключении.',
+        ),
+      if (_stale) const PurchaseNote(_changed, warning: true),
+      const SizedBox(height: 8),
+      const PurchaseHeading('Реквизиты', icon: Icons.description_outlined),
+      const SizedBox(height: 14),
+      DropdownButtonFormField<String>(
+        key: ValueKey('kind-$_kind'),
+        initialValue: _kind,
+        isExpanded: true,
+        isDense: false,
+        itemHeight: null,
+        decoration: const InputDecoration(
+          labelText: 'Вид документа',
+          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        ),
+        items: [
+          for (final k in widget.kinds)
+            DropdownMenuItem(value: k, child: Text(_labels[k] ?? 'Документ')),
+        ],
+        onChanged: _busy
+            ? null
+            : (kind) {
+                if (kind == null) return;
+                setState(() {
+                  _kind = kind;
+                  _number.text = kind == 'act' ? _formNumber : '';
+                  _reason.clear();
+                });
+              },
+      ),
+      const SizedBox(height: 10),
+      if (_kind == 'act')
+        Text(
+          'Приложите копию подписанного документа «${_actTitle(widget.order)}». Пустая форма не подойдёт.',
+        ),
+      if (_kind == 'repair')
+        const Text(
+          'Приложите подтверждение выполненного ремонта. Загрузка не изменит сумму покупки и статус инцидента.',
+        ),
+      if (_kind == 'receipt')
+        const Text(
+          'Убедитесь, что на чеке видны сумма, продавец и дата оплаты.',
+        ),
+      const SizedBox(height: 12),
+      TextField(
+        controller: _number,
+        enabled: !_busy,
+        maxLength: 100,
+        decoration: const InputDecoration(
+          labelText: 'Номер документа',
+          helperText: 'Если нет номера, укажите «б/н».',
+          helperMaxLines: 5,
+        ),
+      ),
+      OutlinedButton.icon(
+        onPressed: _busy
+            ? null
+            : () async {
+                final day = await showDatePicker(
+                  context: context,
+                  useRootNavigator: false,
+                  firstDate: DateTime(1900),
+                  initialDate: _dateOfDocument,
+                  lastDate: DateTime.parse(widget.order['document_today']),
+                );
+                if (mounted && day != null) {
+                  setState(() => _dateOfDocument = day);
+                }
+              },
+        icon: const Icon(Icons.today),
+        label: Text(
+          'Дата документа · ${_date(_dateOfDocument.toIso8601String().substring(0, 10))}',
+        ),
+      ),
+      if (_replace)
+        TextField(
+          key: ValueKey(_kind),
+          enabled: !_busy,
+          maxLength: 1000,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Причина замены',
+            helperText: 'Прежняя версия останется в истории.',
+            helperMaxLines: 5,
+          ),
+          controller: _reason,
+        ),
+      const SizedBox(height: 16),
+      PurchaseHeading(
+        _pages.isEmpty ? 'Файлы' : 'Файлы · ${_pages.length}',
+        icon: Icons.attach_file,
+      ),
+      const SizedBox(height: 8),
+      const Text(
+        'PDF, JPEG и PNG до 15 МБ каждый. Нажмите на файл для просмотра.',
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        children: [
+          if (mobile) ...[
+            OutlinedButton.icon(
+              icon: const Icon(Icons.camera_alt_outlined),
+              label: const Text('Снять документ'),
+              onPressed: _busy ? null : () => _pick(ImageSource.camera),
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.photo_library_outlined),
+              label: const Text('Выбрать фото'),
+              onPressed: _busy ? null : () => _pick(ImageSource.gallery),
+            ),
+          ],
+          OutlinedButton.icon(
+            icon: const Icon(Icons.attach_file),
+            label: const Text('Выбрать файлы'),
+            onPressed: _busy ? null : () => _pick(),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      for (final (i, page) in _pages.indexed) _entry(i, page),
+      if (_sync != null && !_posted) ...[
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => _draft(),
+          icon: const Icon(Icons.save_outlined),
+          label: const Text('Сохранить черновик на устройстве'),
+        ),
+        if (_local)
+          TextButton(
+            onPressed: _busy ? null : () => _draft(remove: true),
+            child: const Text('Удалить локальный черновик'),
+          ),
+      ],
+    ],
+  );
+
+  Widget _footer(BuildContext context) => SingleChildScrollView(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 10,
+      children: [
+        if (_busy && ModalRoute.isCurrentOf(context) != false)
+          const LinearProgressIndicator(),
+        if (_notice != null) PurchaseNote(_notice!),
+        if (_error != null) PurchaseNote(_error!, warning: true),
+        FilledButton(
+          onPressed: _busy
+              ? null
+              : _posted
+              ? () => Navigator.of(context).pop(true)
+              : !_online
+              ? null
+              : _stale
+              ? _review
+              : _submit,
+          child: PurchaseButtonLabel(
+            _posted
+                ? Icons.open_in_new_rounded
+                : _stale
+                ? Icons.refresh_rounded
+                : Icons.upload_outlined,
+            _posted
+                ? 'Открыть карточку'
+                : _stale
+                ? 'Проверить изменения'
+                : _replace
+                ? 'Сохранить новую версию'
+                : 'Загрузить документ',
+          ),
+        ),
+      ],
+    ),
+  );
 
   Widget _body(BuildContext context, bool allowed) {
     if (!allowed || !_allowed) {
@@ -922,164 +1160,17 @@ class _UploadState extends ConsumerState<_Upload>
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 620),
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                FinanceSyncBar(api: widget.api),
-                if (!_online)
-                  const Text(
-                    'Без сети можно подготовить и сохранить листы. Отправка доступна только вручную при подключении.',
+            child: LayoutBuilder(
+              builder: (context, box) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _documentFields(mobile)),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: box.maxHeight * .42),
+                    child: _footer(context),
                   ),
-                if (_stale) const Text(_changed),
-                DropdownButtonFormField<String>(
-                  key: ValueKey('kind-$_kind'),
-                  initialValue: _kind,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Вид документа'),
-                  items: [
-                    for (final k in widget.kinds)
-                      DropdownMenuItem(
-                        value: k,
-                        child: Text(_labels[k] ?? 'Документ'),
-                      ),
-                  ],
-                  onChanged: _busy
-                      ? null
-                      : (kind) {
-                          if (kind == null) return;
-                          setState(() {
-                            _kind = kind;
-                            _number.text = kind == 'act' ? _formNumber : '';
-                            _reason.clear();
-                          });
-                        },
-                ),
-                if (_kind == 'act')
-                  Text(
-                    'Приложите копию подписанного документа «${_actTitle(widget.order)}». Пустая форма не подойдёт.',
-                  ),
-                if (_kind == 'repair')
-                  const Text(
-                    'Приложите подтверждение выполненного ремонта. Загрузка не изменит сумму покупки и статус инцидента.',
-                  ),
-                TextField(
-                  controller: _number,
-                  enabled: !_busy,
-                  maxLength: 100,
-                  decoration: const InputDecoration(
-                    labelText: 'Номер документа',
-                    helperText: 'Если нет номера, укажите «б/н».',
-                  ),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : () async {
-                          final day = await showDatePicker(
-                            context: context,
-                            useRootNavigator: false,
-                            firstDate: DateTime(1900),
-                            initialDate: _dateOfDocument,
-                            lastDate: DateTime.parse(
-                              widget.order['document_today'],
-                            ),
-                          );
-                          if (mounted && day != null) {
-                            setState(() => _dateOfDocument = day);
-                          }
-                        },
-                  icon: const Icon(Icons.today),
-                  label: Text(
-                    'Дата документа · ${_date(_dateOfDocument.toIso8601String().substring(0, 10))}',
-                  ),
-                ),
-                if (_replace)
-                  TextField(
-                    key: ValueKey(_kind),
-                    enabled: !_busy,
-                    maxLength: 1000,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'Причина замены',
-                      helperText: 'Прежняя версия останется в истории.',
-                    ),
-                    controller: _reason,
-                  ),
-                const SizedBox(height: 16),
-                const Text(
-                  'PDF, JPEG и PNG до 15 МБ каждый. Нажмите на файл для просмотра.',
-                ),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    if (mobile) ...[
-                      TextButton.icon(
-                        icon: const Icon(Icons.camera_alt_outlined),
-                        label: const Text('Снять документ'),
-                        onPressed: _busy
-                            ? null
-                            : () => _pick(ImageSource.camera),
-                      ),
-                      TextButton.icon(
-                        icon: const Icon(Icons.photo_library_outlined),
-                        label: const Text('Выбрать фото'),
-                        onPressed: _busy
-                            ? null
-                            : () => _pick(ImageSource.gallery),
-                      ),
-                    ],
-                    TextButton.icon(
-                      icon: const Icon(Icons.attach_file),
-                      label: const Text('Выбрать файлы'),
-                      onPressed: _busy ? null : () => _pick(),
-                    ),
-                  ],
-                ),
-                for (final (i, page) in _pages.indexed) _entry(i, page),
-                if (_sync != null && !_posted) ...[
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : () => _draft(),
-                    icon: const Icon(Icons.save_outlined),
-                    label: const Text('Сохранить черновик на устройстве'),
-                  ),
-                  if (_local)
-                    TextButton(
-                      onPressed: _busy ? null : () => _draft(remove: true),
-                      child: const Text('Удалить локальный черновик'),
-                    ),
                 ],
-                if (_busy && ModalRoute.isCurrentOf(context) != false)
-                  const LinearProgressIndicator(),
-                if (_notice != null) Text(_notice!),
-                if (_error != null)
-                  Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                FilledButton(
-                  onPressed: _busy
-                      ? null
-                      : _posted
-                      ? () => Navigator.of(context).pop(true)
-                      : !_online
-                      ? null
-                      : _stale
-                      ? _review
-                      : _submit,
-                  child: Text(
-                    _posted
-                        ? 'Открыть карточку'
-                        : _stale
-                        ? 'Проверить изменения'
-                        : _replace
-                        ? 'Сохранить новую версию'
-                        : 'Загрузить документ',
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),

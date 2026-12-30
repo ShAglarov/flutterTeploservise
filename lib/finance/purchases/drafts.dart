@@ -139,6 +139,8 @@ class _Draft {
       barrierDismissible: false,
       builder: (context) => AlertDialog(
         scrollable: true,
+        actionsOverflowButtonSpacing: 8,
+        insetPadding: const EdgeInsets.all(16),
         title: Text(
           compatible ? 'Восстановить черновик?' : 'Карточка изменилась',
         ),
@@ -246,6 +248,8 @@ class _DraftNotice extends StatelessWidget {
       useRootNavigator: false,
       builder: (context) => AlertDialog(
         scrollable: true,
+        actionsOverflowButtonSpacing: 8,
+        insetPadding: const EdgeInsets.all(16),
         title: const Text('Удалить черновик?'),
         content: const Text(
           'Введённые данные на устройстве будут потеряны. Закупка на сервере останется без изменений.',

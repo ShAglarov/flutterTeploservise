@@ -35,6 +35,23 @@ const _actionLabels = {
 };
 const _receipts = {'issue', 'change', 'settle', 'refund', 'buy'};
 
+const _reasonHints = {
+  'submit': 'Уточните, чем эта потребность отличается от найденной заявки.',
+  'return': 'Укажите, какие цены, позиции или приложения нужно исправить.',
+  'reject': 'Объясните, почему закупку нельзя согласовать.',
+  'cancel': 'Объясните, почему закупка больше не нужна.',
+  'revoke': 'Укажите, почему нужно остановить исполнение поручения.',
+  'revise': 'Что изменилось и какую сумму нужно согласовать заново?',
+  'control':
+      'Что должен проверить бухгалтер и какие документы ему понадобятся?',
+  'exchange': 'Укажите, что заменили и как подтвердили обмен без доплаты.',
+  'report': 'Опишите расхождение и укажите документ, с которым сверяли данные.',
+  'resolve': 'Укажите, что проверено и как устранено расхождение.',
+  'delegate': 'Укажите причину передачи заявления другому согласующему.',
+  'refund_request': 'За что поставщик должен вернуть деньги?',
+  'refund': 'Укажите основание возврата и за какие позиции пришли деньги.',
+};
+
 const _shortage = 'Недостаточно свободных средств. Обратитесь к бухгалтеру';
 const _controlled = 'Закупка уже передана на отдельный контроль.';
 final _shortageWithAmount = RegExp(
@@ -598,6 +615,7 @@ class _OperationState extends State<_Operation>
         _confirmed = false;
       }),
       key: ValueKey(('origin', _account)),
+      helper: 'Откуда деньги поступили в кассу? Сверьте с кассовым документом.',
     ),
     if (_purposes[_account] case final String approvedPurpose)
       _Hint('Разрешённая цель кассы · $approvedPurpose')
@@ -610,6 +628,7 @@ class _OperationState extends State<_Operation>
           _confirmed = false;
         }),
         key: ValueKey(('purpose', _account)),
+        helper: 'На какие расходы УК разрешила использовать эти деньги?',
         length: 500,
       ),
     _Field(
@@ -619,6 +638,8 @@ class _OperationState extends State<_Operation>
         _contract = v;
         _confirmed = false;
       }),
+      helper:
+          'Укажите номер и дату так же, как в прошлых закупках по этому договору.',
     ),
     if (_contract.trim().isNotEmpty) ...[
       _Field(
@@ -648,7 +669,7 @@ class _OperationState extends State<_Operation>
         }),
         money: true,
         helper:
-            'Ранее оплачено вне приложения, в т.ч. по прошлым закупкам. Платежи в приложении учитываются автоматически.',
+            'Введите только прошлые оплаты вне Pulse. Остальные платежи по договору учтутся автоматически.',
       ),
     ],
     CheckboxListTile(
@@ -675,6 +696,7 @@ class _OperationState extends State<_Operation>
         _buyer,
         _buyers,
         (v) => setState(() => _buyer = v),
+        helper: 'Сотрудник получит поручение и проверит подписанный акт.',
       ),
       _Field(
         'Максимальная сумма',
@@ -699,6 +721,17 @@ class _OperationState extends State<_Operation>
           _account = null;
           _confirmed = false;
         }),
+        helper: switch (_method) {
+          'direct' => 'Деньги спишутся при подтверждении покупки.',
+          'advance' =>
+            'Сначала бухгалтер выдаёт деньги. После покупки нужно вернуть остаток.',
+          'personal' =>
+            'Сотрудник заплатит сам, затем бухгалтер подтвердит возмещение.',
+          'deferred' =>
+            'Исполнитель подтвердит получение. Оплату поставщику проведут отдельно.',
+          'link' => 'Выберите счёт, по которому уже проведён расход.',
+          _ => null,
+        },
       ),
       if (_method != 'external') ...[
         if (_sources.isEmpty)
@@ -734,6 +767,7 @@ class _OperationState extends State<_Operation>
         _conditions,
         (v) => _conditions = v,
         lines: 3,
+        helper: 'Например, допустимые аналоги или требования к поставке.',
       ),
     ], icon: Icons.assignment_ind_outlined);
   }
@@ -741,6 +775,9 @@ class _OperationState extends State<_Operation>
   List<Widget> _purchase(int? total, bool over) => [
     _Section('Фактические цены', [
       Text('Разрешено до ${formatMoney(p['limit_cents'])}'),
+      const Text(
+        'Сверьте с чеком цену одной единицы каждой позиции. Итог пересчитается автоматически.',
+      ),
       for (final (index, line) in _items.indexed) ...[
         Text(
           '${_lineName(line)} · ${_quantity(line['quantity_milli'])} ${line['unit']}',
@@ -864,42 +901,54 @@ class _OperationState extends State<_Operation>
           _actionLabels[op]!,
           [
             FinanceSyncBar(api: api),
-            _Section('Закупка № ${p['id']} · ${p['title']}', [
-              Text('${p['address']} · ${p['object_name']}'),
-              Text('Смета ${formatMoney(p['total_cents'])}'),
-              if (p['decision']?['method'] != null)
-                Text(
-                  [
-                    _methods[_method],
-                    p['account_name'] ?? p['decision']['account_name'],
-                    p['buyer_name'] ?? p['decision']['buyer_name'],
-                  ].whereType<String>().where((s) => s.isNotEmpty).join(' · '),
-                ),
-              if (op == 'submit' && p['recipient_name'] != null)
-                Text('Получатель · ${p['recipient_name']}'),
-              if (op == 'submit') Text(p['preview'] ?? ''),
-              if (op == 'join')
-                Text(
-                  'Существующая заявка № ${widget.other!['id']} · ${widget.other!['title']}',
-                ),
-              if (op == 'match')
-                Text(
-                  '${_lineName(_items[widget.index!])} → ${_lineName(widget.product!)}',
-                ),
-              if (op == 'settle')
-                Text('К оплате ${formatMoney(p['actual_cents'])}'),
-              if (op == 'change')
-                Text('Остаток к возврату ${formatMoney(p['advance_cents'])}'),
-              if (op == 'refund')
-                Text(
-                  'Возвращено поставщиком ${formatMoney(p['pending_refund_cents'])}',
-                ),
-              if (op == 'refund_request')
-                const _Hint(
-                  'Счёт пополнится только после подтверждения поступления.',
-                ),
-              if (op == 'resolve') Text(p['correction'] ?? ''),
-            ]),
+            _Section(
+              'Закупка № ${p['id']} · ${p['title']}',
+              [
+                Text('${p['address']} · ${p['object_name']}'),
+                Text('Смета ${formatMoney(p['total_cents'])}'),
+                if (p['decision']?['method'] != null)
+                  Text(
+                    [
+                          _methods[_method],
+                          p['account_name'] ?? p['decision']['account_name'],
+                          p['buyer_name'] ?? p['decision']['buyer_name'],
+                        ]
+                        .whereType<String>()
+                        .where((s) => s.isNotEmpty)
+                        .join(' · '),
+                  ),
+                if (op == 'submit' && p['recipient_name'] != null)
+                  Text('Получатель · ${p['recipient_name']}'),
+                if (op == 'submit') Text(p['preview'] ?? ''),
+                if (op == 'submit')
+                  const _Hint(
+                    'После отправки решение появится в этой карточке.',
+                    icon: Icons.send_outlined,
+                  ),
+                if (op == 'join')
+                  Text(
+                    'Существующая заявка № ${widget.other!['id']} · ${widget.other!['title']}',
+                  ),
+                if (op == 'match')
+                  Text(
+                    '${_lineName(_items[widget.index!])} → ${_lineName(widget.product!)}',
+                  ),
+                if (op == 'settle')
+                  Text('К оплате ${formatMoney(p['actual_cents'])}'),
+                if (op == 'change')
+                  Text('Остаток к возврату ${formatMoney(p['advance_cents'])}'),
+                if (op == 'refund')
+                  Text(
+                    'Возвращено поставщиком ${formatMoney(p['pending_refund_cents'])}',
+                  ),
+                if (op == 'refund_request')
+                  const _Hint(
+                    'Счёт пополнится только после подтверждения поступления.',
+                  ),
+                if (op == 'resolve') Text(p['correction'] ?? ''),
+              ],
+              icon: Icons.shopping_bag_outlined,
+            ),
             if (op == 'approve') _approval(),
             if (_cashApproval) _cashForm(),
             if (const ['buy', 'issue', 'settle'].contains(op))
@@ -916,8 +965,11 @@ class _OperationState extends State<_Operation>
                   _amountText,
                   (v) => _amountText = v,
                   money: true,
+                  helper: op == 'issue'
+                      ? 'Укажите, сколько сотрудник получает сейчас. Лимит поручения — ${formatMoney(p['limit_cents'])}.'
+                      : 'Укажите сумму, которую ожидаете от поставщика.',
                 ),
-              ]),
+              ], icon: Icons.payments_outlined),
             if (_receipts.contains(action))
               _Section('Подтверждение', [
                 if (op == 'refund')
@@ -981,9 +1033,16 @@ class _OperationState extends State<_Operation>
                   key: ValueKey((_linkSettlement, _entry?['id'])),
                   helper: _bankSettlement
                       ? 'Укажите банковский номер исполненной операции.'
-                      : 'Укажите вид, номер и дату чека, накладной или платёжного документа.',
+                      : switch (op) {
+                          'issue' =>
+                            'Сверьте номер и дату выдачи с расходным документом.',
+                          'change' || 'refund' =>
+                            'Укажите номер и дату документа о поступлении денег.',
+                          _ =>
+                            'Укажите вид, номер и дату чека, накладной или платёжного документа.',
+                        },
                 ),
-              ]),
+              ], icon: Icons.receipt_long_outlined),
             if (_explain.containsKey(action) ||
                 const ['refund', 'refund_request'].contains(action) ||
                 action == 'submit' && _rows(p['similar']).isNotEmpty)
@@ -1005,8 +1064,10 @@ class _OperationState extends State<_Operation>
                     _reason,
                     (v) => _edit(() => _reason = v),
                     lines: 3,
+                    helper: _reasonHints[action],
                   ),
                 ],
+                icon: Icons.edit_note_outlined,
               ),
           ],
           _label(action, total),
@@ -1063,6 +1124,7 @@ class _ExpensesState extends State<_Expenses> with FinanceLiveState<_Expenses> {
                     setState(() => _query = v.trim().toLowerCase()),
                 decoration: const InputDecoration(
                   labelText: 'Номер, дата, описание',
+                  prefixIcon: Icon(Icons.search),
                 ),
               ),
             ),
@@ -1088,16 +1150,32 @@ class _ExpensesState extends State<_Expenses> with FinanceLiveState<_Expenses> {
                   return ListView.builder(
                     itemCount: entries.isEmpty ? 2 : entries.length + 1,
                     itemBuilder: (_, index) {
-                      if (index == 0) return FinanceSyncBar(api: widget.api);
+                      if (index == 0) {
+                        return Column(
+                          children: [
+                            FinanceSyncBar(api: widget.api),
+                            if (entries.isNotEmpty)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 12),
+                                child: _Hint(
+                                  'Сверьте дату и номер платежа. Подтвердите связь в форме покупки.',
+                                  icon: Icons.link_rounded,
+                                ),
+                              ),
+                          ],
+                        );
+                      }
                       if (entries.isEmpty) {
-                        return const Center(
-                          child: Text(
-                            'Нет подходящих расходов по заданному источнику.',
-                          ),
+                        return PurchaseEmpty(
+                          'Нет подходящих расходов по заданному источнику.',
+                          _query.isEmpty
+                              ? 'Проверьте счёт и сумму в журнале. Убедитесь, что расход уже проведён.'
+                              : 'Проверьте номер платежа или очистите поиск.',
                         );
                       }
                       final row = entries[index - 1];
                       return ListTile(
+                        trailing: const Icon(Icons.chevron_right_rounded),
                         title: Text(
                           '№ ${row['id']} · ${_day(row['occurred_on'])} · ${formatMoney(row['amount_cents'])}',
                         ),

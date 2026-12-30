@@ -624,6 +624,11 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
                   contentPadding: EdgeInsets.zero,
                   value: split,
                   title: const Text('Разделить расходы между домами'),
+                  subtitle: split
+                      ? Text(
+                          'Распределено ${houses.keys.fold<int>(0, (sum, id) => sum + (int.tryParse(shares[id]?.trim() ?? '') ?? 0))}% из 100%. Включите основной дом.',
+                        )
+                      : null,
                   onChanged: (v) => _edit(() => split = v),
                 ),
                 if (split)
@@ -638,6 +643,15 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
               ],
             ], icon: Icons.apartment),
             _Section('Позиции · ${items.length}', [
+              if (items.isEmpty && _unfinished == null)
+                const _Hint(
+                  'Добавьте товар или услугу. Для доставки и скидки используйте отдельные строки.',
+                  icon: Icons.playlist_add_rounded,
+                )
+              else if (_unfinished == null)
+                const Text(
+                  'Нажмите на позицию, чтобы изменить количество или цену.',
+                ),
               for (final (index, line) in items.indexed)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -696,6 +710,8 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
                 'Предлагаемый источник оплаты',
                 source,
                 (v) => _edit(() => source = v),
+                helper:
+                    'Например, касса участка. Источник утвердит согласующий.',
               ),
               _Date(
                 'Нужно к',
@@ -714,6 +730,9 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
                 consequences,
                 (v) => _edit(() => consequences = v),
                 lines: 2,
+                helper: urgent
+                    ? 'Что произойдёт, если отложить покупку?'
+                    : null,
               ),
               if (!_pending)
                 const _Hint(
@@ -731,8 +750,10 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
                   incident['closed'] == true && p.isEmpty
               ? null
               : _save,
-          info: total == null
-              ? 'Заполните смету'
+          info: _unfinished != null
+              ? 'Завершите ввод позиции'
+              : total == null
+              ? 'Добавьте товар или услугу'
               : 'Итого ${formatMoney(total)}',
         );
       },
@@ -893,6 +914,13 @@ class _LineEditorState extends State<_LineEditor>
             kind,
             _kinds,
             (v) => _edit(() => kind = v),
+            helper: switch (kind) {
+              'discount' =>
+                'Введите скидку без минуса. Она уменьшит итог сметы.',
+              'extra' =>
+                'Например, доставка. Сумма прибавится к стоимости товаров.',
+              _ => 'Выберите товар из каталога или впишите название вручную.',
+            },
           ),
           OutlinedButton.icon(
             onPressed: _pick,
@@ -916,7 +944,13 @@ class _LineEditorState extends State<_LineEditor>
             ),
             _Field('Артикул', sku, (v) => _edit(() => sku = v)),
             _Field('Категория', category, (v) => _edit(() => category = v)),
-            _Field('Единица', unit, (v) => _edit(() => unit = v), length: 30),
+            _Field(
+              'Единица',
+              unit,
+              (v) => _edit(() => unit = v),
+              length: 30,
+              helper: 'Например, шт, м или кг.',
+            ),
           ],
           _Field(
             'Количество',
@@ -946,8 +980,11 @@ class _LineEditorState extends State<_LineEditor>
               reason,
               (v) => _edit(() => reason = v),
               lines: 2,
+              helper: kind == 'discount'
+                  ? 'Где поставщик указал скидку?'
+                  : 'Почему эти затраты нужны для ремонта?',
             ),
-        ]),
+        ], icon: Icons.inventory_2_outlined),
       ],
       'Сохранить позицию',
       () async {
@@ -1060,7 +1097,8 @@ class _CatalogState extends State<_Catalog> with FinanceLiveState<_Catalog> {
                 onSubmitted: (_) => _reload(),
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
-                  labelText: 'Название, модель, артикул, категория',
+                  labelText: 'Поиск по каталогу',
+                  hintText: 'Товар или артикул',
                   suffixIcon: IconButton(
                     tooltip: 'Найти',
                     onPressed: _reload,
@@ -1077,14 +1115,30 @@ class _CatalogState extends State<_Catalog> with FinanceLiveState<_Catalog> {
                   return CustomScrollView(
                     slivers: [
                       SliverToBoxAdapter(child: FinanceSyncBar(api: api)),
+                      if (rows.isNotEmpty)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: _Hint(
+                              widget.choose
+                                  ? 'Выберите позицию, затем сверьте цену с предложением поставщика.'
+                                  : 'Ищите по названию, модели, артикулу или категории. Цены показаны на дату закупки.',
+                            ),
+                          ),
+                        ),
                       if (!snap.hasData)
                         SliverFillRemaining(
                           hasScrollBody: true,
                           child: _Loading(snap.error, _reload),
                         )
                       else if (rows.isEmpty)
-                        const SliverFillRemaining(
-                          child: Center(child: Text('Товары не найдены')),
+                        SliverToBoxAdapter(
+                          child: PurchaseEmpty(
+                            'Товары не найдены',
+                            widget.choose
+                                ? 'Вернитесь в смету и введите название вручную.'
+                                : 'Попробуйте часть названия или артикул.',
+                          ),
                         )
                       else
                         SliverList.builder(
@@ -1092,6 +1146,9 @@ class _CatalogState extends State<_Catalog> with FinanceLiveState<_Catalog> {
                           itemBuilder: (_, i) {
                             final row = rows[i];
                             return ListTile(
+                              trailing: widget.choose
+                                  ? const Icon(Icons.chevron_right_rounded)
+                                  : null,
                               title: Text(_lineName(row)),
                               subtitle: Text(
                                 [
@@ -1190,6 +1247,9 @@ class _NewProductState extends State<_NewProduct>
           TextButton(onPressed: _check, child: const Text('Проверить доступ')),
         ],
         _Section('Каталог', [
+          const Text(
+            'Укажите название и единицу измерения. Модель и артикул помогут отличить похожие товары.',
+          ),
           for (final entry in const {
             'name': 'Название',
             'model': 'Модель',
@@ -1203,7 +1263,7 @@ class _NewProductState extends State<_NewProduct>
               (v) => _values[entry.key] = v,
               length: entry.key == 'unit' ? 30 : 250,
             ),
-        ]),
+        ], icon: Icons.inventory_2_outlined),
       ],
       'Добавить в каталог',
       financeIsOffline(api) || _blocked != null ? null : _save,
