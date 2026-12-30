@@ -13,6 +13,7 @@ import '../services/gis_details_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/record_route.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/gis_validators.dart';
@@ -51,7 +52,7 @@ class AccountsBulkScreen extends ConsumerStatefulWidget {
 }
 
 class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
-    with RealtimeScreenMixin<AccountsBulkScreen> {
+    with RealtimeScreenMixin<AccountsBulkScreen>, RecordRoute<AccountsBulkScreen> {
   final _from = TextEditingController(text: '1');
   final _to = TextEditingController(text: '20');
   final _list = TextEditingController();
@@ -92,7 +93,6 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
   /// Из файла: полная замена ранее загруженных счетов дома. Удаляет
   /// записи — поэтому выключено и подтверждается отдельно.
   bool _replaceExisting = false;
-  bool _closedOnDelete = false;
 
   @override
   void initState() {
@@ -110,15 +110,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
               e.affectsId(widget.locationId),
         );
         if (houseDeleted) {
-          if (_closedOnDelete || !mounted) return;
-          _closedOnDelete = true;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('Дом удалён на другом устройстве'),
-              backgroundColor: AppTheme.red(context),
-            ),
-          );
-          if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+          closeRecord('Дом удалён на другом устройстве');
           return;
         }
         _loadEntrances();
@@ -200,6 +192,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
   /// тем же планировщиком, но ничего не записывает. Видно заранее, что
   /// создастся, что найдётся среди существующих и почему пропущено.
   Future<void> _generate({bool dryRun = false}) async {
+    final location = widget.locationId;
+    if (!canUseRecord) return;
     final issue = gisShareError(_paymentShare.text);
     if (_source != _Source.file && issue != null) {
       setState(() => _error = issue);
@@ -253,7 +247,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           ],
         ),
       );
-      if (confirmed != true || !mounted) return;
+      if (confirmed != true || !canUseRecord || widget.locationId != location) return;
     }
 
     setState(() {
@@ -368,6 +362,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (removedPage case final page?) return page;
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;

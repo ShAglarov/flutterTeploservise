@@ -22,6 +22,7 @@ import '../../services/realtime_event_bus.dart';
 import '../../services/tenant_service.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/record_route.dart';
 import '../../utils/error_message_mapper.dart';
 import '../house_incident_form_dialog.dart';
 import '../ios_ui.dart';
@@ -94,8 +95,8 @@ class _HouseDetailSheet extends ConsumerStatefulWidget {
   ConsumerState<_HouseDetailSheet> createState() => _HouseDetailSheetState();
 }
 
-class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
-  bool _closedOnDelete = false;
+class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
+    with RecordRoute<_HouseDetailSheet> {
   bool _togglingOffBalance = false;
   StreamSubscription<RealtimeDomainEvent>? _rtDeleteSub;
 
@@ -114,6 +115,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
         .read(realtimeEventBusProvider)
         .onEntity('saved_location', entityId: widget.initialLocation.id)
         .listen((event) {
+      if (!canUseRecord || event.entityType != 'saved_location' ||
+          !event.affectsId(initialLocation.id)) {
+        return;
+      }
       if (event.action == RealtimeAction.delete) {
         _closeDeletedHouse();
       } else if (event.action == RealtimeAction.update &&
@@ -131,27 +136,11 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
   }
 
   void _closeDeletedHouse() {
-    if (_closedOnDelete || !mounted) return;
-    _closedOnDelete = true;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
-    }
-    messenger?.showSnackBar(
-      const SnackBar(content: Text('Дом был удалён на другом устройстве')),
-    );
+    closeRecord('Дом был удалён на другом устройстве');
   }
 
   void _closeMovedOffBalance() {
-    if (_closedOnDelete || !mounted) return;
-    _closedOnDelete = true;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
-    }
-    messenger?.showSnackBar(
-      const SnackBar(content: Text('Дом перенесён в «Снятые с баланса»')),
-    );
+    closeRecord('Дом перенесён в «Снятые с баланса»');
   }
 
   Future<void> _confirmAndToggleOffBalance(
@@ -262,12 +251,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     final reason = reasonCtrl.text.trim();
     reasonCtrl.dispose();
 
-    if (confirmed != true || !mounted) return;
+    if (!mounted || confirmed != true || !canUseRecord || loc.id != initialLocation.id) return;
 
     setState(() => _togglingOffBalance = true);
-    // Предотвращаем ложное уведомление «Дом был удалён» при удалении из mapDataProvider
-    _closedOnDelete = true;
-
+    final session = TenantService.sessionGeneration;
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
@@ -276,22 +263,20 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
             isOffBalance: targetOff,
             reason: targetOff && reason.isNotEmpty ? reason : null,
           );
-      if (!mounted) return;
-      if (navigator.canPop()) {
-        navigator.pop();
-      }
-      messenger?.showSnackBar(
-        SnackBar(
-          content: Text(
-            targetOff
-                ? 'Дом «${loc.name}» снят с баланса и исключён из отчётов и ГИС ЖКХ'
-                : 'Дом «${loc.name}» возвращён на баланс',
-          ),
+      if (!canUseRecord || loc.id != initialLocation.id) return;
+      final message = targetOff
+          ? 'Дом «${loc.name}» снят с баланса и исключён из отчётов и ГИС ЖКХ'
+          : 'Дом «${loc.name}» возвращён на баланс';
+      closeRecord(
+        message,
+        notice: SnackBar(
+          content: Text(message),
           duration: const Duration(seconds: 5),
           action: targetOff
               ? SnackBarAction(
                   label: 'Открыть',
                   onPressed: () {
+                    if (!navigator.mounted || session != TenantService.sessionGeneration) return;
                     navigator.push(
                       MaterialPageRoute(
                         builder: (_) => const OffBalanceScreen(),
@@ -303,8 +288,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
         ),
       );
     } catch (e) {
-      _closedOnDelete = false;
-      if (!mounted) return;
+      if (!mounted || !canUseRecord) return;
       setState(() => _togglingOffBalance = false);
       messenger?.showSnackBar(
         SnackBar(
@@ -342,7 +326,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     }
     final result = await showDialog<WriteOutcome>(
       context: sheetCtx,
-      builder: (dlgCtx) => HouseIncidentFormDialog(house: loc),
+      builder: (dlgCtx) => HouseIncidentFormDialog(
+        house: loc,
+        canSubmit: () => canUseRecord && initialLocation.id == loc.id,
+      ),
     );
     if (result != null && sheetCtx.mounted && session == TenantService.sessionGeneration) {
       ScaffoldMessenger.of(sheetCtx).showSnackBar(
@@ -457,6 +444,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
 
   @override
   Widget build(BuildContext context) {
+    if (removedPage case final page?) return page;
     final data = ref.watch(mapDataProvider);
 
     SavedLocationResponse? liveLoc;
@@ -470,8 +458,15 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
         data.directory == null &&
         initialLocation.isOffBalance != true &&
         !data.isLoading &&
-        !_closedOnDelete) {
+        !recordRemoved && !_togglingOffBalance) {
+      final id = initialLocation.id;
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!canUseRecord || initialLocation.id != id || _togglingOffBalance) return;
+        final latest = ref.read(mapDataProvider);
+        if (latest.isLoading || latest.directory != null ||
+            latest.locations.any((item) => item.id == id)) {
+          return;
+        }
         _closeDeletedHouse();
       });
     }

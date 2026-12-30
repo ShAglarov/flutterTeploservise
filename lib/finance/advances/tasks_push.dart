@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../models/permission_key.dart';
 import '../../services/permission_service.dart';
+import 'form_status.dart';
 
 const advancePushType = 'advance_tasks';
 const advancePushBody = 'Есть обновление по вашей задаче. Откройте Pulse.';
@@ -79,7 +80,7 @@ RouteSettings? advanceTaskRoute(Map data) {
           (section != 'records' || record is! int || record <= 0))) {
     return null;
   }
-  return RouteSettings(
+  return AdvanceTaskSettings(
     name: id == null ? '/finance/advances' : '/finance/advances/$id',
     arguments: <String, dynamic>{'section': section, 'record_id': ?record},
   );

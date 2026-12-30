@@ -19,6 +19,8 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/record_route.dart';
+import '../utils/chat_route_visibility.dart';
 import '../utils/appeal_brief.dart';
 import '../utils/offline_write.dart';
 import '../widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
@@ -70,12 +72,13 @@ class _IncidentDetailBody extends ConsumerStatefulWidget {
   ConsumerState<_IncidentDetailBody> createState() => _IncidentDetailScreenState();
 }
 
-class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody> {
+class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody>
+    with RecordRoute<_IncidentDetailBody>, ChatRouteVisibility<_IncidentDetailBody> {
   bool _refreshing = false;
   bool _togglingStatus = false;
   bool _resolvingTempRepair = false;
   bool _hadIncident = false;
-  bool _closedOnDelete = false;
+  bool get _closedOnDelete => recordRemoved;
   int _verifRefreshToken = 0;
   late final UnreadCountsNotifier _unreadNotifier;
   StreamSubscription<RealtimeDomainEvent>? _rtDeleteSub;
@@ -85,7 +88,6 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody> {
   final GlobalKey _gisTextKey = GlobalKey();
   final GlobalKey _gisAnswerKey = GlobalKey();
   bool _chatEntered = false;
-  bool _chatOnRight = false;
   bool _emptyHousesExpanded = false;
   bool _noBoilerExpanded = false;
 
@@ -109,40 +111,37 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody> {
     }
   }
 
+  @override
+  void chatHidden() => _setChatVisible(false);
+
+  @override
+  void checkVisibleChat() => _checkChatVisibility();
+
   void _checkChatVisibility() {
     if (!mounted) return;
-    if (!ref.read(canReadIncidentChatProvider)) {
-      _setChatVisible(false);
+    if (!chatRouteVisible || recordRemoved || !ref.read(canReadIncidentChatProvider)) {
+      chatHidden();
       return;
     }
-    if (_chatOnRight) {
-      _setChatVisible(true);
-      return;
-    }
+    // Both columns share one scroll view, including the wide layout.
     final chatCtx = _chatSectionKey.currentContext;
-    if (chatCtx == null) return;
-    final box = chatCtx.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize || !box.attached) return;
+    final box = chatCtx?.findRenderObject();
+    if (chatCtx == null || box is! RenderBox || !box.attached || !box.hasSize) {
+      chatHidden();
+      return;
+    }
     final topY = box.localToGlobal(Offset.zero).dy;
     final bottomY = topY + box.size.height;
     final viewportHeight = MediaQuery.sizeOf(context).height;
-    final visible = topY < viewportHeight - 60 && bottomY > 60;
-    _setChatVisible(visible);
+    _setChatVisible(topY < viewportHeight - 60 && bottomY > 60);
   }
 
-  void _scheduleChatVisibilityCheck() {
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkChatVisibility());
-  }
+  void _scheduleChatVisibilityCheck() => scheduleChatCheck();
 
   void _closeDeletedIncident([String message = 'Инцидент был удалён на другом устройстве']) {
-    if (_closedOnDelete || !mounted) return;
-    _closedOnDelete = true;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
-    if (Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
-    }
+    if (!canUseRecord) return;
+    _setChatVisible(false);
+    closeRecord(message);
   }
 
   @override
@@ -155,7 +154,7 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody> {
         .onEntity('incident', entityId: widget.incidentId)
         .listen((event) {
       if (!mounted) return;
-      if (event.action == RealtimeAction.delete) {
+      if (event.entityType == 'incident' && event.action == RealtimeAction.delete) {
         _closeDeletedIncident();
       }
     });
@@ -1014,6 +1013,7 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody> {
 
   @override
   Widget build(BuildContext context) {
+    if (removedPage case final page?) return page;
     final canChat = ref.watch(canReadIncidentChatProvider);
     if (!canChat) _setChatVisible(false);
     final incidentAsync = ref.watch(singleIncidentProvider(widget.incidentId));
@@ -1320,7 +1320,6 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody> {
                   builder: (context, constraints) {
                     final isWide = constraints.maxWidth >= 1020;
                     final gisOnRight = isWide && incident.isGisAppeal;
-                    _chatOnRight = canChat && isWide && !gisOnRight;
                     _scheduleChatVisibilityCheck();
                     final hPad =
                         AppTheme.pageHorizontalPadding(constraints.maxWidth);

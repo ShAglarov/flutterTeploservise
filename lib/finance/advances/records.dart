@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/server_manager.dart';
 import '../finance_vault.dart';
 import 'api.dart';
+import 'form_status.dart';
 
 part 'records_editor.dart';
 part 'records_detail.dart';

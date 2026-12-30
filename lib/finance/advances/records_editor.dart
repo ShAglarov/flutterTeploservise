@@ -18,7 +18,7 @@ class _RecordEditor extends StatefulWidget {
   State<_RecordEditor> createState() => _RecordEditorState();
 }
 
-class _RecordEditorState extends State<_RecordEditor> {
+class _RecordEditorState extends State<_RecordEditor> with AdvanceEditor<_RecordEditor> {
   AdvanceScope get scope => widget.scope;
   String get type => widget.type;
   bool get _act => type == 'act' || type == 'remarks';

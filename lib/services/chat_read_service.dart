@@ -67,7 +67,7 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
 
   /// Инциденты, по которым `POST /chat/mark-read` сейчас выполняется на сервере.
   /// Защищает от гонки, когда параллельный `fetchAll()` возвращает старый счётчик.
-  final Set<int> _pendingMarkRead = {};
+  final Map<int, int> _pendingMarkRead = {};
 
   /// Монотонный счётчик локальных мутаций по каждому инциденту (increment / markAsRead / clear),
   /// чтобы опоздавший ответ `fetchAll()`, стартовавший ДО прихода WS-сообщения или прочтения,
@@ -183,7 +183,12 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
       final allIds = <int>{...serverCounts.keys, ...state.keys};
 
       for (final id in allIds) {
-        if (isIncidentOpen(id) || _pendingMarkRead.contains(id)) {
+        if (isIncidentOpen(id)) continue;
+        if (_pendingMarkRead.containsKey(id)) {
+          // A comment received after the chat was covered is newer than the
+          // outgoing read. Don't let a refresh discard it or restore old ones.
+          final local = state[id] ?? 0;
+          if (local > 0) merged[id] = local;
           continue;
         }
         final mutatedAfterStart = (_lastLocalMutationSeq[id] ?? 0) > fetchStartSeq;
@@ -220,8 +225,14 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
   Future<void> markAsRead(int incidentId) async {
     if (!ref.mounted || !ref.read(canReadIncidentChatProvider)) return;
     final epoch = _sessionEpoch;
-    _pendingMarkRead.add(incidentId);
-    _lastLocalMutationSeq[incidentId] = ++_seq;
+    final request = ++_seq;
+    _pendingMarkRead[incidentId] = request;
+    _lastLocalMutationSeq[incidentId] = request;
+    bool current() => ref.mounted &&
+        epoch == _sessionEpoch &&
+        _pendingMarkRead[incidentId] == request &&
+        _lastLocalMutationSeq[incidentId] == request &&
+        ref.read(canReadIncidentChatProvider);
     _recentlyReadAt[incidentId] = DateTime.now();
 
     // Оптимистичное обновление UI
@@ -234,10 +245,10 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
     try {
       final service = ref.read(chatReadServiceProvider);
       await service.markAsRead(incidentId);
-      if (!ref.mounted || epoch != _sessionEpoch || !ref.read(canReadIncidentChatProvider)) return;
+      if (!current()) return;
       _recentlyReadAt[incidentId] = DateTime.now();
     } catch (e) {
-      if (!ref.mounted || epoch != _sessionEpoch || !ref.read(canReadIncidentChatProvider)) return;
+      if (!current()) return;
       // ignore: avoid_print
       print('❌ [ChatRead] Failed to mark as read: $e');
       _recentlyReadAt.remove(incidentId);
@@ -245,7 +256,9 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
       await fetchAll();
       return;
     } finally {
-      if (epoch == _sessionEpoch) _pendingMarkRead.remove(incidentId);
+      if (epoch == _sessionEpoch && _pendingMarkRead[incidentId] == request) {
+        _pendingMarkRead.remove(incidentId);
+      }
     }
   }
 

@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../database/offline_identity.dart';
 import '../finance_vault.dart';
 import 'api.dart';
+import 'form_status.dart';
 import 'assist_links.dart';
 
 enum _Mode {
@@ -86,7 +87,11 @@ class _Assistant extends StatefulWidget {
   State<_Assistant> createState() => _AssistantState();
 }
 
-class _AssistantState extends State<_Assistant> {
+class _AssistantState extends State<_Assistant> with AdvanceEditor<_Assistant> {
+  @override
+  bool get hasPendingInput =>
+      busy || input.text.isNotEmpty || drafts.values.any((text) => text.isNotEmpty);
+
   late _Mode mode = widget.modes.first;
   final input = TextEditingController();
   final drafts = <_Mode, String>{};

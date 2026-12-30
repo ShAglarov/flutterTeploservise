@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../finance_api.dart' show formatMoney, parseMoney;
 import 'api.dart';
+import 'form_status.dart';
 import 'forms.dart' show openAdvanceForms;
 
 part 'bank_editor.dart';

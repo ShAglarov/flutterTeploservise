@@ -7,6 +7,7 @@ import '../../services/tenant_service.dart';
 import '../finance_api.dart' show formatMoney, parseMoney;
 import '../finance_vault.dart';
 import 'api.dart';
+import 'form_status.dart';
 import 'forms.dart' show openAdvanceForms;
 
 part 'purchases_editor.dart';
@@ -198,7 +199,7 @@ class _Form extends StatefulWidget {
   State<_Form> createState() => _FormState();
 }
 
-class _FormState extends State<_Form> {
+class _FormState extends State<_Form> with AdvanceEditor<_Form> {
   bool busy = false;
   String? error;
   Future<void> send() async {

@@ -25,6 +25,7 @@ import 'screens/incident_chat_screen.dart';
 import 'screens/incident_detail_screen.dart';
 import 'screens/qr_payments/sber_connection_screen.dart';
 import 'services/incident_push_navigation.dart';
+import 'services/notification_routes.dart';
 import 'services/payment_push.dart';
 import 'services/base_api_service.dart' show dioProvider;
 import 'finance/receipts/screens.dart' show CashReceiptScreen, CashShiftsScreen;
@@ -63,6 +64,7 @@ import 'providers/connectivity_provider.dart';
 import 'repositories/offline_outbox_repository.dart';
 import 'repositories/sync_repository.dart';
 import 'utils/chat_resilience.dart';
+import 'utils/chat_route_visibility.dart';
 import 'utils/offline_files.dart';
 import 'providers/incident_providers.dart';
 import 'providers/map_providers.dart';
@@ -143,6 +145,8 @@ void _syncConstants(ServerManagerState state) {
   }
 }
 
+List<NavigatorObserver> _newRootObservers() => [ChatRouteObserver()];
+
 class MyApp extends ConsumerStatefulWidget {
   const MyApp({super.key});
 
@@ -154,7 +158,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   final _mapKey = GlobalKey<MapScreenState>();
   StreamSubscription<Map<String, dynamic>>? _pushOpens;
   WindowsNotificationService? _windowsNotifications;
-  Route<void>? _pushRoute;
+  final _rootObservers = _newRootObservers();
+  final _pushRoutes = NotificationRoutes();
   int _tapSequence = 0;
   OfflineIdentity? _syncIdentity;
   int _sessionEpoch = 0;
@@ -406,13 +411,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     _pushOpens = null;
     _windowsNotifications?.stop();
     _windowsNotifications = null;
-    final oldRoute = _pushRoute;
-    _pushRoute = null;
-    if (oldRoute != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (oldRoute.isActive) oldRoute.navigator?.removeRoute(oldRoute);
-      });
-    }
+    _resetPushNavigation();
     _catchingUp = false;
     _wasOffline = false;
     _permissionSub?.cancel();
@@ -578,7 +577,10 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     return current() ? ref.read(permissionStateProvider) : const PermissionSnapshot();
   }
 
-  String? _advanceEvent;
+  void _resetPushNavigation() {
+    ++_tapSequence;
+    _pushRoutes.reset();
+  }
 
   Future<void> _openPush(
     Map<String, dynamic> payload,
@@ -725,19 +727,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       final context = _mapKey.currentContext;
       if (context == null || !context.mounted) return;
       final navigator = Navigator.of(context, rootNavigator: true);
-      final previous = _pushRoute;
-      if (previous?.isCurrent == true &&
-          previous?.settings.name == route.settings.name &&
-          previous?.settings.arguments == route.settings.arguments) {
-        return;
-      }
-      if (advance && previous?.isCurrent == true && _advanceEvent == payload['event_id']) return;
-      _advanceEvent = advance ? payload['event_id'] as String : null;
-      _pushRoute = route;
-      final closed = navigator.push(route);
-      if (previous != null && previous.isActive) navigator.removeRoute(previous);
-      await closed;
-      if (identical(_pushRoute, route)) _pushRoute = null;
+      await _pushRoutes.open(
+        navigator,
+        route,
+        event: advance ? payload['event_id'] as String : null,
+      );
     } catch (error) {
       logDebug('Не удалось открыть уведомление (${error.runtimeType})');
     }
@@ -1083,6 +1077,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     final themeMode = ref.watch(themeModeProvider);
 
     return MaterialApp(
+      navigatorObservers: _rootObservers,
       title: 'Teplo Service',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
