@@ -115,27 +115,43 @@ class _EntryPageState extends _ReadState<_EntryPage> {
       if (row['can_confirm'] == true && can('finance.post'))
         FilledButton(
           onPressed: available ? () => act('confirm') : null,
-          child: const Text('Подтвердить зачисление'),
+          child: const JournalLabel(
+            Icons.check_circle_outline_rounded,
+            'Подтвердить зачисление',
+          ),
         ),
       if (row['can_refund'] == true && can('finance.correct'))
         FilledButton.tonal(
           onPressed: available ? () => act('refund') : null,
-          child: const Text('Оформить возврат'),
+          child: const JournalLabel(Icons.undo_rounded, 'Оформить возврат'),
         ),
       if (row['can_reverse'] == true && can('finance.correct'))
         OutlinedButton(
           onPressed: available ? () => act('reverse') : null,
-          child: const Text('Сторнировать'),
+          child: const JournalLabel(Icons.history_rounded, 'Сторнировать'),
         ),
     ];
     return [
       if (fullScreen) FinanceSyncBar(api: api),
       if (loading) const LinearProgressIndicator(),
       if (error != null) _Failure(error!, refresh),
-      Text(row['organization_name'], style: theme.textTheme.titleSmall),
-      Text('$operation · ${_status(row)}', style: theme.textTheme.titleMedium),
-      Text(_signed(row['delta_cents']), style: theme.textTheme.headlineMedium),
-      const SizedBox(height: 12),
+      JournalHeading(
+        row['kind'] == 'transfer'
+            ? Icons.swap_horiz_rounded
+            : Icons.receipt_long_outlined,
+        '$operation · ${_status(row)}',
+        hint: row['organization_name'],
+      ),
+      const SizedBox(height: 8),
+      Text(
+        _signed(row['delta_cents']),
+        style: theme.textTheme.headlineMedium?.copyWith(
+          color: movementColor(context, row['delta_cents']),
+          fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+      const SizedBox(height: 14),
       _Section('Деньги', [
         _Field(
           'Счёт',
@@ -164,12 +180,22 @@ class _EntryPageState extends _ReadState<_EntryPage> {
           ),
         if (row['can_refund'] == true && can('finance.correct'))
           _Field('Можно вернуть', formatMoney(row['refundable_cents'])),
-      ]),
-      if (actions.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Wrap(spacing: 8, runSpacing: 6, children: actions),
+      ], icon: Icons.account_balance_wallet_outlined),
+      if (actions.isNotEmpty) ...[
+        JournalNote(
+          row['can_confirm'] == true && can('finance.post')
+              ? 'Подтвердите зачисление, когда деньги поступили на счёт получателя.'
+              : row['can_refund'] == true && row['can_reverse'] == true
+              ? 'Возврат отражает движение денег. Сторно исправляет ошибочную запись без выдачи денег.'
+              : row['can_reverse'] == true
+              ? 'Сторно исправляет ошибочную запись без выдачи денег.'
+              : 'Укажите сумму, которую фактически вернули. Можно вернуть часть оплаты.',
         ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Wrap(spacing: 10, runSpacing: 10, children: actions),
+        ),
+      ],
       _Section('Основание', [
         _Field('Источник', _source(row)),
         _Field('Дата факта', _stamp(row)),
@@ -212,19 +238,28 @@ class _EntryPageState extends _ReadState<_EntryPage> {
           if (details['shift_id'] != null)
             TextButton(
               onPressed: () => source('shifts', details['shift_id'] as int?),
-              child: const Text('Смены кассиров'),
+              child: const JournalLabel(
+                Icons.point_of_sale_rounded,
+                'Смены кассиров',
+              ),
             ),
           if (row['source'] == 'bank')
             TextButton(
               onPressed: () => source('bank', details['candidate_id'] as int?),
-              child: const Text('Сверка с банком'),
+              child: const JournalLabel(
+                Icons.fact_check_outlined,
+                'Сверка с банком',
+              ),
             ),
         ] else if (_canViewPayouts(can))
           TextButton(
             onPressed: () => source('payout-entry', row['id']),
-            child: const Text('Расчёты с сотрудниками'),
+            child: const JournalLabel(
+              Icons.groups_outlined,
+              'Расчёты с сотрудниками',
+            ),
           ),
-      ]),
+      ], icon: Icons.description_outlined),
       if (_rows(details['services']).isNotEmpty)
         _Section('Услуги', [
           for (final item in _rows(details['services']))
