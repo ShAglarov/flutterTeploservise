@@ -55,7 +55,8 @@ class _DeskState extends State<_Desk> {
       }
       date ??= result['today'];
       final id = selected;
-      final report = id == null
+      final current = accounts.where((a) => a['account_id'] == id).firstOrNull;
+      final report = id == null || current?['can_view_book'] == false
           ? null
           : await scope.api.get(
                   '/cash/book',
