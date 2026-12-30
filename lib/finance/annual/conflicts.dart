@@ -161,50 +161,54 @@ class _ConflictDialogState extends State<_ConflictDialog> {
     final style = Theme.of(context).textTheme;
     final same = edit.mine == edit.theirs;
     final mine = edit.mine != edit.before;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(_label(cell), style: style.titleSmall),
-            const SizedBox(height: 8),
-            Text('Было', style: style.labelMedium),
-            _value(edit.before),
-            const Divider(),
-            if (_conflict(edit))
-              RadioGroup<bool>(
-                groupValue: _choices[cell],
-                onChanged: (choice) {
-                  if (choice != null) setState(() => _choices[cell] = choice);
-                },
-                child: Column(
-                  children: [
-                    for (final local in [true, false])
-                      RadioListTile<bool>(
-                        contentPadding: EdgeInsets.zero,
-                        value: local,
-                        selected: _choices[cell] == local,
-                        title: Text(local ? 'Моя правка' : 'На сервере'),
-                        subtitle: _value(local ? edit.mine : edit.theirs),
-                      ),
-                  ],
-                ),
-              )
-            else ...[
-              Text(
-                same
-                    ? 'Одинаковая правка'
-                    : mine
-                    ? 'Моя правка'
-                    : 'На сервере',
-                style: style.labelMedium,
-              ),
-              _value(mine ? edit.mine : edit.theirs),
-            ],
-          ],
-        ),
-      ),
+    return _Panel(
+      tinted: _conflict(edit),
+      children: [
+        Text(_label(cell), style: style.titleSmall),
+        const SizedBox(height: 8),
+        Text('Было', style: style.labelMedium),
+        _value(edit.before),
+        const Divider(),
+        if (_conflict(edit))
+          RadioGroup<bool>(
+            groupValue: _choices[cell],
+            onChanged: (choice) {
+              if (choice != null) setState(() => _choices[cell] = choice);
+            },
+            child: Column(
+              children: [
+                for (final local in [true, false]) ...[
+                  if (!local) const SizedBox(height: 10),
+                  Material(
+                    color: Theme.of(context).colorScheme.surface,
+                    borderRadius: BorderRadius.circular(
+                      AppTheme.fieldCornerRadius,
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: RadioListTile<bool>(
+                      contentPadding: const EdgeInsets.only(right: 10),
+                      value: local,
+                      selected: _choices[cell] == local,
+                      title: Text(local ? 'Моя правка' : 'На сервере'),
+                      subtitle: _value(local ? edit.mine : edit.theirs),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          )
+        else ...[
+          Text(
+            same
+                ? 'Одинаковая правка'
+                : mine
+                ? 'Моя правка'
+                : 'На сервере',
+            style: style.labelMedium,
+          ),
+          _value(mine ? edit.mine : edit.theirs),
+        ],
+      ],
     );
   }
 
@@ -227,6 +231,9 @@ class _ConflictDialogState extends State<_ConflictDialog> {
     if (_edits == null) {
       return AlertDialog(
         scrollable: true,
+        insetPadding: const EdgeInsets.all(16),
+        icon: const Icon(CupertinoIcons.arrow_right_arrow_left),
+        actionsOverflowButtonSpacing: 10,
         title: const Text('Состав форм изменился'),
         content: Text(
           'Исходная форма — ${_form(widget.base)}.\n'
@@ -263,20 +270,19 @@ class _ConflictDialogState extends State<_ConflictDialog> {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
+                        _Heading(
+                          CupertinoIcons.arrow_right_arrow_left,
                           'Сверка правок за ${widget.report.year} год',
-                          style: Theme.of(context).textTheme.titleLarge,
+                          subtitle:
+                              'Автоматически объединим изменения без конфликта — ${_automatic.length}.',
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Изменений без конфликта — ${_automatic.length}. '
-                          'Они войдут в форму автоматически. '
-                          'После объединения проверьте и сохраните комплект.',
+                          _conflicts.isEmpty
+                              ? 'После объединения проверьте и сохраните комплект.'
+                              : 'Выберите значение для каждой спорной ячейки. Затем проверьте и сохраните комплект.',
                         ),
-                        if (_conflicts.isNotEmpty)
-                          const Text(
-                            'Выберите значение для каждой спорной ячейки.',
-                          ),
+                        const SizedBox(height: 12),
                       ],
                     );
                   }
@@ -304,13 +310,15 @@ class _ConflictDialogState extends State<_ConflictDialog> {
               child: Wrap(
                 alignment: WrapAlignment.end,
                 crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
+                spacing: 10,
+                runSpacing: 8,
                 children: [
                   if (left > 0) Text('Осталось выбрать — $left'),
                   cancel,
-                  FilledButton(
+                  FilledButton.icon(
                     onPressed: left == 0 ? _apply : null,
-                    child: const Text('Объединить'),
+                    icon: const Icon(CupertinoIcons.check_mark, size: 19),
+                    label: const Text('Объединить'),
                   ),
                 ],
               ),

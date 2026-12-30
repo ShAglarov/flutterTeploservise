@@ -2,20 +2,25 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show kIsWeb, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../services/permission_service.dart';
+import '../../utils/app_theme.dart';
 import '../../utils/web_download.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
 
 part 'conflicts.dart';
 part 'drafts.dart';
 part 'editor.dart';
 part 'data.dart';
+part 'pages.dart';
+part 'presentation.dart';
 
 typedef _Json = Map<String, dynamic>;
 typedef _Session = ({FinanceApi api, bool read, bool manage, bool export});
@@ -41,7 +46,23 @@ class AnnualReportScreen extends ConsumerWidget {
     if (!session.read) {
       return Scaffold(
         appBar: AppBar(title: const Text('Годовая отчётность')),
-        body: const Center(child: Text('Нет доступа к годовой отчётности.')),
+        body: SafeArea(
+          child: ListView(
+            padding: _insets(context),
+            children: const [
+              _Panel(
+                children: [
+                  _Heading(
+                    CupertinoIcons.lock,
+                    'Нет доступа к годовой отчётности.',
+                    subtitle:
+                        'Обратитесь к администратору УК за правом просмотра финансов.',
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       );
     }
     final sync = financeSyncFor(session.api);
@@ -149,6 +170,30 @@ class _ArchiveState extends ConsumerState<_Archive>
   String? _error;
   bool _stale = false;
   int _revision = 0;
+  final _anchor = GlobalKey();
+  // Возврат из строки ведёт к месту в списке замечаний текущей проверки.
+  PageStorageKey<Object> _checksKey = PageStorageKey(Object());
+  String? _fieldTarget;
+  String? _rowTarget;
+
+  void _go(int index, {String? field, String? row}) {
+    if (_busy || !_active) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _fieldTarget = field;
+      _rowTarget = row;
+      if (_tabs!.index == index && row != null) _revision++;
+      _tabs!.animateTo(index);
+    });
+    if (field == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _anchor.currentContext;
+      if (_active && target != null && _fieldTarget == field) {
+        Scrollable.ensureVisible(target, alignment: .12);
+      }
+    });
+  }
+
   bool get _editable => session.manage && !_draftBlocked && _recovery == null;
   bool get _serverReady => _editable && !_offline && !_stale;
 
@@ -506,8 +551,12 @@ class _ArchiveState extends ConsumerState<_Archive>
       builder: (context) => _Scoped(
         session,
         AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.all(16),
+          actionsOverflowButtonSpacing: 10,
+          icon: const Icon(CupertinoIcons.exclamationmark_circle),
           title: Text(title),
-          content: SingleChildScrollView(child: Text(body)),
+          content: Text(body),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
@@ -563,8 +612,13 @@ class _ArchiveState extends ConsumerState<_Archive>
         });
     }
     setState(() {
-      if (!preserve) _revision++;
+      if (!preserve) {
+        _revision++;
+        _fieldTarget = null;
+        _rowTarget = null;
+      }
       _report = report;
+      _checksKey = PageStorageKey(Object());
       _stale = false;
     });
   }
@@ -653,6 +707,7 @@ class _ArchiveState extends ConsumerState<_Archive>
         report.issues != null ||
         _error != null ||
         key == 'first_start' ||
+        (key != null && _slot == null) ||
         (report.text['complete']?.isNotEmpty ?? false);
     report.changed(key);
     unawaited(_persist());
@@ -675,7 +730,12 @@ class _ArchiveState extends ConsumerState<_Archive>
         final result =
             await session.api.post('/annual/check', payload) as _Json;
         if (!_active || _offline) return;
-        setState(() => report.check(result));
+        setState(() {
+          report.check(result);
+          _checksKey = PageStorageKey(Object());
+          _fieldTarget = null;
+          _rowTarget = null;
+        });
         _tabs!.animateTo(_tabs!.length - 2);
         return;
       }
@@ -851,6 +911,8 @@ class _ArchiveState extends ConsumerState<_Archive>
     _visible = visible;
     final report = _report;
     final tabs = _tabs;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final theme = Theme.of(context);
     return PopScope(
       canPop: report?.dirty != true && !_busy,
       onPopInvokedWithResult: (popped, _) async {
@@ -860,6 +922,7 @@ class _ArchiveState extends ConsumerState<_Archive>
       },
       child: Scaffold(
         appBar: AppBar(
+          titleSpacing: 6,
           title: const FittedBox(
             fit: BoxFit.scaleDown,
             child: Text('Годовая отчётность'),
@@ -873,29 +936,82 @@ class _ArchiveState extends ConsumerState<_Archive>
                 onSelected: (year) {
                   if (year != report.year) _load(year);
                 },
+                position: PopupMenuPosition.under,
                 itemBuilder: (_) => [
                   for (
                     var y = DateTime.parse(report.template['today']).year;
                     y >= 2025;
                     y--
                   )
-                    PopupMenuItem(value: y, child: Text('$y')),
+                    PopupMenuItem(
+                      value: y,
+                      child: Row(
+                        children: [
+                          Icon(
+                            y == report.year
+                                ? CupertinoIcons.check_mark_circled_solid
+                                : CupertinoIcons.calendar,
+                            color: y == report.year
+                                ? AppTheme.accent(context)
+                                : null,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 7),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('$y'),
+                                  _Caption(_yearHint(report, y)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
                 child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Row(
-                    children: [
-                      Text('${report.year}'),
-                      const Icon(Icons.arrow_drop_down),
-                    ],
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: AppTheme.subtleFill(context),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        children: [
+                          Text(
+                            '${report.year}',
+                            style: theme.textTheme.titleSmall,
+                          ),
+                          const SizedBox(width: 5),
+                          const Icon(CupertinoIcons.chevron_down, size: 14),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
-            IconButton(
-              tooltip: 'Обновить данные',
-              onPressed: _busy ? null : () => _load(report?.year),
-              icon: const Icon(Icons.refresh),
-            ),
+            if (keyboard)
+              IconButton(
+                tooltip: 'Скрыть клавиатуру',
+                onPressed: () => FocusManager.instance.primaryFocus?.unfocus(),
+                icon: const Icon(Icons.keyboard_hide_outlined),
+              )
+            else
+              IconButton(
+                tooltip: 'Обновить данные',
+                onPressed: _busy ? null : () => _load(report?.year),
+                icon: const Icon(CupertinoIcons.refresh),
+              ),
           ],
           bottom: report == null || tabs == null
               ? null
@@ -903,21 +1019,22 @@ class _ArchiveState extends ConsumerState<_Archive>
                   controller: tabs,
                   isScrollable: true,
                   tabAlignment: TabAlignment.start,
+                  onTap: (_) {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    _fieldTarget = null;
+                    _rowTarget = null;
+                  },
+                  indicatorSize: TabBarIndicatorSize.label,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 13),
+                  labelStyle: theme.textTheme.titleSmall,
+                  unselectedLabelColor: theme.colorScheme.onSurfaceVariant,
                   tabs: [
-                    const Tab(text: 'Комплект'),
+                    _tab(CupertinoIcons.folder, 'Комплект'),
                     for (final section in report.sections)
-                      Tab(
-                        text: switch (section['key']) {
-                          'balance' => 'Баланс',
-                          'results' => 'Результаты',
-                          'capital' => 'Капитал',
-                          'cashflow' => 'ДДС',
-                          _ => section['title'] as String,
-                        },
-                      ),
-                    const Tab(text: 'Пояснения'),
-                    const Tab(text: 'Проверка'),
-                    const Tab(text: 'История'),
+                      _tab(_formIcon(section['key']), _formName(section)),
+                    _tab(CupertinoIcons.text_alignleft, 'Пояснения'),
+                    _tab(CupertinoIcons.checkmark_shield, 'Проверка'),
+                    _tab(CupertinoIcons.clock, 'История'),
                   ],
                 ),
         ),
@@ -930,7 +1047,10 @@ class _ArchiveState extends ConsumerState<_Archive>
                   if (_busy && _visible) const LinearProgressIndicator(),
                   ConstrainedBox(
                     constraints: BoxConstraints(
-                      maxHeight: MediaQuery.sizeOf(context).height * .24,
+                      maxHeight:
+                          (MediaQuery.sizeOf(context).height -
+                              MediaQuery.viewInsetsOf(context).bottom) *
+                          (keyboard ? .14 : .25),
                     ),
                     child: SingleChildScrollView(
                       primary: false,
@@ -938,52 +1058,81 @@ class _ArchiveState extends ConsumerState<_Archive>
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           FinanceSyncBar(api: session.api),
-                          if (_error != null) _Notice(_error!, error: true),
+                          if (_error != null) ...[
+                            _Notice(_error!, error: true),
+                            if (report != null && _error!.startsWith('Строка '))
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 8,
+                                children: _issueLinks(report, _error!),
+                              ),
+                          ],
                           if (_draftError != null)
                             _Notice(_draftError!, error: true),
                           if (_recovery != null && report != null)
-                            Wrap(
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 8,
-                              children: [
-                                Text(
+                            _Status(
+                              title:
                                   'На устройстве есть черновик за ${report.year} год.',
-                                ),
-                                FilledButton.tonal(
+                              actions: [
+                                FilledButton.tonalIcon(
                                   onPressed: _busy ? null : _restore,
-                                  child: const Text('Восстановить черновик'),
+                                  icon: const Icon(
+                                    CupertinoIcons.arrow_counterclockwise,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Восстановить черновик'),
                                 ),
-                                TextButton(
+                                TextButton.icon(
                                   onPressed: _busy ? null : _removeDraft,
-                                  child: const Text('Удалить черновик'),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: theme.colorScheme.error,
+                                  ),
+                                  icon: const Icon(
+                                    CupertinoIcons.trash,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Удалить черновик'),
                                 ),
                               ],
                             ),
                           if (_stale && report != null)
-                            Wrap(
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 8,
-                              children: [
-                                const Text(
+                            _Status(
+                              title:
                                   'На сервере новая версия. Ввод в форме сохранён.',
-                                ),
+                              actions: [
                                 if (_editable)
-                                  OutlinedButton(
+                                  OutlinedButton.icon(
                                     onPressed: _busy || _offline
                                         ? null
                                         : _resolve,
-                                    child: const Text('Сверить версии'),
+                                    icon: const Icon(
+                                      CupertinoIcons.arrow_right_arrow_left,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Сверить версии'),
                                   ),
                               ],
                             ),
                           if (_editable && _localSaved && report?.dirty == true)
-                            const Text(
-                              'Правки сохранены на устройстве. На сервер не отправлены.',
+                            const Padding(
+                              padding: EdgeInsets.symmetric(
+                                vertical: 5,
+                                horizontal: 14,
+                              ),
+                              child: _Caption(
+                                'Правки сохранены на устройстве. На сервер не отправлены.',
+                              ),
                             ),
                         ],
                       ),
                     ),
                   ),
+                  if (report == null && !_busy)
+                    TextButton.icon(
+                      onPressed: _load,
+                      icon: const Icon(CupertinoIcons.refresh),
+                      label: const Text('Повторить загрузку'),
+                    ),
                   if (report != null && tabs != null)
                     Expanded(
                       child: ExcludeFocus(
@@ -1003,322 +1152,70 @@ class _ArchiveState extends ConsumerState<_Archive>
           ),
         ),
         bottomNavigationBar:
-            report != null &&
+            !keyboard &&
+                report != null &&
                 tabs != null &&
                 _editable &&
                 (_serverReady || _slot != null) &&
                 tabs.index != tabs.length - 1
-            ? SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 10,
-                    children: [
-                      if (_slot != null &&
-                          (!_serverReady || _draftError != null))
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _persist(explicit: true),
-                          child: const Text('Сохранить на устройстве'),
-                        ),
-                      if (_serverReady)
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _submit(status: 'draft'),
-                          child: const Text('Сохранить черновик'),
-                        ),
-                      if (_serverReady)
-                        FilledButton(
-                          onPressed: _busy ? null : _submit,
-                          child: const Text('Проверить'),
-                        ),
-                    ],
+            ? Material(
+                color: theme.colorScheme.surface,
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      runSpacing: 8,
+                      spacing: 10,
+                      children: [
+                        if (_slot != null &&
+                            (!_serverReady || _draftError != null))
+                          OutlinedButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => _persist(explicit: true),
+                            icon: const Icon(
+                              CupertinoIcons.device_phone_portrait,
+                              size: 18,
+                            ),
+                            label: const Text('Сохранить на устройстве'),
+                          ),
+                        if (_serverReady)
+                          Tooltip(
+                            message:
+                                'Записать новую версию на сервер, даже если есть замечания',
+                            child: OutlinedButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () => _submit(status: 'draft'),
+                              icon: const Icon(
+                                CupertinoIcons.cloud_upload,
+                                size: 19,
+                              ),
+                              label: const Text('Сохранить черновик'),
+                            ),
+                          ),
+                        if (_serverReady)
+                          Tooltip(
+                            message:
+                                'Сверить реквизиты и суммы без записи версии',
+                            child: FilledButton.icon(
+                              onPressed: _busy ? null : _submit,
+                              icon: const Icon(
+                                CupertinoIcons.checkmark_shield,
+                                size: 19,
+                              ),
+                              label: const Text('Проверить'),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               )
             : null,
       ),
-    );
-  }
-
-  Widget _page(_Report report, int index) {
-    final last = _tabs!.length - 1;
-    if (index == last) return _history(report);
-    if (index == last - 1) return _checks(report);
-    if (index == 0 || index == last - 2) {
-      final notes = index != 0;
-      final fields = report.fields
-          .where((field) => (field['group'] == 'Пояснения') == notes)
-          .toList();
-      // Отмечаем полноту последней, поскольку правки сбрасывают подтверждение.
-      final complete = fields
-          .where((field) => field['key'] == 'complete')
-          .firstOrNull;
-      if (complete != null) {
-        fields.remove(complete);
-        fields.add(complete);
-      }
-      final latest = report.history
-          .where((e) => e['id'] == report.latest)
-          .firstOrNull;
-      return ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (!notes) ...[
-            Text(report.period, style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 12,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  report.dirty
-                      ? 'Есть изменения вне серверной версии'
-                      : latest == null
-                      ? 'Новый комплект'
-                      : _versionLabel(latest),
-                ),
-                TextButton.icon(
-                  onPressed: () => _tabs!.animateTo(last),
-                  icon: const Icon(Icons.history),
-                  label: Text(
-                    session.export ? 'История и выгрузка' : 'Все версии',
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            const _Notice(
-              'Внесите данные бухгалтерского учёта. Движения кассы не определяют выручку, прибыль и баланс. $_exportHelp',
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'Форма отчётности',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final mode in ['full', 'simple'])
-                  ChoiceChip(
-                    label: Text(_modeLabel(mode)),
-                    selected: mode == report.mode,
-                    onSelected: !_editable
-                        ? null
-                        : (value) {
-                            if (value) _changeForm(mode: mode);
-                          },
-                  ),
-              ],
-            ),
-            if (report.mode == 'simple') ...[
-              const Text(
-                'Проверьте право УК на упрощённую отчётность. Выберите применимые приложения.',
-              ),
-              for (final entry in const {
-                'capital': 'Изменения капитала',
-                'cashflow': 'Движение денежных средств',
-              }.entries)
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: report.template[entry.key] as bool,
-                  title: Text(entry.value),
-                  onChanged: !_editable
-                      ? null
-                      : (_) => _changeForm(addon: entry.key),
-                ),
-            ],
-            const SizedBox(height: 8),
-            for (final section in report.sections)
-              Text('${section['number']} · ${section['title']}'),
-            if (_editable)
-              if (report.previousPrepared(report.history)
-                  case final _Json entry)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: OutlinedButton.icon(
-                    onPressed: () => _copyPrevious(report, entry),
-                    icon: const Icon(Icons.copy_all_outlined),
-                    label: Text('Перенести сравнения из ${entry['year']} года'),
-                  ),
-                ),
-          ] else
-            const _Notice(
-              'В строках форм укажите ссылки на заполненные разделы пояснений 1–7, например «2, 4.1». Исключите персональные данные жильцов и работников.',
-            ),
-          const SizedBox(height: 12),
-          const Text('* Обязательные поля для подготовки комплекта'),
-          for (final (i, field) in fields.indexed) ...[
-            if (i == 0 || fields[i - 1]['group'] != field['group'])
-              _heading(field['group']),
-            if (field['key'] == 'complete')
-              const Text(
-                'Подтвердите заполнение в конце работы. Любые правки сбросят эту отметку.',
-              ),
-            _Field(
-              key: ValueKey((report, field['key'])),
-              field: field,
-              report: report,
-              editable: _editable,
-              onChanged: () => _changed(field['key']),
-            ),
-          ],
-        ],
-      );
-    }
-    final section = report.sections[index - 1];
-    return _Sheet(
-      section: section,
-      report: report,
-      editable: _editable,
-      onChanged: _changed,
-      onImport: () => _import(section),
-    );
-  }
-
-  Widget _heading(String text) => Padding(
-    padding: const EdgeInsets.only(top: 18, bottom: 12),
-    child: Text(text, style: Theme.of(context).textTheme.titleMedium),
-  );
-
-  Widget _checks(_Report report) {
-    final issues = report.issues;
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        _heading('Проверка за ${report.year} год'),
-        if (issues == null)
-          Text(
-            _editable
-                ? 'После ввода или изменения данных нажмите «Проверить».'
-                : 'Нет результатов проверки.',
-          )
-        else ...[
-          _Notice(
-            issues.isEmpty
-                ? 'Контрольные соотношения выполнены. Подтвердите полноту данных с бухгалтером.'
-                : 'Замечаний — ${issues.length}. Можно сохранить черновик.',
-            error: issues.isNotEmpty,
-          ),
-          if (_editable && report.suggested.isNotEmpty) ...[
-            _heading('Рассчитанные итоги'),
-            const Text(
-              'Будут заполнены только пустые ячейки. После вставки повторите проверку.',
-            ),
-            for (final row in report.suggested.entries)
-              Text('${row.key}   ${_display(row.value)}'),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: OutlinedButton(
-                onPressed: () => _apply(report.suggested),
-                child: const Text('Заполнить пустые итоги'),
-              ),
-            ),
-          ],
-          for (final issue in issues)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text('• $issue'),
-            ),
-          if (_serverReady && issues.isEmpty) ...[
-            const SizedBox(height: 18),
-            const Text(_exportHelp),
-            const SizedBox(height: 8),
-            FilledButton(
-              onPressed: _busy ? null : () => _submit(status: 'prepared'),
-              child: const Text('Сохранить подготовленную версию'),
-            ),
-          ],
-        ],
-      ],
-    );
-  }
-
-  Widget _history(_Report report) {
-    final entries = [...report.history]
-      ..sort((a, b) {
-        final byYear = (b['year'] as int).compareTo(a['year']);
-        return byYear != 0
-            ? byYear
-            : (b['version'] as int).compareTo(a['version']);
-      });
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: entries.length + 1,
-      itemBuilder: (_, i) {
-        if (i == 0) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (report.template['defaults']['name'] case final String name)
-                _heading(name),
-              const _Notice(_exportHelp),
-              if (report.dirty)
-                _heading('Правки ещё не вошли в сохранённые версии.'),
-              if (entries.isEmpty) _heading('Сохранённых версий пока нет.'),
-            ],
-          );
-        }
-        final entry = entries[i - 1];
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (i == 1 || entry['year'] != entries[i - 2]['year'])
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  icon: const Icon(Icons.calendar_today_outlined),
-                  label: Text(
-                    report.year == entry['year']
-                        ? '${entry['year']} · открыт'
-                        : 'Открыть ${entry['year']}',
-                  ),
-                  onPressed: () {
-                    if (report.year == entry['year']) {
-                      _tabs!.animateTo(0);
-                    } else {
-                      _load(entry['year']);
-                    }
-                  },
-                ),
-              ),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _versionLabel(entry),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    Text(
-                      '${_modeLabel(entry['mode'])} · ${_date(entry['created_at'])} UTC',
-                    ),
-                    if (entry['issue_count'] != 0)
-                      Text('Замечаний — ${entry['issue_count']}'),
-                    if (session.export && !_offline)
-                      Wrap(
-                        spacing: 12,
-                        children: [
-                          for (final ext in ['pdf', 'xlsx'])
-                            OutlinedButton.icon(
-                              onPressed: () => _export(entry, ext),
-                              icon: const Icon(Icons.download_outlined),
-                              label: Text(ext.toUpperCase()),
-                            ),
-                        ],
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        );
-      },
     );
   }
 }
