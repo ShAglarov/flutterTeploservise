@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
@@ -22,6 +20,7 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/print_service.dart';
 import 'package:teploservice_flutter/utils/web_print.dart';
 
+import 'cohesion_receipt_pdf_text.dart';
 import 'offline/fake_adapter.dart';
 
 class _Rights extends PermissionStateNotifier {
@@ -161,64 +160,6 @@ Future<void> _open(
   }
 }
 
-// pdf встраивает два подмножества Roboto. Один код может означать разные
-// символы в обычном и жирном начертаниях, поэтому сверяем шрифт каждой строки.
-String _readPdfText(List<int> bytes) {
-  final pdf = latin1.decode(bytes);
-  expect(pdf, startsWith('%PDF'));
-  final objects = {
-    for (final m in RegExp(
-      r'(\d+) 0 obj\b(.*?)endobj',
-      dotAll: true,
-    ).allMatches(pdf))
-      m.group(1)!: m.group(2)!,
-  };
-  final streams = <String, String>{};
-  for (final entry in objects.entries) {
-    final raw = RegExp(
-      r'stream\r?\n(.*?)\r?\nendstream',
-      dotAll: true,
-    ).firstMatch(entry.value)?.group(1);
-    if (raw == null) continue;
-    streams[entry.key] = raw.startsWith('x')
-        ? latin1.decode(zlib.decode(latin1.encode(raw)))
-        : raw;
-  }
-  final fonts = <String, Map<String, String>>{};
-  for (final font in RegExp(r'/(\w+)\s*(\d+) 0 R').allMatches(pdf)) {
-    final reference = objects[font.group(2)] ?? '';
-    final cmapId = RegExp(
-      r'/ToUnicode\s*(\d+) 0 R',
-    ).firstMatch(reference)?.group(1);
-    final table = streams[cmapId];
-    if (table == null) continue;
-    fonts[font.group(1)!] = {
-      for (final m in RegExp(
-        r'<([0-9A-F]{4})> <([0-9A-F]{4})>',
-      ).allMatches(table))
-        m.group(1)!.toLowerCase(): String.fromCharCode(
-          int.parse(m.group(2)!, radix: 16),
-        ),
-    };
-  }
-  final result = StringBuffer();
-  for (final page in streams.values.where((s) => s.contains(']TJ'))) {
-    final parts = RegExp(r'/(\w+)\s+[\d.]+\s+Tf|<([a-fA-F0-9]+)>');
-    var font = <String, String>{};
-    for (final m in parts.allMatches(page)) {
-      if (m.group(1) != null) {
-        font = fonts[m.group(1)]!;
-        continue;
-      }
-      final run = m.group(2)!.toLowerCase();
-      for (var i = 0; i + 4 <= run.length; i += 4) {
-        result.write(font[run.substring(i, i + 4)] ?? '');
-      }
-    }
-  }
-  return result.toString().replaceAll(RegExp(r'\s+'), '');
-}
-
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -291,7 +232,7 @@ void main() {
           await tester.pumpAndSettle();
         }
         for (final bytes in [printed.single, saved.single]) {
-          final text = _readPdfText(bytes);
+          final text = readReceiptPdfText(bytes);
           expect(text, contains('460,40'));
           expect(text, contains('Свет'));
           expect(text, isNot(contains('8837,31')));
@@ -310,7 +251,7 @@ void main() {
         expect(requests, hasLength(1));
         await tester.tap(find.byKey(const Key('receipt_save_pdf_btn')));
         await tester.pumpAndSettle();
-        final text = _readPdfText(saved.last);
+        final text = readReceiptPdfText(saved.last);
         expect(text, contains('8837,31'));
         expect(text, contains('ПРИНЯТООФЛАЙН'));
       },
@@ -636,7 +577,7 @@ void main() {
           await tester.tap(find.byKey(const Key('receipt_save_pdf_btn')));
           await tester.pumpAndSettle();
           expect(saved, hasLength(month ? 2 : 1));
-          final text = _readPdfText(saved.last);
+          final text = readReceiptPdfText(saved.last);
           final actual = labels.cast<String>().where(text.contains).toList()
             ..sort(
               (a, b) => text.lastIndexOf(a).compareTo(text.lastIndexOf(b)),
@@ -680,7 +621,7 @@ void main() {
       expect(server.requests, hasLength(1));
       await tester.tap(find.byKey(const Key('receipt_save_pdf_btn')));
       await tester.pumpAndSettle();
-      final text = _readPdfText(saved.single);
+      final text = readReceiptPdfText(saved.single);
       expect(text, contains('460,40'));
       expect(text, isNot(contains('8837,31')));
       expect(text, contains('ОФЛАЙН-КОПИЯ'));
@@ -879,7 +820,7 @@ void main() {
       expect(find.textContaining('460,40'), findsWidgets);
       await tester.tap(find.byKey(const Key('receipt_save_pdf_btn')));
       await tester.pumpAndSettle();
-      final text = _readPdfText(saved.single);
+      final text = readReceiptPdfText(saved.single);
       expect(text, contains('460,40'));
       expect(text, isNot(contains('8837,31')));
       expect(text, contains('ОФЛАЙН-КОПИЯ'));

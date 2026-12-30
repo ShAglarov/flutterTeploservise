@@ -1167,6 +1167,7 @@ void main() {
         addTearDown(tester.view.reset);
 
         final requestedUrls = <String>[];
+        final parameters = <Map<String, dynamic>>[];
         final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'));
         final adapter = _ReceiptsMockAdapter();
         dio.httpClientAdapter = adapter;
@@ -1175,6 +1176,7 @@ void main() {
           final hasOp = req.queryParameters['tx_group_id'] != null ||
               req.queryParameters['operation_id'] != null;
           requestedUrls.add(hasOp ? 'operation' : 'document');
+          parameters.add(Map.of(req.queryParameters));
           if (hasOp) {
             return {
               'doc_id': 423087,
@@ -1293,6 +1295,11 @@ void main() {
         await tester.tap(find.byKey(const Key('receipt_switch_to_full_month_btn')));
         await tester.pumpAndSettle();
         expect(requestedUrls, ['document', 'operation', 'document']);
+        expect(parameters, [
+          <String, dynamic>{},
+          {'tx_group_id': 'grp-odn', 'operation_id': 600009},
+          <String, dynamic>{},
+        ]);
         expect(find.byKey(const Key('receipt_partial_operation_banner')), findsNothing);
         expect(find.textContaining('Техобслуживание'), findsWidgets);
       },
