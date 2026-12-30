@@ -15,8 +15,13 @@ class _Loading extends StatelessWidget {
             child: Column(
               children: [
                 if (api != null) FinanceSyncBar(api: api!),
-                Text(financeError(error!), textAlign: TextAlign.center),
-                TextButton(onPressed: retry, child: const Text('Повторить')),
+                _Hint(financeError(error!), warning: true),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: retry,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Повторить'),
+                ),
               ],
             ),
           ),
@@ -24,14 +29,13 @@ class _Loading extends StatelessWidget {
 }
 
 class _Section extends StatelessWidget {
-  const _Section(this.title, this.children, {this.icon});
+  const _Section(this.title, this.children, {super.key, this.icon});
   final String title;
   final List<Widget> children;
   final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -39,19 +43,9 @@ class _Section extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
-          spacing: 10,
+          spacing: 12,
           children: [
-            Row(
-              children: [
-                if (icon != null) ...[
-                  Icon(icon, size: 20, color: theme.colorScheme.primary),
-                  const SizedBox(width: 8),
-                ],
-                Expanded(
-                  child: Text(title, style: theme.textTheme.titleMedium),
-                ),
-              ],
-            ),
+            PurchaseHeading(title, icon: icon),
             ...children,
           ],
         ),
@@ -60,37 +54,7 @@ class _Section extends StatelessWidget {
   }
 }
 
-class _Hint extends StatelessWidget {
-  const _Hint(this.message, {this.warning = false});
-  final String message;
-  final bool warning;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        color: (warning ? colors.error : colors.primary).withValues(alpha: .09),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              warning ? Icons.error_outline : Icons.info_outline,
-              size: 20,
-              color: warning ? colors.error : colors.primary,
-            ),
-            const SizedBox(width: 8),
-            Expanded(child: Text(message)),
-          ],
-        ),
-      ),
-    );
-  }
-}
+typedef _Hint = PurchaseNote;
 
 class _Field extends StatelessWidget {
   const _Field(
@@ -114,24 +78,51 @@ class _Field extends StatelessWidget {
   final String? helper;
 
   @override
-  Widget build(BuildContext context) => TextFormField(
-    initialValue: value,
-    onChanged: onChanged,
-    keyboardType: money || numeric
-        ? const TextInputType.numberWithOptions(decimal: true)
-        : lines > 1
-        ? TextInputType.multiline
-        : TextInputType.text,
-    minLines: lines,
-    maxLines: lines > 1 ? null : 1,
-    maxLength: length ?? (lines > 1 ? 3000 : 250),
-    decoration: InputDecoration(
-      labelText: label,
-      counterText: '',
-      helperText: helper,
-      helperMaxLines: 5,
-      suffixText: money ? '₽' : null,
-    ),
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      // Floating labels are limited to one line. Keep the full label above
+      // the field if it would otherwise be truncated on a compact device.
+      final style = Theme.of(context).textTheme.bodyMedium;
+      final measure = TextPainter(
+        text: TextSpan(text: label, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      final separate = measure.width + (money ? 64 : 34) > box.maxWidth;
+      measure.dispose();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 6,
+        children: [
+          if (separate) ExcludeSemantics(child: Text(label, style: style)),
+          Semantics(
+            label: separate ? label : null,
+            child: TextFormField(
+              initialValue: value,
+              onChanged: onChanged,
+              keyboardType: money || numeric
+                  ? const TextInputType.numberWithOptions(decimal: true)
+                  : lines > 1
+                  ? TextInputType.multiline
+                  : TextInputType.text,
+              minLines: lines,
+              maxLines: lines > 1 ? null : 1,
+              maxLength: length ?? (lines > 1 ? 3000 : 250),
+              decoration: InputDecoration(
+                labelText: separate ? null : label,
+                counterText: '',
+                helperText: helper,
+                helperMaxLines: 12,
+                alignLabelWithHint: true,
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+                suffixText: money ? '₽' : null,
+              ),
+            ),
+          ),
+        ],
+      );
+    },
   );
 }
 
@@ -142,9 +133,11 @@ class _Choice<T> extends StatelessWidget {
     this.options,
     this.onChanged, {
     super.key,
+    this.helper,
   });
   final String label;
   final T? value;
+  final String? helper;
   final Map<T, String> options;
   final ValueChanged<T> onChanged;
 
@@ -153,8 +146,14 @@ class _Choice<T> extends StatelessWidget {
     key: ValueKey((label, value)),
     initialValue: options.containsKey(value) ? value : null,
     isExpanded: true,
+    isDense: false,
     itemHeight: null,
-    decoration: InputDecoration(labelText: label),
+    decoration: InputDecoration(
+      label: Text(label, maxLines: 4),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      helperText: helper,
+      helperMaxLines: 10,
+    ),
     items: [
       for (final option in options.entries)
         DropdownMenuItem(
@@ -321,15 +320,25 @@ class _FormPageState extends State<_FormPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
       children: [
-        if (_error != null) _Hint(_error!, warning: true),
+        if (_error != null)
+          Semantics(liveRegion: true, child: _Hint(_error!, warning: true)),
+        if (_recheck)
+          const Text('Проверка обновит карточку без повторной отправки.'),
         if (_refusal?.hint case final hint?) Text(hint),
         if (_refusal?.action case final action?)
           OutlinedButton(
             onPressed: _sending ? null : () => _send(open: action.open),
-            child: Text(action.label),
+            child: PurchaseButtonLabel(
+              Icons.forward_to_inbox_outlined,
+              action.label,
+            ),
           ),
         if (widget.info case final message?)
-          Text(message, textAlign: TextAlign.center),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
         FilledButton(
           onPressed: _sending || (!_recheck && widget.submit == null)
               ? null
@@ -339,9 +348,9 @@ class _FormPageState extends State<_FormPage> {
                   dimension: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : Text(
+              : PurchaseButtonLabel(
+                  _recheck ? Icons.refresh : Icons.check_rounded,
                   _recheck ? 'Проверить состояние закупки' : widget.label,
-                  textAlign: TextAlign.center,
                 ),
         ),
       ],
@@ -362,12 +371,12 @@ class _FormPageState extends State<_FormPage> {
                   return Column(
                     children: [
                       Expanded(
-                        child: AbsorbPointer(
-                          absorbing: _sending || _recheck,
-                          child: SingleChildScrollView(
-                            keyboardDismissBehavior:
-                                ScrollViewKeyboardDismissBehavior.onDrag,
-                            padding: const EdgeInsets.all(12),
+                        child: SingleChildScrollView(
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          padding: const EdgeInsets.all(12),
+                          child: AbsorbPointer(
+                            absorbing: _sending || _recheck,
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [...widget.children],
@@ -375,13 +384,24 @@ class _FormPageState extends State<_FormPage> {
                           ),
                         ),
                       ),
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: box.maxHeight * (compact ? .55 : .4),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.surface,
+                          border: Border(
+                            top: BorderSide(
+                              color: Theme.of(context).dividerColor,
+                              width: .5,
+                            ),
+                          ),
                         ),
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(12),
-                          child: footer,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: box.maxHeight * (compact ? .55 : .4),
+                          ),
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(12),
+                            child: footer,
+                          ),
                         ),
                       ),
                     ],

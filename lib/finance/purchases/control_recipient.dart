@@ -122,6 +122,7 @@ class _ControlRecipientState extends State<ControlRecipient>
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
       children: [
         if (warning != null)
           Text(
@@ -137,7 +138,8 @@ class _ControlRecipientState extends State<ControlRecipient>
             onPressed: widget.enabled ? _reload : null,
             child: const Text('Повторить'),
           ),
-        ] else
+        ] else ...[
+          if (_selected != null) const Text('Ответственный за контроль'),
           DropdownButtonFormField<int>(
             key: ValueKey((
               widget.purchaseId,
@@ -145,8 +147,18 @@ class _ControlRecipientState extends State<ControlRecipient>
               _selected,
             )),
             initialValue: _selected,
-            decoration: const InputDecoration(
-              labelText: 'Ответственный за контроль',
+            isDense: false,
+            decoration: InputDecoration(
+              label: _selected == null
+                  ? const Text('Ответственный за контроль', maxLines: 5)
+                  : null,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 6,
+              ),
+              helperText:
+                  'Выберите бухгалтера, которому передаёте эту закупку.',
+              helperMaxLines: 8,
             ),
             isExpanded: true,
             itemHeight: null,
@@ -171,6 +183,7 @@ class _ControlRecipientState extends State<ControlRecipient>
                   }
                 : null,
           ),
+        ],
       ],
     );
   }
