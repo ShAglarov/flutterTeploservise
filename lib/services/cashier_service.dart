@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../models/cashier_detail_models.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
+import 'retry_interceptor.dart';
 
 final cashierServiceProvider = Provider<CashierService>((ref) {
   return CashierService(ref.watch(dioProvider));
@@ -57,14 +58,21 @@ class CashierService {
     int docId, {
     int limit = 200,
     int offset = 0,
+    bool fresh = false,
   }) async {
     final resp = await _dio.get(
       '/payment-documents/$docId/operations',
       queryParameters: {'limit': limit, 'offset': offset},
+      options: fresh ? Options(extra: {offlineSkipFallbackExtraKey: true}) : null,
     );
-    return CashierOperationsPage.fromJson(
-      Map<String, dynamic>.from(resp.data as Map),
-    );
+    final raw = Map<String, dynamic>.from(resp.data as Map);
+    if (fresh && (resp.extra[offlineCacheExtraKey] == true ||
+        raw['operations'] is! List || raw['total'] is! int || raw['offset'] is! int ||
+        raw['truncated'] is! bool || (raw['operations'] as List).any((op) =>
+            op is! Map || op['payment_document_id'] != null && op['payment_document_id'] != docId))) {
+      throw StateError('Не удалось проверить журнал операций документа.');
+    }
+    return CashierOperationsPage.fromJson(raw);
   }
 
   /// Read-only предпросмотр «Было → Стало» для любой кассирской операции.

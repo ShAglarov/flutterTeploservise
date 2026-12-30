@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
+import '../models/cashier_outbox.dart';
 import '../models/location_models.dart' show HouseBuildingKind, HouseDirectorySort, noBoilerBalanceReason, houseBalance;
 import '../utils/address_search_helper.dart';
 import '../utils/app_logger.dart';
@@ -569,24 +570,59 @@ class OfflineCacheStore {
     if (docId != null) q.where((r) => r.docId.equals(docId));
     q.orderBy([(r) => OrderingTerm.asc(r.id)]);
     final pending = await q.get();
-    final docs = {for (final item in pending) ?item.docId};
-    if (docs.isEmpty) return [];
-    final confirmed = <String>{};
-    final ids = docs.toList();
+    final confirmed = await confirmedCashierKeys(pending, userId);
+    final byDoc = <int, List<OfflineOutboxDb>>{};
+    for (final op in pending) {
+      if (op.docId != null) (byDoc[op.docId!] ??= []).add(op);
+    }
+    return [
+      for (final doc in byDoc.keys)
+        ...CashierOutbox.forDocument(byDoc[doc]!, docId: doc,
+            confirmed: confirmed[doc] ?? const {}).pending,
+    ]..sort((a, b) => a.id.compareTo(b.id));
+  }
+
+  Future<Map<int, Set<String>>> confirmedCashierKeys(
+    Iterable<OfflineOutboxDb> items, int userId,
+  ) async {
+    final ids = {for (final item in items) ?item.docId}.toList();
+    if (ids.isEmpty || userId <= 0 || await _ownerId() != userId) return {};
+    final result = <int, Set<String>>{};
     for (var i = 0; i < ids.length; i += 500) {
-      final batch = ids.skip(i).take(500);
-      for (final row in await getRecords(OfflineCollections.cashierOperation, parentIds: batch)) {
-        if (row['client_tx_id'] case final String key) confirmed.add(key);
+      final rows = await _cashierRows(ids.skip(i).take(500)).get();
+      for (final row in rows) {
+        final doc = row.parentId!;
+        (result[doc] ??= {}).addAll(
+          CashierOutbox.confirmedKeys(_decode(row.body) ?? const {}, doc),
+        );
       }
     }
-    return [for (final item in pending)
-      if (item.docId != null && !confirmed.contains(item.idempotencyKey)) item];
+    return result;
+  }
+
+  Selectable<CachedRecordDb> _cashierRows(Iterable<int> ids) =>
+      _db.select(_db.cachedRecords)..where((row) =>
+          row.collection.equals(OfflineCollections.cashierOperation) &
+          row.parentId.isIn(ids));
+
+  /// Подтверждение в локальном журнале может опередить ответ на POST.
+  Stream<Set<String>> watchCashierKeys(int docId, int userId) {
+    return _cashierRows([docId]).watch().asyncMap((rows) async {
+      if (userId <= 0 || await _ownerId() != userId) return <String>{};
+      return {
+        for (final row in rows)
+          ...CashierOutbox.confirmedKeys(_decode(row.body) ?? const {}, docId),
+      };
+    });
   }
 
   /// Операции, принятые кассиром на этом устройстве, дополняют снимок
   /// сервера только в границах его сессии. Повторы с тем же client_tx_id
   /// не учитываются второй раз при обрыве сети после фиксации платежа.
-  Future<List<Map<String, dynamic>>> cashierOperations({int? docId}) async {
+  Future<List<Map<String, dynamic>>> cashierOperations({int? docId}) =>
+      _db.transaction(() => _cashierOperations(docId));
+
+  Future<List<Map<String, dynamic>>> _cashierOperations(int? docId) async {
     final rows = await getRecords(OfflineCollections.cashierOperation, parentId: docId);
     final pending = await pendingCashierOperations(docId: docId);
     for (final item in pending) {
@@ -610,7 +646,9 @@ class OfflineCacheStore {
         'payment_date': data?['payment_date'] ?? created.substring(0, 10),
         'created_at': created,
         'created_by': item.userId,
-        'amount': item.amount ?? data?['amount'],
+        'amount': CashierOutbox.isPayment(item)
+            ? CashierOutbox.paymentCents(item, data) / 100
+            : item.amount ?? data?['amount'],
         'is_undone': false,
         '_local_pending': true,
       });

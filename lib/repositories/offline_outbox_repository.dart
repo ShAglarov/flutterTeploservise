@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database.dart';
+import '../models/cashier_outbox.dart';
 import 'building_photo_projection.dart';
 import '../services/offline_blob_store.dart';
 import '../services/offline_cache_store.dart';
@@ -334,12 +335,14 @@ class OfflineOutboxRepository {
     required int organizationId,
     required int userId,
   }) {
-    return watchActiveItems(organizationId: organizationId, userId: userId).map(
-      (items) {
+    final cache = OfflineCacheStore(_db, organizationId: organizationId);
+    return watchActiveItems(organizationId: organizationId, userId: userId).asyncMap(
+      (items) async {
+        final confirmed = await cache.confirmedCashierKeys(items.where(CashierOutbox.isPayment), userId);
         var pending = 0;
         var syncing = 0;
         var failed = 0;
-        var totalAmount = 0.0;
+        var totalCents = 0;
         var onlyNewChatMessages = items.isNotEmpty;
         for (final item in items) {
           if (!OutboxOperationType.isChatOperation(item.operationType) ||
@@ -360,16 +363,16 @@ class OfflineOutboxRepository {
               pending++;
               break;
           }
-          if (item.operationType == OutboxOperationType.cashierPayment ||
-              item.operationType == OutboxOperationType.cashierPayAuto) {
-            totalAmount += (item.amount ?? 0.0);
+          if ((item.status == OutboxStatus.pending || item.status == OutboxStatus.syncing) &&
+              confirmed[item.docId]?.contains(item.idempotencyKey) != true) {
+            totalCents += CashierOutbox.paymentCents(item);
           }
         }
         return OutboxSummary(
           pending: pending,
           syncing: syncing,
           failedNeedsReview: failed,
-          pendingAmount: totalAmount,
+          pendingAmount: totalCents / 100,
           onlyNewChatMessages: onlyNewChatMessages,
         );
       },
@@ -582,7 +585,11 @@ class OfflineOutboxRepository {
 
   /// Явное удаление записи (для кассы — только после двойного подтверждения;
   /// для сообщений чата также удаляет локальную постоянную копию вложения).
-  Future<int> deleteItem(int id) async {
+  Future<int> deleteItem(
+    int id, {
+    OfflineOutboxDb? expected,
+    bool Function()? stillCurrent,
+  }) async {
     String? localFile;
     final removed = await transaction(() async {
       final current = await getById(id);
@@ -591,6 +598,22 @@ class OfflineOutboxRepository {
           current.status == OutboxStatus.synced &&
               current.operationType != OutboxOperationType.fileImport) {
         return 0;
+      }
+      // Compare the entire row inside the claim transaction. A retry can
+      // return to pending with the same id but a different attempt or payload.
+      if ((expected != null && current != expected) ||
+          (OutboxOperationType.isCashierOperation(current.operationType) &&
+              (expected == null || stillCurrent == null ||
+                  current.status != OutboxStatus.pending &&
+                      current.status != OutboxStatus.failedNeedsReview)) ||
+          stillCurrent?.call() == false) {
+        return 0;
+      }
+      if (OutboxOperationType.isCashierOperation(current.operationType)) {
+        return (_db.delete(_db.offlineOutbox)..where((t) =>
+            t.id.equals(current.id) & t.organizationId.equals(current.organizationId) &
+            t.userId.equals(current.userId) & t.idempotencyKey.equals(current.idempotencyKey) &
+            t.status.equals(current.status))).go();
       }
       if (OutboxOperationType.isMutation(current.operationType)) {
         await undoProjection(current);

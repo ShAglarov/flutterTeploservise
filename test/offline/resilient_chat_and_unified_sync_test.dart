@@ -1094,7 +1094,12 @@ void main() {
       // Нажимаем «Отменить» на карточке pending-платежа → локальное удаление БЕЗ /undo!
       await tester.tap(find.byKey(Key('cancel_pending_outbox_${pendingOp.id}')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('confirm_cancel_local_outbox_btn')));
+      final confirm = find.byKey(const Key('confirm_cancel_local_outbox_btn'));
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      await tester.tap(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+      await tester.tap(confirm);
       await tester.pumpAndSettle();
 
       // Очередь пуста, долг вернулся к 2000 ₽, и ни одного POST /undo не ушло!
