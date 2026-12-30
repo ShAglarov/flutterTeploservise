@@ -10,6 +10,7 @@ import '../../providers/connectivity_provider.dart';
 import '../../services/permission_service.dart';
 import '../../services/sber_connection_service.dart';
 import '../../services/tenant_service.dart';
+import 'sber_setup_guide.dart';
 
 final sberCertificatePickerProvider =
     Provider<Future<PlatformFile?> Function()>(
@@ -115,12 +116,18 @@ class _SberConnectionScreenState extends ConsumerState<SberConnectionScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 580),
             child: !active || offline
-                ? Padding(
+                ? SingleChildScrollView(
                     padding: const EdgeInsets.all(24),
-                    child: Text(
-                      !active
-                          ? 'Сеанс или доступ изменился. Откройте настройки заново.'
-                          : 'Для подключения выписки нужен интернет.',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          !active
+                              ? 'Сеанс или доступ изменился. Откройте настройки заново.'
+                              : 'Для подключения выписки нужен интернет.',
+                        ),
+                        if (active) const SberSetupGuide(),
+                      ],
                     ),
                   )
                 : _Connection(_api),
@@ -252,6 +259,7 @@ class _ConnectionState extends State<_Connection> {
           if (data != null) ...[
             _StatusCard(data),
             if (data.connected && !checking && !editing) _AccessDetails(data),
+            if (!checking && !editing) const SberSetupGuide(),
             if (editing && !_busy)
               _CredentialsForm(
                 replace: data.connected,
@@ -297,6 +305,7 @@ class _ConnectionState extends State<_Connection> {
                 'Проверка продолжается. Обновите статус через минуту.',
               ),
           ],
+          if (data == null && !_busy) const SberSetupGuide(),
           if (!_busy && (!editing || data.state == 'error'))
             TextButton(
               onPressed: () => _run(widget.api.status),
@@ -667,43 +676,12 @@ class _CredentialsFormState extends ConsumerState<_CredentialsForm> {
             const Text(
               'В СберБизнесе откройте «Сертификаты шифрования» и скачайте новый .p12 для того же Client ID. Ключи и режим обновления сохранятся.',
             ),
+            const SberSetupGuide(),
           ] else ...[
             const Text(
               'Pulse проверяет поступления каждые 5 минут. Если код счёта и сумма совпали, оплата попадёт на лицевой счёт. Одного сканирования QR недостаточно.',
             ),
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              expandedCrossAxisAlignment: CrossAxisAlignment.start,
-              title: const Text('Где взять данные в СберБизнесе?'),
-              children: [
-                const Text(
-                  '1. Откройте «Все продукты и услуги» → «Сбербанк API» → Sber API → «Компаниям». Активируйте сервис для вашей организации.',
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  '2. Проверьте доступ к выписке (GET_STATEMENT_ACCOUNT). В «Параметрах промышленного сервиса» найдите Client ID и Client Secret.',
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  '3. В «Ключах доступа» создайте отдельную пару для Pulse. Скопируйте только refresh_token.',
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  '4. В «Сертификатах шифрования» скачайте файл .p12 для этого же сервиса. Введите пароль, который задали при выпуске.',
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Сохраните права администратора, создания лицевых счетов и сверки переводов по QR у сотрудника, который подключил выписку.',
-                ),
-                if (ref.watch(currentOrganizationFunctionProvider).hasUk) ...[
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Также нужно право «Кассовые смены». Для финансового журнала отдельно подтвердите поступления в разделе «Банк и сверка».',
-                  ),
-                ],
-                const SizedBox(height: 12),
-              ],
-            ),
+            const SberSetupGuide(),
             Text('Ключи сервиса', style: text.titleMedium),
             const Text(
               'Используйте только данные Sber API. Логин, пароль интернет-банка и коды из СМС здесь не нужны.',

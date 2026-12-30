@@ -160,6 +160,65 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 
 void main() {
   testWidgets(
+    'Пошаговая инструкция сохраняет ввод на узком экране и не отправляет ключи',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 680);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final bank = _Api();
+      await tester.pumpWidget(
+        _app(bank, mode: OrganizationFunction.uk, scale: 1.65),
+      );
+      await tester.pumpAndSettle();
+      final client = find.byType(TextField).first;
+      await tester.enterText(client, 'demo-id');
+      await tester.pumpAndSettle();
+      await _tap(tester, find.textContaining('Где взять данные'));
+      const hints = [
+        'Интеграция учётных систем',
+        'Исправить ошибки',
+        'Промышленный сервис',
+        'Выпустить сертификат',
+        'Изменить client_secret',
+        'Подтвердить СМС-кодом',
+        'начала дня по Москве',
+        'Сверка переводов по QR',
+        'Ошибка защищённого соединения',
+        'Документ о начале учёта',
+      ];
+      for (final (i, hint) in hints.indexed) {
+        final item = find.byKey(ValueKey('sber_guide_step_${i + 1}'));
+        final header = find
+            .descendant(of: item, matching: find.byType(Text))
+            .first;
+        await _tap(tester, header);
+        expect(find.textContaining(hint), findsOneWidget);
+        await _tap(tester, header);
+        expect(tester.takeException(), isNull);
+      }
+      await _tap(tester, find.textContaining('Где взять данные'));
+      expect(tester.widget<TextField>(client).controller!.text, 'demo-id');
+      expect(bank.writes, 0);
+      expect(bank.reads, 1);
+    },
+  );
+
+  testWidgets(
+    'При подключённой выписке инструкция доступна без замены ключей',
+    (tester) async {
+      final bank = _Api()..state = 'connected';
+      await tester.pumpWidget(_app(bank));
+      await tester.pumpAndSettle();
+      await _tap(tester, find.textContaining('Где взять данные'));
+      expect(find.textContaining('GET_STATEMENT_ACCOUNT'), findsOneWidget);
+      expect(find.textContaining('Банк и сверка'), findsNothing);
+      expect(find.byKey(const ValueKey('sber_guide_step_10')), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      expect(bank.writes, 0);
+    },
+  );
+
+  testWidgets(
     'Из отключённого QR в настройки могут перейти только администраторы',
     (tester) async {
       final bank = _Api();
@@ -492,6 +551,10 @@ void main() {
       await tester.pumpWidget(_app(_Api(), mode: mode));
       await tester.pumpAndSettle();
       await _tap(tester, find.textContaining('Где взять данные'));
+      await _tap(
+        tester,
+        find.textContaining('Отразить поступление в журнале УК'),
+      );
       expect(find.textContaining('Банк и сверка'), findsOneWidget);
     });
   }
@@ -515,6 +578,13 @@ void main() {
       final bank = _Api();
       await tester.pumpWidget(_app(bank, admin: admin, offline: offline));
       await tester.pumpAndSettle();
+      if (admin && offline) {
+        await _tap(tester, find.textContaining('Где взять данные'));
+        await _tap(tester, find.textContaining('Получить Refresh Token'));
+        expect(find.textContaining('Мои ключи'), findsWidgets);
+      } else {
+        expect(find.byKey(const ValueKey('sber_setup_guide')), findsNothing);
+      }
       expect(find.byType(TextField), findsNothing);
       expect(bank.reads, 0);
     });
