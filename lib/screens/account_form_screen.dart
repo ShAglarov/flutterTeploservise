@@ -1450,101 +1450,101 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
             return const Center(child: Text('Лицевой счёт недоступен'));
           }
           return StatefulBuilder(builder: (ctx, update) => FutureBuilder<Response>(
-          future: request ??= readDocuments(),
-          builder: (ctx, snap) {
-            return Column(
-              children: [
-                IosSheetHeader(
-                  title: 'Платёжные документы',
-                  subtitle: model.premiseTitle ?? 'Л/С ${model.accountNumber}',
-                  icon: Icons.receipt_long_rounded,
-                  iconColor: AppTheme.green(ctx),
-                  onClose: () => Navigator.pop(ctx),
-                ),
-                Expanded(
-                  child: snap.connectionState == ConnectionState.waiting
-                      ? const Center(child: CircularProgressIndicator())
-                      : snap.hasError
-                          ? SingleChildScrollView(child: IosEmptyState(
-                              icon: Icons.error_outline_rounded,
-                              iconColor: AppTheme.red(ctx),
-                              title: 'Не удалось загрузить документы',
-                              subtitle: ErrorMessageMapper.map(snap.error!),
-                              action: TextButton.icon(
-                                icon: const Icon(Icons.refresh),
-                                label: const Text('Повторить загрузку'),
-                                onPressed: () {
-                                  if (sameAccount() && snap.connectionState == ConnectionState.done) {
-                                    update(() => request = null);
-                                  }
-                                },
-                              ),
-                            ))
-                          : Builder(builder: (_) {
-                              final docs = (snap.data?.data as List? ?? [])
-                                  .whereType<Map>()
-                                  .map((e) => Map<String, dynamic>.from(e))
-                                  .toList();
-                              if (docs.isEmpty) {
-                                return IosEmptyState(
-                                  icon: Icons.receipt_long_rounded,
-                                  iconColor: AppTheme.green(ctx),
-                                  title: 'Платёжных документов нет',
-                                  subtitle: 'По этому лицевому счёту ещё не было начислений',
-                                );
-                              }
-                              return ListView.separated(
-                                padding: const EdgeInsets.all(14),
-                                itemCount: docs.length,
-                                separatorBuilder: (_, _) => const SizedBox(height: 8),
-                                itemBuilder: (_, i) {
-                                  final d = docs[i];
-                                  final id = d['id'] as int?;
-                                  final period = d['period_date']?.toString() ?? '—';
-                                  final charged = (d['total_charged'] as num?)?.toDouble() ?? 0;
-                                  final paid = (d['total_paid'] as num?)?.toDouble() ?? 0;
-                                  final debt = (d['total_debt_end'] as num?)?.toDouble() ?? 0;
-                                  final color = debt > 0 ? AppTheme.red(ctx) : AppTheme.green(ctx);
-                                  return IosGlassCard(
-                                    child: ListTile(
-                                      dense: true,
-                                      leading: IosSquircleIcon(
-                                        icon: debt > 0 ? Icons.warning_amber_rounded : Icons.check_rounded,
-                                        color: color,
-                                        size: 32,
-                                      ),
-                                      title: Text(period, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                      subtitle: Text(
-                                        'Начислено: ${formatRubForUi(charged, trimZeroCents: true)} · Оплачено: ${formatRubForUi(paid, trimZeroCents: true)}',
-                                        style: const TextStyle(fontSize: 12),
-                                      ),
-                                      trailing: Text(
-                                        formatRubForUi(debt, trimZeroCents: true),
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.w700,
-                                          color: color,
-                                        ),
-                                      ),
-                                      onTap: id == null
-                                          ? null
-                                          : () {
-                                              if (!sameAccount() || ModalRoute.isCurrentOf(ctx) != true) return;
-                                              Navigator.pop(ctx);
-                                              Navigator.of(context).push(
-                                                MaterialPageRoute(
-                                                  builder: (_) => CashierDetailScreen(docId: id),
-                                                ),
-                                              );
-                                            },
-                                    ),
+            future: request ??= readDocuments(),
+            builder: (ctx, snap) {
+              return Column(
+                children: [
+                  IosSheetHeader(
+                    title: 'Платёжные документы',
+                    subtitle: model.premiseTitle ?? 'Л/С ${model.accountNumber}',
+                    icon: Icons.receipt_long_rounded,
+                    iconColor: AppTheme.green(ctx),
+                    onClose: () => Navigator.pop(ctx),
+                  ),
+                  Expanded(
+                    child: snap.connectionState == ConnectionState.waiting
+                        ? const Center(child: CircularProgressIndicator())
+                        : snap.hasError
+                            ? SingleChildScrollView(child: IosEmptyState(
+                                icon: Icons.error_outline_rounded,
+                                iconColor: AppTheme.red(ctx),
+                                title: 'Не удалось загрузить документы',
+                                subtitle: ErrorMessageMapper.map(snap.error!),
+                                action: TextButton.icon(
+                                  icon: const Icon(Icons.refresh),
+                                  label: const Text('Повторить загрузку'),
+                                  onPressed: () {
+                                    if (sameAccount() && snap.connectionState == ConnectionState.done) {
+                                      update(() => request = null);
+                                    }
+                                  },
+                                ),
+                              ))
+                            : Builder(builder: (_) {
+                                final docs = (snap.data?.data as List? ?? [])
+                                    .whereType<Map>()
+                                    .map((e) => Map<String, dynamic>.from(e))
+                                    .toList();
+                                if (docs.isEmpty) {
+                                  return IosEmptyState(
+                                    icon: Icons.receipt_long_rounded,
+                                    iconColor: AppTheme.green(ctx),
+                                    title: 'Платёжных документов нет',
+                                    subtitle: 'По этому лицевому счёту ещё не было начислений',
                                   );
-                                },
-                              );
-                            }),
-                ),
-              ],
-            );
-          },
+                                }
+                                return ListView.separated(
+                                  padding: const EdgeInsets.all(14),
+                                  itemCount: docs.length,
+                                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                                  itemBuilder: (_, i) {
+                                    final d = docs[i];
+                                    final id = d['id'] as int?;
+                                    final period = d['period_date']?.toString() ?? '—';
+                                    final charged = (d['total_charged'] as num?)?.toDouble() ?? 0;
+                                    final paid = (d['total_paid'] as num?)?.toDouble() ?? 0;
+                                    final debt = (d['total_debt_end'] as num?)?.toDouble() ?? 0;
+                                    final color = debt > 0 ? AppTheme.red(ctx) : AppTheme.green(ctx);
+                                    return IosGlassCard(
+                                      child: ListTile(
+                                        dense: true,
+                                        leading: IosSquircleIcon(
+                                          icon: debt > 0 ? Icons.warning_amber_rounded : Icons.check_rounded,
+                                          color: color,
+                                          size: 32,
+                                        ),
+                                        title: Text(period, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                        subtitle: Text(
+                                          'Начислено: ${formatRubForUi(charged, trimZeroCents: true)} · Оплачено: ${formatRubForUi(paid, trimZeroCents: true)}',
+                                          style: const TextStyle(fontSize: 12),
+                                        ),
+                                        trailing: Text(
+                                          formatRubForUi(debt, trimZeroCents: true),
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            color: color,
+                                          ),
+                                        ),
+                                        onTap: id == null
+                                            ? null
+                                            : () {
+                                                if (!sameAccount() || ModalRoute.isCurrentOf(ctx) != true) return;
+                                                Navigator.pop(ctx);
+                                                Navigator.of(context).push(
+                                                  MaterialPageRoute(
+                                                    builder: (_) => CashierDetailScreen(docId: id),
+                                                  ),
+                                                );
+                                              },
+                                      ),
+                                    );
+                                  },
+                                );
+                              }),
+                  ),
+                ],
+              );
+            },
           ));
         }),
       ),
