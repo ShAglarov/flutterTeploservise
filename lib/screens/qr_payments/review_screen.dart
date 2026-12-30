@@ -46,11 +46,12 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
       final result = await _api.reviews(_offset);
       if (mounted) setState(() => _page = result);
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _bankDisconnected = isQrBankDisconnected(e);
           _error = qrFailure(e);
         });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -110,7 +111,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
               children: [
                 if (_busy) const LinearProgressIndicator(),
                 if (valid && !offline && _bankDisconnected)
-                  const QrBankNotice()
+                  QrBankNotice(onSettingsClosed: () => _load(0))
                 else if (warning != null)
                   Text(
                     warning,

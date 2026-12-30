@@ -161,6 +161,7 @@ class _QrInvoiceScreenState extends ConsumerState<QrInvoiceScreen> {
                   if (_busy) const LinearProgressIndicator(),
                   if (valid && !offline && _bankDisconnected)
                     QrBankNotice(
+                      onSettingsClosed: _load,
                       hasDebt: hasDebt,
                       hasInvoice: _invoice != null,
                       onReceipt: _busy || widget.onReceipt == null

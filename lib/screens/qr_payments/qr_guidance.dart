@@ -1,23 +1,31 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../services/permission_service.dart';
+import '../../services/sber_connection_service.dart';
+import '../../services/tenant_service.dart';
+import 'sber_connection_screen.dart';
 
 /// Only used for a confirmed, organization-specific bank setup response.
 /// A transport failure or denial must never offer an alternative payment.
-class QrBankNotice extends StatelessWidget {
+class QrBankNotice extends ConsumerWidget {
   const QrBankNotice({
     super.key,
     this.onReceipt,
+    this.onSettingsClosed,
     this.hasDebt,
     this.hasInvoice = false,
   });
 
   final VoidCallback? onReceipt;
+  final VoidCallback? onSettingsClosed;
 
   /// Null on the organization-wide review screen.
   final bool? hasDebt;
   final bool hasInvoice;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     return Semantics(
       liveRegion: true,
@@ -36,6 +44,27 @@ class QrBankNotice extends StatelessWidget {
             style: theme.textTheme.titleLarge,
           ),
           const SizedBox(height: 12),
+          if (canManageSber(
+            ref.watch(permissionStateProvider),
+            hasUk: ref.watch(currentOrganizationFunctionProvider).hasUk,
+          )) ...[
+            OutlinedButton.icon(
+              onPressed: () async {
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const SberConnectionScreen(),
+                  ),
+                );
+                if (context.mounted) onSettingsClosed?.call();
+              },
+              icon: const Icon(Icons.account_balance_outlined),
+              label: const Text(
+                'Подключить СберБизнес',
+                textAlign: TextAlign.center,
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
           if (hasInvoice)
             const Text(
               'Для этого документа уже выставляли счёт. Проверьте выписку '

@@ -256,6 +256,30 @@ void main() {
       });
     }
 
+    for (final mode in OrganizationFunction.values) {
+      testWidgets('Поиск СберБизнес API в настройках (${mode.name})', (tester) async {
+        for (final admin in [false, true]) {
+          await tester.pumpWidget(buildSettingsApp(
+            mode: mode,
+            perms: PermissionSnapshot(
+              isLoaded: true,
+              isAdmin: admin,
+              permissions: const {
+                PermissionKey.accountCreate: true,
+                PermissionKey.qrPaymentsReconcile: true,
+              },
+            ),
+          ));
+          await tester.pumpAndSettle();
+          await tester.enterText(find.byType(TextField), 'Сбербанк');
+          await tester.pumpAndSettle();
+          expect(find.text('СберБизнес API', findRichText: true),
+              admin ? findsOneWidget : findsNothing);
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+      });
+    }
+
     testWidgets('Поиск VPN доступен сотруднику без административных прав', (tester) async {
       await tester.pumpWidget(buildSettingsApp(
         perms: const PermissionSnapshot(isLoaded: true),
