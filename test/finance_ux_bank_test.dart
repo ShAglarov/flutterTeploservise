@@ -9,6 +9,8 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
+import 'cohesion_finance_assertions.dart';
+
 class _Permissions extends PermissionStateNotifier {
   _Permissions(this.edit);
   final bool edit;
@@ -66,6 +68,7 @@ const _entry = <String, dynamic>{
 Future<List<RequestOptions>> _start(
   WidgetTester tester, {
   bool narrow = false,
+  double narrowScale = 1.7,
   bool edit = true,
   bool detail = false,
   bool hasEntry = true,
@@ -77,7 +80,7 @@ Future<List<RequestOptions>> _start(
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   if (narrow) {
-    tester.platformDispatcher.textScaleFactorTestValue = 1.7;
+    tester.platformDispatcher.textScaleFactorTestValue = narrowScale;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   }
   final requests = <RequestOptions>[];
@@ -169,6 +172,14 @@ Future<void> _fee(WidgetTester tester, String value) async {
 }
 
 void main() {
+  testWidgets('3.05 · меню банка на 320 px при 150%', (tester) async {
+    final requests = await _start(tester, narrow: true, narrowScale: 1.5);
+    await tester.tap(find.byTooltip('Добавить выписку'));
+    await tester.pumpAndSettle();
+    await expectWrappedAction(tester, 'Загрузить выписку CSV');
+    expect(requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
   testWidgets('Четыре самостоятельных действия видны без боковой прокрутки', (
     tester,
   ) async {
@@ -190,7 +201,13 @@ void main() {
     await _start(tester, narrow: true);
     await tester.tap(find.byTooltip('Разделы банка'));
     await tester.pumpAndSettle();
-    await _tap(tester, 'Расхождения');
+    final section = find.widgetWithText(
+      CheckedPopupMenuItem<int>,
+      'Расхождения',
+    );
+    expect(section.hitTestable(), findsOneWidget);
+    await tester.tap(section);
+    await tester.pumpAndSettle();
     expect(find.text('Возможный повтор № 9'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

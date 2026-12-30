@@ -6,6 +6,7 @@ import '../../utils/constants.dart';
 import '../../services/tenant_service.dart';
 import '../finance_api.dart' show formatMoney, parseMoney;
 import '../finance_vault.dart';
+import '../finance_widgets.dart';
 import 'api.dart';
 import 'form_status.dart';
 import 'forms.dart' show openAdvanceForms;
@@ -65,31 +66,24 @@ class _Section extends StatelessWidget {
   final IconData icon;
   final List<Widget> children;
   @override
-  Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.only(bottom: 12),
-    child: Padding(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
+  Widget build(BuildContext context) => FinancePanel(
+    spacing: 12,
+    children: [
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(icon, color: Theme.of(context).colorScheme.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-            ],
+          Icon(icon, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              title,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
           ),
-          ...children,
         ],
       ),
-    ),
+      ...children,
+    ],
   );
 }
 

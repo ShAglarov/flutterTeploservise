@@ -6,8 +6,8 @@ class AnnualBundleScreen extends ConsumerWidget {
   const AnnualBundleScreen({super.key});
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final org = ref.watch(currentOrganizationProvider);
     final access = _session(ref);
+    final org = access.organization;
     Widget denied() => Scaffold(
       appBar: AppBar(title: const Text('Комплект за год')),
       body: const SafeArea(
@@ -16,9 +16,7 @@ class AnnualBundleScreen extends ConsumerWidget {
         ),
       ),
     );
-    if (org == null ||
-        !ref.watch(currentOrganizationFunctionProvider).hasUk ||
-        !access.read) {
+    if (org == null || org <= 0 || !access.hasUk || !access.read) {
       return denied();
     }
     final sync = financeSyncFor(access.api);
@@ -95,17 +93,19 @@ class _Composition {
 }
 
 class _BundleState extends ConsumerState<_BundlePage>
-    with FinanceLiveState<_BundlePage> {
+    with FinanceLiveState<_BundlePage>, _AnnualConfirmation<_BundlePage> {
+  @override
   _Session get session => widget.session;
   FinanceApi get api => session.api;
   FinanceSync? get sync => financeSyncFor(api);
   bool get offline => financeIsOffline(api);
+  @override
   bool get _active =>
       mounted &&
       session == _session(ref, watch: false) &&
       sync?.denied != true &&
-      ref.read(currentOrganizationProvider) == widget.org &&
-      ref.read(currentOrganizationFunctionProvider).hasUk;
+      session.organization == widget.org &&
+      session.hasUk;
   _Json? info, detail, recovered, comparison, fresh;
   _Composition? input;
   _DraftSlot? _slot;
@@ -304,42 +304,13 @@ class _BundleState extends ConsumerState<_BundlePage>
     unawaited(_persist());
   }
 
-  Future<bool> _confirm(String title, String hint, String action) async {
-    final answer = await showDialog<bool>(
-      context: context,
-      builder: (context) => _Scoped(
-        session,
-        AlertDialog(
-          insetPadding: const EdgeInsets.all(14),
-          scrollable: true,
-          actionsOverflowButtonSpacing: 10,
-          title: Text(title),
-          content: Text(hint),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(action),
-            ),
-          ],
-        ),
-      ),
-    );
-    return _active && answer == true;
-  }
-
   Future<bool> _leave() async {
     if (!dirty || localSaved) return true;
     await _persist();
     if (!_active) return false;
     return localSaved ||
-        await _confirm(
-          'Правки не сохранены',
-          'Выбранные версии и введённые данные будут потеряны.',
-          'Уйти без сохранения',
+        await _confirmUnsaved(
+          'Не удалось сохранить правки на устройстве. При выходе выбранные версии и введённые данные будут потеряны.',
         );
   }
 
@@ -587,12 +558,17 @@ class _BundleState extends ConsumerState<_BundlePage>
     return PopScope(
       canPop: !busy && detail == null && (!dirty || localSaved),
       onPopInvokedWithResult: (popped, _) async {
-        if (popped || busy) return;
+        if (popped || busy || !_active) return;
         if (detail != null) {
           _back();
           return;
         }
-        if (await _leave() && context.mounted) Navigator.of(context).pop();
+        if (await _leave() &&
+            context.mounted &&
+            _active &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.of(context).pop();
+        }
       },
       child: Scaffold(
         appBar: AppBar(

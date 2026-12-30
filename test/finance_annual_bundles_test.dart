@@ -215,6 +215,8 @@ class _Sync extends FinanceSync {
     addTearDown(dispose);
   }
   final storage = <String, _Json>{};
+  bool failWrites = false;
+  int attempts = 0;
   @override
   bool offline = false;
   @override
@@ -225,6 +227,8 @@ class _Sync extends FinanceSync {
   DateTime? get snapshotTime => null;
   @override
   Future<void> saveDraft(String key, _Json data) async {
+    attempts++;
+    if (failWrites) throw StateError('Ошибка записи');
     storage[key] = data;
   }
 
@@ -249,6 +253,7 @@ Future<void> _mount(
   WidgetTester tester,
   _Api api, {
   bool compact = false,
+  double? scale,
   bool manage = true,
   bool export = true,
   bool read = true,
@@ -283,7 +288,7 @@ Future<void> _mount(
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
-          ).copyWith(textScaler: TextScaler.linear(compact ? 1.8 : 1)),
+          ).copyWith(textScaler: TextScaler.linear(scale ?? (compact ? 1.8 : 1))),
           child: child!,
         ),
         home: landing
@@ -333,6 +338,64 @@ Future<void> _type(WidgetTester tester, String hint, String value) async {
 }
 
 void main() {
+  testWidgets('3.05 · выйти без сохранения можно только один раз', (
+    tester,
+  ) async {
+    final api = _Api();
+    final live = _Sync(api)..failWrites = true;
+    await _mount(tester, api, landing: true);
+    await _tap(tester, 'Общий комплект за год');
+    await _type(tester, 'Например, исправление акта декабря', 'Правки');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final exit = find.widgetWithText(FilledButton, 'Выйти без сохранения');
+    final accept = tester.widget<FilledButton>(exit).onPressed!;
+    accept();
+    accept();
+    await tester.pumpAndSettle();
+    expect(find.byType(AnnualBundleScreen), findsNothing);
+    expect(find.byType(YearReports), findsOneWidget);
+    expect(live.storage, isEmpty);
+    expect(api.posts, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('3.05 · отмена и смена УК в годовом комплекте', (
+    tester,
+  ) async {
+    final api = _Api();
+    final live = _Sync(api)
+      ..offline = true
+      ..failWrites = true;
+    await _mount(tester, api, compact: true, scale: 1.5);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(AnnualBundleScreen)),
+      listen: false,
+    );
+    await _type(tester, 'Например, исправление акта декабря', 'Правка комплекта');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final exit = find.widgetWithText(FilledButton, 'Выйти без сохранения');
+    expect(exit.hitTestable(), findsOneWidget);
+    expect(live.attempts, isPositive);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(find.text('Правка комплекта'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final stale = tester.widget<FilledButton>(exit).onPressed!;
+    scope.read(currentOrganizationProvider.notifier).set(8);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('Правка комплекта'), findsNothing);
+    stale();
+    await tester.pumpAndSettle();
+    expect(find.byType(AnnualBundleScreen), findsOneWidget);
+    expect(live.storage, isEmpty);
+    expect(api.posts, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     '72 · год, дом, реальное обновление, сохранение выбора и новая версия',
     (tester) async {

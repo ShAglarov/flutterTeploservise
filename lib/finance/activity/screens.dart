@@ -13,6 +13,7 @@ import '../../utils/web_download.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
+import '../finance_widgets.dart';
 import '../route_arguments.dart';
 
 part 'data.dart';

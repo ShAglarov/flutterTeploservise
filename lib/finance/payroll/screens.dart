@@ -14,6 +14,7 @@ import '../../utils/app_theme.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
+import '../finance_widgets.dart';
 import '../route_arguments.dart';
 import 'payments.dart';
 import 'ui.dart';
@@ -249,27 +250,11 @@ class _Panel extends StatelessWidget {
   final bool highlight;
 
   @override
-  Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.only(bottom: 12),
-    elevation: 0,
-    color: Theme.of(context).colorScheme.surface,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
-      side: BorderSide(
-        color: highlight
-            ? AppTheme.accent(context).withAlpha(80)
-            : AppTheme.glassBorder(context),
-        width: AppTheme.cardBorderWidth,
-      ),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: spacing,
-        children: children,
-      ),
-    ),
+  Widget build(BuildContext context) => FinancePanel(
+    padding: const EdgeInsets.all(16),
+    tintColor: highlight ? AppTheme.accent(context) : null,
+    spacing: spacing,
+    children: children,
   );
 }
 

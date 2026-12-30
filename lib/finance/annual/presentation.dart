@@ -27,28 +27,10 @@ class _Panel extends StatelessWidget {
   final bool tinted;
 
   @override
-  Widget build(BuildContext context) {
-    final surface = Theme.of(context).colorScheme.surface;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: tinted
-            ? Color.alphaBlend(AppTheme.accent(context).withAlpha(15), surface)
-            : surface,
-        borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
-        border: Border.all(
-          color: AppTheme.glassBorder(context),
-          width: AppTheme.cardBorderWidth,
-        ),
-        boxShadow: AppTheme.cardShadow(context),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => FinancePanel(
+    tintColor: tinted ? AppTheme.accent(context) : null,
+    children: children,
+  );
 }
 
 class _Heading extends StatelessWidget {

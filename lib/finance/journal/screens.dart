@@ -8,6 +8,7 @@ import '../destinations.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
+import '../finance_widgets.dart';
 import 'journal_ui.dart';
 import 'forms.dart';
 
@@ -365,24 +366,17 @@ class _Section extends StatelessWidget {
   final String title;
   final List<Widget> children;
   @override
-  Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.only(bottom: 12),
-    child: Padding(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget build(BuildContext context) => FinancePanel(
+    children: [
+      Row(
         children: [
-          Row(
-            children: [
-              Expanded(child: JournalHeading(icon, title)),
-              if (help != null) JournalHelp(title, help!),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ...children,
+          Expanded(child: JournalHeading(icon, title)),
+          if (help != null) JournalHelp(title, help!),
         ],
       ),
-    ),
+      const SizedBox(height: 10),
+      ...children,
+    ],
   );
 }
 
