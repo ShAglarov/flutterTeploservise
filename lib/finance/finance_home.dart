@@ -9,6 +9,9 @@ import '../services/tenant_service.dart';
 import 'bank/screens.dart';
 import 'destinations.dart';
 import 'finance_api.dart';
+import 'finance_guide.dart';
+import 'finance_insights.dart';
+import 'finance_links.dart';
 import 'finance_sync.dart';
 import 'finance_setup.dart';
 import 'finance_policy.dart';
@@ -69,6 +72,15 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     settings: settings,
     builder: (_) => _SessionBoundary(
       builder: (access) {
+        if (path == FinanceAnalysisMenu.route &&
+            FinanceAnalysisMenu.available(access)) {
+          return FinanceAnalysisMenu(access);
+        }
+        if (path == FinanceInsightRequest.route &&
+            arg is FinanceInsightRequest &&
+            arg.allowed(access)) {
+          return FinanceInsightsScreen(arg);
+        }
         if (requiresId && id == null) return const _Denied();
         if (path == '/finance/counts' &&
             access.hasPermission(PermissionKey.financeCashier)) {
@@ -263,9 +275,13 @@ class _TabsState extends State<_Tabs> {
     }
 
     final wide = MediaQuery.sizeOf(context).width >= 960;
+    final slot = MediaQuery.sizeOf(context).width / pages.length;
+    final palette = Theme.of(context).colorScheme;
+    final activeColor = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xff90caff)
+        : const Color(0xff075cb3);
     final compact =
-        MediaQuery.sizeOf(context).width / pages.length < 82 ||
-        MediaQuery.textScalerOf(context).scale(12) > 15;
+        slot < 62 || MediaQuery.textScalerOf(context).scale(12) > 15;
     // Keep the content at a stable position when rotating or resizing a window.
     return Scaffold(
       body: Row(
@@ -275,11 +291,13 @@ class _TabsState extends State<_Tabs> {
               child: NavigationRail(
                 selectedIndex: current,
                 onDestinationSelected: change,
+                indicatorColor: activeColor.withAlpha(28),
                 labelType: NavigationRailLabelType.all,
                 scrollable: true,
                 destinations: [
                   for (final p in pages)
                     NavigationRailDestination(
+                      selectedIcon: Icon(p.icon, color: activeColor),
                       icon: Icon(p.icon),
                       label: Text(label(p)),
                     ),
@@ -293,6 +311,18 @@ class _TabsState extends State<_Tabs> {
       bottomNavigationBar: wide
           ? null
           : NavigationBar(
+              indicatorColor: activeColor.withAlpha(28),
+              labelTextStyle: WidgetStateProperty.resolveWith(
+                (states) => Theme.of(context).textTheme.labelSmall?.copyWith(
+                  fontSize: slot < 82 ? 10.5 : 11.5,
+                  color: states.contains(WidgetState.selected)
+                      ? activeColor
+                      : palette.onSurfaceVariant,
+                  fontWeight: states.contains(WidgetState.selected)
+                      ? FontWeight.w700
+                      : FontWeight.w500,
+                ),
+              ),
               selectedIndex: current,
               onDestinationSelected: change,
               labelBehavior: compact
@@ -301,8 +331,11 @@ class _TabsState extends State<_Tabs> {
               destinations: [
                 for (final p in pages)
                   NavigationDestination(
+                    selectedIcon: Icon(p.icon, color: activeColor),
                     icon: Icon(p.icon),
-                    label: label(p),
+                    label: slot < 75 && label(p) == 'Сотрудники'
+                        ? 'Штат'
+                        : label(p),
                     tooltip: p.label,
                   ),
               ],
@@ -321,49 +354,14 @@ class _Tools extends ConsumerWidget {
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+          constraints: const BoxConstraints(maxWidth: 920),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 FinanceSyncBar(api: ref.watch(financeApiProvider)),
-                if (access.hasPermission(PermissionKey.financeRead))
-                  ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 5,
-                    ),
-                    leading: Icon(
-                      Icons.calendar_month_rounded,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                    title: const Text('Годовые отчёты'),
-                    subtitle: const Text(
-                      'Бухгалтерская отчётность, деятельность УК и отчёт по дому',
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () =>
-                        Navigator.of(context).pushNamed('/finance/year'),
-                  ),
-                for (final item in MoneyPage.utilities.where(
-                  (p) => p.allowed(access),
-                ))
-                  ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 5,
-                    ),
-                    leading: Icon(
-                      item.icon,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                    title: Text(item.label),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => Navigator.of(
-                      context,
-                    ).pushNamed('/finance/${item.name}'),
-                  ),
+                FinanceTools(access),
               ],
             ),
           ),

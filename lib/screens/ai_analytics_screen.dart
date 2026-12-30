@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
+import '../finance/finance_links.dart';
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/permission_key.dart';
@@ -183,7 +184,11 @@ class AiAnalyticsScreen extends ConsumerWidget {
                         data.assistant &&
                         data.houseCoordinates &&
                         _canUpdateAllHouses(rights);
-                    final empty = reports.isEmpty && !canSearch && !canLocate;
+                    final canAnalyzeFinance = !all &&
+                        data.function.hasUk &&
+                        ref.watch(currentOrganizationFunctionProvider).hasUk &&
+                        FinanceAnalysisMenu.available(rights);
+                    final empty = reports.isEmpty && !canSearch && !canLocate && !canAnalyzeFinance;
                     final groups = <String, List<AnalysisType>>{};
                     for (final item in reports) {
                       final group = switch (item.kind) {
@@ -269,6 +274,11 @@ class AiAnalyticsScreen extends ConsumerWidget {
                                 ),
                                 onTap: () =>
                                     _ask(context, current!, settingsOnly: true),
+                              ),
+                            if (canAnalyzeFinance)
+                              const Padding(
+                                padding: EdgeInsets.only(top: 12),
+                                child: FinanceAnalysisLink(),
                               ),
                             if (reports.isNotEmpty && !all)
                               const Text(
