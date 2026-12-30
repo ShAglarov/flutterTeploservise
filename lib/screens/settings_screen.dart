@@ -16,7 +16,6 @@ import '../finance/advances/assist_links.dart';
 import '../finance/finance_home.dart';
 import '../providers/app_update_provider.dart';
 import '../providers/auth_providers.dart';
-import '../providers/map_providers.dart';
 import '../providers/user_presence_provider.dart';
 import '../providers/work_location_requests.dart';
 import '../widgets/work_location_result.dart';
@@ -5590,19 +5589,40 @@ class _OrganizationFunctionScreenState
   Future<void> _updateCurrentOrgFunction(OrganizationFunction fn) async {
     if (_isUpdating) return;
     setState(() => _isUpdating = true);
+    final service = ref.read(organizationServiceProvider);
+    final function = ref.read(currentOrganizationFunctionProvider.notifier);
+    final scope = function.scope;
+    final previous = ref.read(currentOrganizationFunctionProvider);
+    bool sameSession() => mounted &&
+        scope.generation == TenantService.sessionGeneration &&
+        scope.org == ref.read(currentOrganizationProvider) &&
+        identical(service, ref.read(organizationServiceProvider));
+    bool currentRequest() => sameSession() && function.isCurrent(scope);
+
+    Future<void> apply(OrganizationResponse org, {required bool conflict}) async {
+      if (!currentRequest() || org.id != scope.org) return;
+      final result = await function.publish(org.organizationFunction, expected: scope);
+      if (!mounted || !sameSession() || result == FunctionPublication.stale) return;
+      ref.invalidate(currentUserProvider);
+      final failed = result == FunctionPublication.notSaved;
+      final message = conflict
+          ? 'Функция организации уже изменилась. Проверьте новое значение.'
+          : 'Функция организации: ${org.organizationFunction.title}';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(failed ? '$message $organizationFunctionSaveWarning' : message),
+        backgroundColor: failed || conflict ? AppTheme.orange(context) : AppTheme.green(context),
+      ));
+    }
+
     try {
-      final service = ref.read(organizationServiceProvider);
-      final orgId = ref.read(currentOrganizationProvider);
-      final previous = ref.read(currentOrganizationFunctionProvider);
       final current = await service.getCurrent();
-      if (!mounted || ref.read(currentOrganizationProvider) != orgId) return;
+      if (!currentRequest()) return;
+      if (scope.org != null && current.id != scope.org) {
+        throw StateError('Организация изменилась');
+      }
       if (current.organizationFunction != previous) {
-        ref
-            .read(currentOrganizationFunctionProvider.notifier)
-            .set(current.organizationFunction);
-        throw StateError(
-          'Функция организации уже изменилась. Проверьте новое значение.',
-        );
+        await apply(current, conflict: true);
+        return;
       }
       List<SavedLocationResponse>? affected = const [];
       if (previous.isRsoOnly != fn.isRsoOnly) {
@@ -5613,7 +5633,7 @@ class _OrganizationFunctionScreenState
             query: const {'off_balance': 'all', 'force_refresh': true},
             decode: SavedLocationResponse.fromJson,
             checkCurrent: () {
-              if (!mounted || ref.read(currentOrganizationProvider) != orgId) {
+              if (!currentRequest()) {
                 throw StateError('Организация изменилась');
               }
             },
@@ -5627,7 +5647,7 @@ class _OrganizationFunctionScreenState
           affected = null;
         }
       }
-      if (!mounted || ref.read(currentOrganizationProvider) != orgId) return;
+      if (!mounted || !currentRequest()) return;
       final impacted = affected;
       setState(() => _isUpdating = false);
       final confirmed = await showDialog<bool>(
@@ -5671,10 +5691,9 @@ class _OrganizationFunctionScreenState
         ),
       );
       if (confirmed != true ||
-          !mounted ||
-          ref.read(currentOrganizationProvider) != orgId ||
-          ref.read(currentOrganizationFunctionProvider) != previous ||
-          !identical(service, ref.read(organizationServiceProvider))) {
+          !currentRequest() ||
+          scope.org != current.id ||
+          ref.read(currentOrganizationFunctionProvider) != previous) {
         return;
       }
       setState(() => _isUpdating = true);
@@ -5682,27 +5701,9 @@ class _OrganizationFunctionScreenState
         fn,
         ifUnmodifiedSince: current.updatedAt,
       );
-      if (!mounted || ref.read(currentOrganizationProvider) != orgId) return;
-      await TenantService.setOrganizationFunction(updated.organizationFunction);
-      if (!mounted || ref.read(currentOrganizationProvider) != orgId) return;
-      ref
-          .read(currentOrganizationFunctionProvider.notifier)
-          .set(updated.organizationFunction);
-      ref.invalidate(currentUserProvider);
-      ref.invalidate(mapFilterProvider);
-      ref.invalidate(mapDataProvider);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Функция организации: ${updated.organizationFunction.title}',
-            ),
-            backgroundColor: AppTheme.green(context),
-          ),
-        );
-      }
+      await apply(updated, conflict: false);
     } catch (e) {
-      if (mounted) {
+      if (mounted && sameSession()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Не удалось сохранить функцию: ${_dioMessage(e)}'),
@@ -5763,6 +5764,14 @@ class _OrganizationFunctionScreenState
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
             children: [
+              if (ref.watch(organizationFunctionSaveFailedProvider))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: const Text(organizationFunctionSaveWarning),
+                  ),
+                ),
               // Предупреждение о последствиях ДО переключателя (V34).
               Container(
                 key: const ValueKey('org_function_warning_banner'),

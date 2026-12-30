@@ -186,7 +186,7 @@ class MapData extends _$MapData {
     _fetching = null;
     _fetchRetryCount = 0;
     final syncRepo = ref.watch(syncRepositoryProvider);
-    final isRsoOnly = ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.isRsoOnly));
+    final isRsoOnly = ref.watch(currentOrganizationFunctionProvider).isRsoOnly;
     
     void localReadFailed(Object e) {
       if (!owner.mounted) return;
@@ -534,7 +534,11 @@ final mapHouseScoresProvider = Provider((ref) {
 @Riverpod(keepAlive: true)
 class MapFilter extends _$MapFilter {
   @override
-  MapFilterState build() => MapFilterState();
+  MapFilterState build() {
+    // Фильтры секций котельных и типов домов относятся к прежнему режиму.
+    ref.watch(currentOrganizationFunctionProvider);
+    return MapFilterState();
+  }
 
   void setSection(String? section) => state = state.copyWith(selectedSection: section);
   void setHouseKind(HouseBuildingKind? kind) {

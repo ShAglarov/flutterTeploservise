@@ -528,6 +528,7 @@ class IncidentAiReplyService {
     CancelToken token, {
     bool planQuery = false,
   }) async {
+    final generation = TenantService.sessionGeneration;
     final allOrganizations = selection['all_organizations'] == true;
     if (allOrganizations &&
         (planQuery ||
@@ -553,6 +554,9 @@ class IncidentAiReplyService {
           : _options(),
       cancelToken: token,
     );
+    if (generation != TenantService.sessionGeneration) {
+      throw StateError('Сеанс изменился. Откройте сводку заново.');
+    }
     final data = response.data!;
     // Не показываем ответ старого сервера, который проигнорировал охват.
     if ((data['all_organizations'] == true) != allOrganizations) {

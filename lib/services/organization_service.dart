@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/organization_models.dart';
 import '../utils/offline_write.dart';
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart' show offlineNoStoreExtraKey;
 
 final organizationServiceProvider = Provider<OrganizationService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -30,7 +31,11 @@ class OrganizationService {
   }
 
   Future<OrganizationResponse> getCurrent() async {
-    final response = await _dio.get('/organizations/current');
+    // Перед изменением режима нельзя считать старый HTTP-кэш конфликтом.
+    final response = await _dio.get(
+      '/organizations/current',
+      options: Options(extra: const {offlineNoStoreExtraKey: true}),
+    );
     return OrganizationResponse.fromJson(response.data as Map<String, dynamic>);
   }
 

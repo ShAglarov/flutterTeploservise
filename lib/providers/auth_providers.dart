@@ -101,7 +101,6 @@ class Auth extends _$Auth {
     state = AuthState(status: AuthStatus.unauthenticated);
     ref.read(offlineIdentityProvider.notifier).clear();
     ref.read(currentOrganizationProvider.notifier).set(null);
-    ref.read(currentOrganizationFunctionProvider.notifier).set(OrganizationFunction.both);
     _invalidateSessionViews();
   }
 
@@ -131,20 +130,26 @@ class Auth extends _$Auth {
     // (если суперадмин или админ организации переключил режим УК / РСО / УК + РСО).
     _orgEventSubscription?.cancel();
     _orgEventSubscription = eventBus.onEntity('organization').listen((event) {
-      final currentOrgId = TenantService.currentOrganizationId;
-      if (currentOrgId == null || state.status != AuthStatus.authenticated) return;
+      if (state.status != AuthStatus.authenticated) return;
+      final function = ref.read(currentOrganizationFunctionProvider.notifier);
+      final scope = function.scope;
+      if (scope.org == null || !function.isCurrent(scope) ||
+          (event.organizationId != null && event.organizationId != scope.org)) {
+        return;
+      }
       final data = event.entityData;
-      final incomingOrgId = event.entityIdInt ??
-          (data?['id'] is num ? (data!['id'] as num).toInt() : null);
+      if (event.entityType == 'organization') {
+        for (final id in [event.entityIdInt, event.entityId, data?['id'], data?['organization_id']]) {
+          if (id != null && int.tryParse('$id') != scope.org) return;
+        }
+      }
       if (event.action == RealtimeAction.reload) {
         ref.invalidate(currentUserProvider);
         return;
       }
-      if (incomingOrgId != null && incomingOrgId != currentOrgId) return;
-      if (data != null && data.containsKey('organization_function')) {
-        final fn = OrganizationFunction.fromApi(data['organization_function']);
-        unawaited(TenantService.setOrganizationFunction(fn));
-        ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
+      if (event.entityType == 'organization' && data?['organization_function'] != null) {
+        final fn = OrganizationFunction.fromApi(data!['organization_function']);
+        unawaited(function.publish(fn, expected: scope));
         if (data['name'] is String && (data['name'] as String).isNotEmpty) {
           state = state.copyWith(organizationName: data['name'] as String);
         }
@@ -416,7 +421,6 @@ class Auth extends _$Auth {
         await ref.read(offlineIdentityProvider.notifier).activate(user.id);
         ref.read(tokenRefreshCoordinatorProvider).activateSession();
         ref.read(currentOrganizationProvider.notifier).set(entry.organizationId);
-        ref.read(currentOrganizationFunctionProvider.notifier).set(offlineOrgFn);
         _invalidateSessionViews();
 
         logDebug('📴 [AuthProvider] Offline login succeeded for ${user.username}');
@@ -484,8 +488,6 @@ class Auth extends _$Auth {
       // локальная БД и видимость РСО/УК разделов.
       ref.read(currentOrganizationProvider.notifier)
           .set(TenantService.currentOrganizationId);
-      ref.read(currentOrganizationFunctionProvider.notifier)
-          .set(TenantService.currentOrganizationFunction);
       _invalidateSessionViews();
       state = state.copyWith(
         status: AuthStatus.authenticated,
