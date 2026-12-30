@@ -319,6 +319,16 @@ class OfflineCacheStore {
     return int.tryParse(data[field].toString());
   }
 
+  // Старый файл мог содержать outbox нескольких сотрудников. Сопоставление
+  // ID и перенос связанных команд ограничены тем же владельцем, что и Drift.
+  Future<({int? user, int? org})?> accountScope() async {
+    final active = identity;
+    if (active != null && (active.user == null || active.org != organizationId)) return null;
+    final owner = await _ownerId();
+    if (active != null && owner != active.user) return null;
+    return (user: owner, org: organizationId);
+  }
+
   Future<Set<int>> pendingAccountIds() async {
     final rows =
         await (_db.select(_db.pendingChanges)..where(

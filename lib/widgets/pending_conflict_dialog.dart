@@ -9,6 +9,9 @@ import '../services/outbox_sync_service.dart';
 import '../services/base_api_service.dart';
 import '../services/offline_cache_interceptor.dart';
 import '../services/retry_interceptor.dart';
+import '../services/tenant_service.dart';
+import '../services/permission_service.dart';
+import '../models/permission_key.dart';
 
 /// Both queue views use this flow so no retry can silently drop a conflict.
 Future<bool> retryWithConflictReview(
@@ -20,6 +23,13 @@ Future<bool> retryWithConflictReview(
   if (change.syncStatus != 'conflict') {
     return repository.retryPendingChange(change.id);
   }
+  final session = TenantService.sessionGeneration;
+  bool currentAccount({bool write = false}) => context.mounted &&
+      session == TenantService.sessionGeneration &&
+      identical(repository, ref.read(syncRepositoryProvider)) &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead) &&
+      (!write || ref.read(permissionStateProvider).hasPermission(PermissionKey.accountUpdate));
+  if (change.entityType == 'account' && !currentAccount()) return false;
   final payload = SyncRepository.decodePayload(change);
   final path = switch (change.entityType) {
     'account' => 'accounts',
@@ -62,7 +72,8 @@ Future<bool> retryWithConflictReview(
       throw StateError('Server response required');
     }
     current = Map<String, dynamic>.from(response.data as Map);
-    version = current['updated_at']?.toString() ?? '';
+    version = (current['updated_at'] ?? (change.entityType == 'account' ? current['created_at'] : null))
+        ?.toString() ?? '';
     if (current['id']?.toString() != id.toString() ||
         DateTime.tryParse(version) == null) {
       throw StateError('Missing server version');
@@ -79,7 +90,7 @@ Future<bool> retryWithConflictReview(
     }
     return false;
   }
-  if (!context.mounted) return false;
+  if (!context.mounted || change.entityType == 'account' && !currentAccount()) return false;
   final fields = <String, dynamic>{};
   for (final entry in payload.entries) {
     if (entry.key.startsWith('_') ||
@@ -126,14 +137,26 @@ Future<bool> retryWithConflictReview(
           onPressed: () => Navigator.pop(ctx, false),
           child: const Text('Отмена'),
         ),
-        FilledButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Применить мою правку'),
-        ),
+        Consumer(builder: (_, dialogRef, _) {
+          final allowed = change.entityType != 'account' ||
+              dialogRef.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate);
+          return FilledButton(
+            onPressed: allowed ? () => Navigator.pop(ctx, true) : null,
+            child: const Text('Применить мою правку'),
+          );
+        }),
       ],
     ),
   );
   if (!context.mounted || confirmed != true) return false;
+  if (change.entityType == 'account') {
+    if (!currentAccount(write: true)) return false;
+    return repository.transaction(() async {
+      final latest = await repository.getPendingChangeById(change.id);
+      if (!currentAccount(write: true) || latest != change) return false;
+      return repository.retryPendingChange(change.id, reviewedVersion: version);
+    });
+  }
   return repository.retryPendingChange(change.id, reviewedVersion: version);
 }
 

@@ -10,6 +10,7 @@ import '../providers/offline_edit_permission.dart';
 import '../repositories/offline_accounts.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
+import '../services/tenant_service.dart';
 import 'account_details_screen.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -40,6 +41,8 @@ class AccountGisScreen extends ConsumerStatefulWidget {
 class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
     with RealtimeScreenMixin<AccountGisScreen> {
   final _formKey = GlobalKey<FormState>();
+  late final OfflineAccounts _accounts;
+  final _session = TenantService.sessionGeneration;
   late final LiveConflictController _conflictCtrl;
   Map<String, dynamic> _baselineValues = const {};
 
@@ -93,6 +96,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
   @override
   void initState() {
     super.initState();
+    _accounts = ref.read(offlineAccountsProvider);
     final a = widget.account;
     _jku = TextEditingController(text: a.jkuIdentifier ?? '');
     _els = TextEditingController(text: a.gisEls ?? '');
@@ -524,16 +528,27 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
         gisEgrpRegistrationDate: _isoDate(_egrpRegDate),
       );
 
+      void ensureCurrent() {
+        if (!mounted || _session != TenantService.sessionGeneration ||
+            !identical(_accounts, ref.read(offlineAccountsProvider))) {
+          throw StateError('Сеанс изменился. Откройте лицевые счета заново.');
+        }
+        if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountUpdate)) {
+          throw StateError('Нет права на запись лицевого счёта.');
+        }
+      }
+      ensureCurrent();
       final outcome = await offlineAwareWrite(
         preferQueue: true,
         isOffline: ref.read(isOfflineProvider),
         canEditOffline: ref.read(canEditOfflineProvider),
-        online: () => ref.read(locationServiceProvider).updateAccount(
-              widget.account.id,
-              update,
-              ifUnmodifiedSince: _conflictCtrl.baseVersion,
-            ),
-        offline: () => ref.read(offlineAccountsProvider).update(widget.account.id, update),
+        online: () async {
+          final target = await _accounts.onlineTarget(widget.account.id, _conflictCtrl.baseVersion);
+          ensureCurrent();
+          await ref.read(locationServiceProvider).updateAccount(target.id, update, ifUnmodifiedSince: target.version);
+        },
+        offline: () => _accounts.update(widget.account.id, update,
+            baseVersion: _conflictCtrl.baseVersion, original: widget.account.toJson()),
       );
 
       if (mounted) {
@@ -566,6 +581,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
   }
 
   String _errorText(Object e) {
+    if (e is StateError) return e.message;
     if (e is OfflineWriteNotPermitted) return offlineNotPermittedMessage;
     if (e is DioException) {
       final data = e.response?.data;

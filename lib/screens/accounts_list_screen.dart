@@ -6,6 +6,8 @@ import '../models/legal_case_models.dart';
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../services/location_service.dart';
+import '../services/list_revalidation.dart';
+import '../widgets/pending_conflict_dialog.dart';
 import '../repositories/offline_accounts.dart';
 import '../repositories/sync_repository.dart';
 import '../providers/connectivity_provider.dart';
@@ -66,6 +68,12 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   List<Map<String, dynamic>> _filteredAccounts = [];
   bool _isLoading = true;
   int _accountsRequest = 0;
+  int _pageOffset = 0;
+  final _pageIds = <int>{};
+  final _changedIds = <int>{};
+  int _revision = 0;
+  ListRevalidation? _revalidation;
+  StreamSubscription<Set<int>>? _localChanges;
   int _entrancesRequest = 0;
   bool _refreshing = false;
   static const _pageSize = 10000;
@@ -100,6 +108,32 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   @override
   void initState() {
     super.initState();
+    ref.listenManual(offlineAccountsProvider, (previous, next) {
+      _localChanges?.cancel();
+      if (previous != null) {
+        ++_accountsRequest;
+        _revalidation?.cancel();
+        _changedIds.clear();
+        _pageIds.clear();
+        setState(() {
+          _accounts = _filteredAccounts = [];
+          _selected.clear();
+          _selectMode = _largeList = _hasMore = false;
+          _locationName = '';
+        });
+        _loadAccounts();
+      }
+      _localChanges = next.watchChanges().listen((ids) {
+        if (!mounted || !identical(next, ref.read(offlineAccountsProvider)) || ids.isEmpty) return;
+        _changedIds.addAll(ids);
+        ++_revision;
+        if (!_refreshing) _applyLocalChanges();
+      }, onError: (Object error) {
+        if (mounted && identical(next, ref.read(offlineAccountsProvider))) {
+          _toast(ErrorMessageMapper.map(error), AppTheme.red(context));
+        }
+      });
+    }, fireImmediately: true);
     _loadAccounts();
     _loadEntrances();
     _searchController.addListener(_filterAccounts);
@@ -140,16 +174,20 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       },
       readsFromServer: true,
       onEvents: (events) {
+        _revalidation?.cancel();
         if (events.any((e) => e.matchesEntity('gis_entrance'))) {
           _loadEntrances();
         }
         // Патчим ВСЕ коалесированные account и legal_case события in-place
         // через RealtimeListPatcher без сброса скролла, поиска и чекбоксов (_selected).
         final allPatchable = !_refreshing && events.isNotEmpty &&
+            !(_largeList && _searchController.text.trim().isNotEmpty) &&
             events.every(
               (e) =>
                   (e.entityType == 'account' || e.entityType == 'legal_case') &&
-                  !e.isBulkReload,
+                  !e.isBulkReload &&
+                  (!_largeList || e.entityType == 'legal_case' ||
+                      e.action == RealtimeAction.update && RealtimeListPatcher.canPatchWindow(e, _pageIds)),
             );
         if (allPatchable) {
           var current = _accounts;
@@ -211,16 +249,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
             }
           }
           if (allApplied) {
-            setState(() {
-              _accounts = current;
-              RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
-                _selected,
-                _accounts,
-                (a) => a['id'] as int?,
-              );
-              if (_selected.isEmpty) _selectMode = false;
-            });
-            _filterAccounts();
+            _applyLocalChanges(patched: current);
             return;
           }
         }
@@ -232,6 +261,8 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   @override
   void dispose() {
     _serverSearchDebounce?.cancel();
+    _revalidation?.cancel();
+    _localChanges?.cancel();
     _reachabilitySub?.close();
     _syncActivitySub?.close();
     _searchController.dispose();
@@ -308,8 +339,73 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     }
   }
 
-  Future<void> _loadAccounts({bool silent = false, bool append = false}) async {
+  Future<List<Map<String, dynamic>>?> _merged(
+    List<Map<String, dynamic>> rows,
+    int request,
+  ) async {
+    final local = ref.read(offlineAccountsProvider);
+    while (mounted && request == _accountsRequest) {
+      final revision = _revision;
+      final data = await local.mergePage(
+        rows,
+        locationId: widget.locationId,
+        search: _largeList && !_onlyGisCandidates ? _searchController.text.trim() : '',
+        changedIds: Set.of(_changedIds),
+      );
+      if (!mounted || request != _accountsRequest || !identical(local, ref.read(offlineAccountsProvider))) return null;
+      final remapped = <int, int>{};
+      for (final temp in _selected.where((id) => id < 0 && _changedIds.contains(id)).toList()) {
+        final id = await local.resolveId(temp);
+        if (id != null && id > 0) remapped[temp] = id;
+      }
+      if (!mounted || request != _accountsRequest || !identical(local, ref.read(offlineAccountsProvider))) return null;
+      if (revision != _revision) continue;
+      for (final entry in remapped.entries) {
+        if (_selected.remove(entry.key)) _selected.add(entry.value);
+      }
+      _changedIds.clear();
+      return data;
+    }
+    return null;
+  }
+
+  void _showRows(List<Map<String, dynamic>> data) {
+    _accounts = data;
+    _filteredAccounts = data;
+    RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
+      _selected, data, (a) => (a['id'] as num?)?.toInt(),
+    );
+    if (_selected.isEmpty) _selectMode = false;
+  }
+
+  Future<void> _applyLocalChanges({List<Map<String, dynamic>>? patched}) async {
+    final request = patched == null ? _accountsRequest : ++_accountsRequest;
+    if (patched != null) _revalidation?.cancel();
+    _refreshing = true;
+    try {
+      final data = await _merged(patched ?? _accounts, request);
+      if (!mounted || request != _accountsRequest || data == null) return;
+      setState(() => _showRows(data));
+      _filterAccounts(triggerServer: false);
+    } catch (error) {
+      if (mounted && request == _accountsRequest) {
+        _toast(ErrorMessageMapper.map(error), AppTheme.red(context));
+      }
+    } finally {
+      if (request == _accountsRequest) _refreshing = false;
+    }
+  }
+
+  Future<void> _loadAccounts({
+    bool silent = false,
+    bool append = false,
+    Response<dynamic>? fresh,
+    int? firstRequest,
+  }) async {
     if (append && (_isLoadingMore || _isLoading || !_hasMore || _serverSearchDebounce?.isActive == true)) return;
+    if (!mounted || firstRequest != null && firstRequest != _accountsRequest) return;
+    _revalidation?.cancel();
+    _revalidation = null;
     final request = ++_accountsRequest;
     _refreshing = true;
     final query = _searchController.text.trim();
@@ -328,31 +424,36 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     }
     try {
       final dio = ref.read(dioProvider);
-      final List<Map<String, dynamic>> data;
+      final List<Map<String, dynamic>> rawRows;
+      ListRevalidation? refresh;
       var fromCache = false;
       String? savedAtRaw;
       var pageHasMore = false;
       if (_onlyGisCandidates && _largeList) {
         final matches = await _loadGisCandidates(dio, request);
         if (!mounted || request != _accountsRequest || matches == null) return;
-        data = matches;
+        rawRows = matches;
         pageHasMore = false;
       } else {
         // Preserve the full selection window for bulk actions. Queries in
         // a large directory fetch shorter pages as the user refines them.
         final limit = _largeList && query.isNotEmpty ? 500 : _pageSize;
-        final response = await dio.get('/accounts/', queryParameters: {
-          if (append) 'skip': _accounts.length,
+        if (!append && fresh == null && !(_largeList && query.isNotEmpty)) {
+          _revalidation = refresh = ListRevalidation();
+        }
+        final response = fresh ?? await dio.get('/accounts/', options: refresh?.options(), queryParameters: {
+          if (append) 'skip': _pageOffset,
           'limit': limit,
           if (widget.locationId != null) 'location_id': widget.locationId,
           if (_largeList && query.isNotEmpty) 'search': query,
         });
-        if (!mounted || request != _accountsRequest) return;
+        if (!mounted || request != _accountsRequest || !identical(dio, ref.read(dioProvider))) return;
+        if (fresh != null && response.data is! List) return;
         final rawList = response.data is List ? response.data as List : const [];
         if (!append && (!_largeList || query.isEmpty)) {
           final firstPage = !_largeList;
           _largeList = rawList.length >= _pageSize;
-          if (firstPage && _largeList && _searchController.text.trim().isNotEmpty) {
+          if (fresh == null && firstPage && _largeList && _searchController.text.trim().isNotEmpty) {
             return _loadAccounts(silent: silent);
           }
         }
@@ -363,43 +464,42 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
+        // Позиция серверной страницы не зависит от числа добавленных
+        // локальных ЛС или совпадений с правкой на следующей странице.
+        if (!append) _pageIds.clear();
+        _pageOffset = (append ? _pageOffset : 0) + rawList.length;
+        final before = _pageIds.length;
+        _pageIds.addAll(page.map((a) => a['id']).whereType<int>());
+        pageHasMore = rawList.length >= limit && before != _pageIds.length;
         if (append) {
-          final existingIds = _accounts.map((a) => a['id']).toSet();
-          final deduped =
-              page.where((a) => !existingIds.contains(a['id'])).toList();
-          data = [..._accounts, ...deduped];
-          pageHasMore = page.length >= limit && deduped.isNotEmpty;
+          final existing = _accounts.map((a) => a['id']).toSet();
+          rawRows = [..._accounts, ...page.where((a) => !existing.contains(a['id']))];
         } else {
-          data = page;
-          pageHasMore = page.length >= limit;
+          rawRows = page;
         }
         fromCache = response.extra[offlineCacheExtraKey] == true;
         savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
-        // Имя дома — из первого счёта (только если открыты счета конкретного дома)
-        if (widget.locationId != null && data.isNotEmpty) {
-          _locationName = data.first['location_name']?.toString() ??
-              data.first['address']?.toString() ??
-              '';
-        }
       }
+      final data = await _merged(rawRows, request);
+      if (!mounted || request != _accountsRequest || data == null) return;
       setState(() {
-        _accounts = data;
+        if (widget.locationId != null && data.isNotEmpty) {
+          _locationName = data.first['location_name']?.toString() ?? data.first['address']?.toString() ?? '';
+        }
+        _showRows(data);
         _hasMore = pageHasMore;
         _error = null;
         _loadMoreError = null;
-        RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
-          _selected, data, (a) => (a['id'] as num?)?.toInt(),
-        );
-        if (_selected.isEmpty) _selectMode = false;
-        _filteredAccounts = data;
         _servedFromCache = fromCache;
         _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
         _isLoading = false;
         _isLoadingMore = false;
       });
-      if (_searchController.text.trim().isNotEmpty) {
-        _filterAccounts(triggerServer: false);
-      }
+      if (_searchController.text.trim().isNotEmpty) _filterAccounts(triggerServer: false);
+      refresh?.listen((response) {
+        if (!mounted || request != _accountsRequest || !identical(dio, ref.read(dioProvider))) return;
+        _loadAccounts(silent: true, fresh: response, firstRequest: request);
+      });
     } catch (e) {
       if (!mounted || request != _accountsRequest) return;
       setState(() {
@@ -412,7 +512,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         _isLoadingMore = false;
       });
     } finally {
-      if (request == _accountsRequest) _refreshing = false;
+      if (request == _accountsRequest) {
+        _refreshing = false;
+        if (mounted && _changedIds.isNotEmpty) _applyLocalChanges();
+      }
     }
   }
 
@@ -423,6 +526,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       // The server ranks the complete directory. Filtering a single page
       // again can hide hits matched through the linked house.
       if (triggerServer) {
+        _revalidation?.cancel();
         ++_accountsRequest;
         _refreshing = true;
         _serverSearchDebounce = Timer(const Duration(milliseconds: 300), () {
@@ -695,7 +799,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
             }
             updatedCount++;
             if (!dryRun) {
-              await offlineAccounts.update(id, AccountUpdate.fromJson(delta));
+              await offlineAccounts.update(id, AccountUpdate.fromJson(delta), original: existing);
             }
           }
           return <String, dynamic>{
@@ -1468,7 +1572,8 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.accountUpdate);
     final resident = account['resident'] as Map<String, dynamic>?;
-    final isPending = account[offlinePendingField] == true;
+    final conflict = account[offlineAccountConflictField] as int?;
+    final isPending = account[offlinePendingField] == true && conflict == null;
     final residentBlocked = resident?['is_blocked'] == true;
     final residentColor = residentBlocked ? AppTheme.red(context) : AppTheme.green(context);
     final legalCase = LegalCaseSummary.tryFromDynamic(account['legal_case']);
@@ -1583,6 +1688,24 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (conflict != null)
+                  TextButton.icon(
+                    key: Key('account_conflict_$accountId'),
+                    onPressed: !canUpdateAccount ? null : () async {
+                      final repo = ref.read(syncRepositoryProvider);
+                      final row = await repo.getPendingChangeById(conflict);
+                      if (!mounted || row == null || row.syncStatus != 'conflict' ||
+                          row.entityId != accountId || !identical(repo, ref.read(syncRepositoryProvider))) {
+                        return;
+                      }
+                      if (await retryWithConflictReview(context, ref, row) && mounted &&
+                          identical(repo, ref.read(syncRepositoryProvider))) {
+                        await ref.read(syncWorkerProvider).syncPending();
+                      }
+                    },
+                    icon: Icon(Icons.call_split_rounded, color: AppTheme.orange(context), size: 18),
+                    label: const Text('Конфликт · Сравнить правки'),
+                  ),
                 Row(
                   children: [
                     if (compact && isPending)

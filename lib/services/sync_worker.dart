@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
 import '../repositories/sync_repository.dart';
+import '../repositories/offline_accounts.dart';
+import 'retry_interceptor.dart';
 import '../utils/global_snack.dart' show scaffoldMessengerKey;
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
@@ -375,6 +377,9 @@ class SyncWorker {
         final parent = change.entityId ?? (body['incident_id'] as int?);
         if (allowed == null || parent == null || parent <= 0) return _Outcome.deferred;
       }
+      if (change.entityType == 'account' && await _cacheStore.accountScope() == null) {
+        return _Outcome.deferred;
+      }
       if (change.entityType != 'heating_network_batch') {
         final locked = await _repository.claimPending(change.id, attemptAt);
         if (locked == null) return _Outcome.deferred;
@@ -419,8 +424,7 @@ class SyncWorker {
           await _processManagementCompanyChange(change, payload);
           break;
         case 'account':
-          await _processAccountChange(change, payload);
-          break;
+          return await _processAccountChange(change, payload);
         case 'heating_network_batch':
           await _processHeatingNetworkBatch(change);
           break;
@@ -609,8 +613,29 @@ class SyncWorker {
           await _locationService.getSavedLocation(id, requireServer: true);
           break;
         case 'account':
-          // GET сам обновит запись офлайн-кэша (OfflineResolver.absorb).
-          await _dio.get('/accounts/$id');
+          // Конфликт не снимается загрузкой. База для отмены и поля,
+          // показанные локально, публикуются вместе.
+          final response = await _dio.get('/accounts/$id', options: Options(extra: const {
+            offlineBypassExtraKey: true,
+            offlineNoStoreExtraKey: true,
+            offlineSkipFallbackExtraKey: true,
+          }));
+          final data = response.data;
+          if (!_canSend || response.extra[offlineCacheExtraKey] == true ||
+              data is! Map<String, dynamic> || data['id'] != id) {
+            return;
+          }
+          await _repository.transaction(() async {
+            final current = await _repository.getPendingChangeById(change.id);
+            if (!_canSend || current?.entityId != id ||
+                !const {'conflict', 'synced'}.contains(current?.syncStatus)) {
+              return;
+            }
+            final local = await _cacheStore.getRecord('account', '$id');
+            if (local != null) {
+              await _repository.projectAccount(id, {...SyncRepository.accountBase(local), ...data});
+            }
+          });
           break;
       }
       if (SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
@@ -1039,53 +1064,51 @@ class SyncWorker {
     }
   }
 
-  /// Лицевые счета живут в офлайн-кэше как исходный JSON сервера, поэтому
-  /// и отправляются сырым JSON: ответ сразу кладётся обратно в кэш.
-  Future<void> _processAccountChange(PendingChangeDb change, Map<String, dynamic> payload) async {
+  Future<_Outcome> _processAccountChange(PendingChangeDb change, Map<String, dynamic> payload) async {
     final id = change.entityId;
-    final body = Map<String, dynamic>.from(payload);
+    if (id == null || id == 0) throw const FormatException('Не указан лицевой счёт');
+    final accounts = OfflineAccounts(_repository, _cacheStore);
     switch (change.actionType) {
       case 'create':
+        if (id > 0) throw const FormatException('Лицевой счёт уже имеет серверный ID');
         final response = await _dio.post('/accounts/',
-            data: AccountCreate.fromJson(body).toJson(),
+            data: AccountCreate.fromJson(payload).toJson(),
             options: offlineWriteOptions(idempotencyKey: _idemKey));
         final created = response.data;
-        if (created is Map<String, dynamic> && created['id'] != null) {
-          final realId = created['id'] as int;
-          if (id != null && id < 0) {
-            await _repository.transaction(() async {
-              await _cacheStore.deleteRecord(OfflineCollections.account, '$id');
-              await _repository.remapPendingEntityId('account', id, realId);
-              await _repository.rebasePending('account', realId, serverVersionOf(created));
-            });
-          }
-          await _cacheStore.putRecords(
-              OfflineCollections.account, OfflineResolver.accountRecords([created]));
+        if (created is! Map<String, dynamic> || created['id'] is! int || created['id'] <= 0) {
+          await _repository.updatePendingStatus(change.id, 'conflict',
+              lastError: 'Не получен номер созданного ЛС. Проверьте его на сервере.');
+          return _Outcome.rejected;
         }
-        break;
+        await accounts.accept(change, created);
       case 'update':
-        if (id == null || id == 0) break;
         if (id < 0) throw const _DependencyNotReady();
+        // fromJson не восстанавливает явные очистки (clearedFields).
+        final body = AccountUpdate.fromJson(payload).toJson();
+        for (final entry in payload.entries) {
+          if (entry.value == null && !entry.key.startsWith('_')) body[entry.key] = null;
+        }
         final response = await _dio.put(
           '/accounts/$id',
-          data: AccountUpdate.fromJson(body).toJson(),
+          data: body,
           options: offlineWriteOptions(
             idempotencyKey: _idemKey,
             ifUnmodifiedSince: _baseVersion,
           ),
         );
-        if (response.data is Map<String, dynamic>) {
-          await _repository.rebasePending('account', id, (response.data as Map)['updated_at']?.toString());
-          await _cacheStore.putRecords(
-              OfflineCollections.account, OfflineResolver.accountRecords([response.data]));
-        }
-        break;
+        await accounts.accept(change, response.data is Map<String, dynamic> ? response.data : {});
       case 'delete':
-        if (id == null || id <= 0) break;
+        if (id < 0) throw const _DependencyNotReady();
         await _locationService.deleteAccount(id, idempotencyKey: _idemKey);
-        await _cacheStore.deleteRecord(OfflineCollections.account, '$id');
-        break;
+        await _repository.transaction(() async {
+          await _cacheStore.deleteRecord(OfflineCollections.account, '$id');
+          await _repository.updatePendingStatus(change.id, 'synced', clearError: true);
+          await _cacheStore.invalidateHttpByPathPrefix('/accounts');
+        });
+      default:
+        throw const FormatException('Неизвестная операция с лицевым счётом');
     }
+    return _Outcome.sent;
   }
 
   /// Атомарная пакетная выгрузка всех pending узлов, участков и удалений теплосети

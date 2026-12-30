@@ -194,6 +194,28 @@ void main() {
     expect(await all(), isEmpty);
   });
 
+  test('Сохранение формы временного ЛС после подтверждения POST и очистки очереди', () async {
+    final store = OfflineCacheStore(db);
+    final accounts = OfflineAccounts(repo, store);
+    final temp = await accounts.create(AccountCreate(locationId: 8, accountNumber: '007'));
+    const version = '2026-12-14T02:03:04.654321+00:00';
+    server.on('POST', '/api/v1/accounts/', (_) => const FakeReply(201, {
+      'id': 9, 'account_number': '007', 'location_id': 8, 'updated_at': version,
+    }));
+    expect(await worker.syncPending(), 1);
+    expect(await all(), isEmpty);
+    await OfflineAccounts(SyncRepository(db), OfflineCacheStore(db))
+        .update(temp, AccountUpdate(fio: 'Правка открытой формы'));
+    server.on('PUT', '/api/v1/accounts/9', (_) => const FakeReply(200, {
+      'id': 9, 'account_number': '007', 'location_id': 8, 'fio': 'Правка открытой формы',
+    }));
+    expect(await worker.syncPending(), 1);
+    expect(server.calls, ['POST /api/v1/accounts/', 'PUT /api/v1/accounts/9']);
+    expect(server.requests.last.headers['If-Unmodified-Since'], version);
+    expect(server.requests.last.data['fio'], 'Правка открытой формы');
+    expect(await all(), isEmpty);
+  });
+
   test('потеря ответа на создание ЛС и перезапуск сохраняют следующую правку', () async {
     final store = OfflineCacheStore(db);
     final accounts = OfflineAccounts(repo, store);
