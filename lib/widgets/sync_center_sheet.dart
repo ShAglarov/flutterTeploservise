@@ -7,6 +7,8 @@ import '../repositories/offline_outbox_repository.dart';
 import '../repositories/sync_repository.dart';
 import '../screens/sync_queue_screen.dart';
 import '../services/outbox_sync_service.dart';
+import '../services/permission_service.dart';
+import '../services/queue_authorization.dart';
 import '../services/sync_worker.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
@@ -42,11 +44,26 @@ class SyncCenterSheet extends ConsumerStatefulWidget {
 
 class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
   bool _sendingAll = false;
+  bool _checkingAccess = false;
+  QueueAuthorization? _deferred;
+
+  Future<void> _checkAccess() async {
+    if (_checkingAccess || _sendingAll) return;
+    final access = ref.read(queueAuthorizationProvider);
+    setState(() => _checkingAccess = true);
+    final verified = await access.authorize(force: true);
+    if (!mounted) return;
+    setState(() {
+      _checkingAccess = false;
+      _deferred = verified ? null : access;
+    });
+  }
 
   Future<void> _sendAll() async {
     if (_sendingAll) return;
     setState(() => _sendingAll = true);
     try {
+      final access = ref.read(queueAuthorizationProvider);
       final scope = ref.read(outboxActorScopeProvider);
       final outboxRes = await ref.read(offlineOutboxRepositoryProvider).retryAllFailed(
             organizationId: scope.organizationId,
@@ -62,6 +79,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
           outboxRes.skippedConflicts + legacyRes.skippedConflicts;
 
       if (!mounted) return;
+      _deferred = totalSynced == 0 && !access.canSend ? access : null;
       if (skippedConflicts > 0) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -261,6 +279,10 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
     final outboxSyncing = ref.watch(outboxSyncActivityProvider).value?.isSyncing == true;
     final legacySyncing = ref.watch(syncActivityProvider).value?.isSyncing == true;
     final anySyncing = outboxSyncing || legacySyncing;
+    final check = ref.watch(permissionCheckProvider);
+    final access = ref.watch(queueAuthorizationProvider);
+    final accessFailed = check == PermissionCheck.failed ||
+        (identical(_deferred, access) && !access.canSend);
     final cs = Theme.of(context).colorScheme;
 
     final totalUnsynced = outboxSummary.unsynced + legacyCounts.unsynced;
@@ -305,7 +327,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                   Expanded(
                     child: FilledButton.icon(
                       key: const Key('sync_center_send_all_btn'),
-                      onPressed: (totalUnsynced == 0 || _sendingAll || anySyncing)
+                      onPressed: (totalUnsynced == 0 || _sendingAll || _checkingAccess || anySyncing)
                           ? null
                           : _sendAll,
                       icon: (_sendingAll || anySyncing)
@@ -386,6 +408,28 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                           controller: scrollController,
                           padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
                           children: [
+                            if (!isOffline && (accessFailed || _checkingAccess))
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: IosGlassCard(
+                                  tintColor: AppTheme.orange(ctx),
+                                  padding: const EdgeInsets.all(12),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(_checkingAccess
+                                          ? 'Проверяем профиль и права…'
+                                          : 'Не удалось подтвердить профиль или права. Записи остались в очереди.'),
+                                      if (!_checkingAccess)
+                                        TextButton.icon(
+                                          onPressed: _sendingAll || anySyncing ? null : _checkAccess,
+                                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                                          label: const Text('Повторить проверку'),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             for (final item in outboxItems) ...[
                               _buildOutboxCard(ctx, item),
                               const SizedBox(height: 10),

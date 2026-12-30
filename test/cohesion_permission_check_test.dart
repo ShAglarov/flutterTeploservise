@@ -9,12 +9,17 @@ import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/screens/action_log_list_screen.dart';
+import 'package:teploservice_flutter/screens/profile_screen.dart';
 import 'package:teploservice_flutter/services/action_log_service.dart';
 import 'package:teploservice_flutter/services/background_process_gate.dart';
+import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/secure_storage_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
 
 const _grant = PermissionSnapshot(
   permissions: {PermissionKey.actionLogRead: true},
@@ -32,6 +37,17 @@ class _Owner extends OfflineIdentityNotifier {
     suffix: '_test',
     folder: '${OfflineIdentityNotifier.serverKey(_server)}_global_1',
   );
+}
+
+class _Device extends DeviceIdService {
+  _Device() : super(SecureStorageService());
+
+  @override
+  Future<String> getDeviceId() async => 'test';
+
+  @override
+  Future<DeviceInfoData> getDeviceInfo() async =>
+      throw UnsupportedError('device');
 }
 
 class _Permissions extends PermissionService {
@@ -54,7 +70,7 @@ void main() {
   late RealtimeEventBus bus;
   late Dio dio;
 
-  void setup() {
+  void setup({bool profile = false}) {
     SharedPreferences.setMockInitialValues({});
     remote = _Permissions();
     final storage = <String, String>{};
@@ -68,6 +84,19 @@ void main() {
     container = ProviderContainer.test(
       overrides: [
         offlineIdentityProvider.overrideWith(_Owner.new),
+        if (profile) ...[
+          deviceIdServiceProvider.overrideWithValue(_Device()),
+          isOfflineProvider.overrideWithValue(false),
+          currentUserProvider.overrideWith(
+            (_) async => APIUserResponse(
+              id: 1,
+              email: 'test@test.invalid',
+              createdAt: '2026-01-01',
+              role: UserRole.dispatcher,
+              username: 'test',
+            ),
+          ),
+        ],
         permissionServiceProvider.overrideWithValue(remote),
         offlineAuthVaultProvider.overrideWithValue(vault),
         realtimeEventBusProvider.overrideWithValue(bus),
@@ -189,6 +218,45 @@ void main() {
       expect(await fresh, isTrue);
       expect(remote.requests, 2);
       expect(container.read(permissionStateProvider).permissions, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Профиль помечает устаревшие права и позволяет подтвердить тот же снимок',
+    (tester) async {
+      setup(profile: true);
+      await rights.restoreSnapshot(_grant);
+      remote.response.complete(null);
+      expect(await rights.verifyFromServer(), isFalse);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: ProfileScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final warning = find.textContaining(
+        'Сохранённые данные могут быть устаревшими',
+      );
+      expect(warning, findsOneWidget);
+      expect(find.text('Просмотр инцидентов'), findsOneWidget);
+      remote.response = Completer();
+      final button = find.text('Повторить проверку');
+      await tester.ensureVisible(button);
+      await tester.pump();
+      await tester.tap(button);
+      await tester.pump();
+      expect(find.text('Проверяем права…'), findsOneWidget);
+      remote.response.complete(_grant.copyWith());
+      await tester.pumpAndSettle();
+      expect(
+        container.read(permissionCheckProvider),
+        PermissionCheck.confirmed,
+      );
+      expect(container.read(permissionStateProvider), same(_grant));
+      expect(button, findsNothing);
+      expect(warning, findsNothing);
+      expect(remote.requests, 2);
     },
   );
 

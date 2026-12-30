@@ -581,59 +581,62 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               _sectionTitle(context, 'Ваши права и доступ'),
               Builder(builder: (context) {
                 final perms = ref.watch(permissionStateProvider);
-                if (!perms.isLoaded) {
-                  return IosGroupedSection(
-                    dividerIndent: 16,
-                    children: [
+                final check = ref.watch(permissionCheckProvider);
+                final checking = check == PermissionCheck.checking;
+                final failed = check == PermissionCheck.failed;
+                final notice = switch (check) {
+                  PermissionCheck.checking => 'Проверяем права…',
+                  PermissionCheck.failed when perms.isLoaded =>
+                    'Не удалось проверить права. Сохранённые данные могут быть устаревшими.',
+                  PermissionCheck.failed => 'Не удалось проверить права.',
+                  _ => 'Список прав появится после синхронизации',
+                };
+                final orgFn = ref.watch(currentOrganizationFunctionProvider);
+                return IosGroupedSection(
+                  dividerIndent: 16,
+                  children: [
+                    if (!perms.isLoaded || failed || checking)
                       Padding(
                         padding: const EdgeInsets.all(16),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(children: [
-                              Icon(Icons.cloud_off_rounded,
-                                  size: 18, color: AppTheme.red(context)),
+                              Icon(checking ? Icons.sync : Icons.cloud_off_rounded,
+                                  size: 18, color: checking ? accent : AppTheme.red(context)),
                               const SizedBox(width: 10),
-                              const Expanded(
-                                child: Text(
-                                  'Список прав появится после синхронизации',
-                                  style: TextStyle(fontSize: 14),
-                                ),
+                              Expanded(
+                                child: Text(notice, style: const TextStyle(fontSize: 14)),
                               ),
                             ]),
-                            if (!offline) ...[
+                            if (!offline && !checking) ...[
                               const SizedBox(height: 10),
                               FilledButton.tonalIcon(
                                 onPressed: () => ref
                                     .read(permissionStateProvider.notifier)
                                     .loadFromServer(),
                                 icon: const Icon(Icons.refresh_rounded, size: 18),
-                                label: const Text('Загрузить права'),
+                                label: Text(failed ? 'Повторить проверку' : 'Загрузить права'),
                               ),
                             ],
                           ],
                         ),
                       ),
+                    if (perms.isLoaded) ...[
+                      _buildPermissionRow('Просмотр инцидентов',
+                          perms.hasPermission(PermissionKey.incidentRead)),
+                      _buildPermissionRow('Создание инцидентов',
+                          perms.hasPermission(PermissionKey.incidentCreate)),
+                      _buildPermissionRow('Редактирование инцидентов',
+                          perms.hasPermission(PermissionKey.incidentUpdate)),
+                      _buildPermissionRow('Удаление инцидентов',
+                          perms.hasPermission(PermissionKey.incidentDelete)),
+                      if (orgFn.hasRso)
+                        _buildPermissionRow('Создание котельных',
+                            perms.hasPermission(PermissionKey.boilerHouseCreate)),
+                      _buildPermissionRow('Управление пользователями',
+                          perms.hasPermission(PermissionKey.userManagePermissions)),
                     ],
-                  );
-                }
-                final orgFn = ref.watch(currentOrganizationFunctionProvider);
-                return IosGroupedSection(
-                  dividerIndent: 16,
-                  children: [
-                    _buildPermissionRow('Просмотр инцидентов',
-                        perms.hasPermission(PermissionKey.incidentRead)),
-                    _buildPermissionRow('Создание инцидентов',
-                        perms.hasPermission(PermissionKey.incidentCreate)),
-                    _buildPermissionRow('Редактирование инцидентов',
-                        perms.hasPermission(PermissionKey.incidentUpdate)),
-                    _buildPermissionRow('Удаление инцидентов',
-                        perms.hasPermission(PermissionKey.incidentDelete)),
-                    if (orgFn.hasRso)
-                      _buildPermissionRow('Создание котельных',
-                          perms.hasPermission(PermissionKey.boilerHouseCreate)),
-                    _buildPermissionRow('Управление пользователями',
-                        perms.hasPermission(PermissionKey.userManagePermissions)),
                   ],
                 );
               }),
