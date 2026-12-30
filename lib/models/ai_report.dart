@@ -54,7 +54,8 @@ class AiReportPreview {
   /// A search response can contain an aggregate without a generation snapshot.
   /// Its continuation belongs to /search and cannot authorize /direct actions.
   AiReportPreview.fromSearch(Map json)
-    : allOrganizations = false,
+    : financeScope = null,
+      allOrganizations = false,
       title =
           json['local_result']['title'] as String? ??
           json['title'] as String? ??
@@ -85,7 +86,10 @@ class AiReportPreview {
       unavailable = null;
 
   AiReportPreview.fromJson(Map<String, dynamic> json)
-    : allOrganizations = json['all_organizations'] == true,
+    : financeScope = json['finance_scope'] == null
+          ? null
+          : Map<String, dynamic>.unmodifiable(json['finance_scope'] as Map),
+      allOrganizations = json['all_organizations'] == true,
       title = json['title'] as String,
       topics = List<String>.unmodifiable(json['topics'] as List? ?? const []),
       assistant = json['assistant'] == null
@@ -151,6 +155,8 @@ class AiReportPreview {
     }
   }
 
+  /// Returned by the finance endpoint for local consent only.
+  final Map<String, dynamic>? financeScope;
   final bool allOrganizations;
   final String title;
   final List<String> topics;

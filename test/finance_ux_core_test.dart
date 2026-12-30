@@ -173,6 +173,244 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 }
 
 void main() {
+  const house = Scaffold(
+    body: FinanceGuide(
+      topic: 'building_year',
+      year: 2025,
+      houseId: 17,
+      houseLabel: 'Дом А',
+      reportVersion: 2,
+      title: 'Отчёт за год',
+      hint: 'Открыта сохранённая версия',
+      steps: [],
+    ),
+  );
+  const scope = {
+    'topic': 'building_year',
+    'organization_id': 1,
+    'house_id': 17,
+    'report_version': 2,
+  };
+
+  testWidgets('test_acceptance_74_scope_visible_and_cancel_never_sends', (
+    t,
+  ) async {
+    final session = await _show(
+      t,
+      home: house,
+      size: const Size(320, 640),
+      scale: 1.4,
+      updates: {
+        'title': 'Годовой отчёт по одному дому',
+        'metrics': {'Незаполненные поля': '3'},
+        'finance_scope': scope,
+      },
+    );
+    await _tap(t, find.text('Pulse AI'));
+    expect(find.text('Только один дом · Дом А'), findsOneWidget);
+    expect(find.text('Организация № 1'), findsOneWidget);
+    expect(find.textContaining('Сохранённая версия № 2'), findsOneWidget);
+    expect(find.text('01.01.2025 – 31.12.2025'), findsOneWidget);
+    expect(find.textContaining('Все действующие дома'), findsNothing);
+    expect(find.text('Выбрать год'), findsNothing);
+    expect(session.calls.single.data, {
+      'topic': 'building_year',
+      'house_id': 17,
+      'report_version': 2,
+      'date_from': '2025-01-01',
+      'date_to': '2025-12-31',
+    });
+    await _tap(t, find.byKey(const Key('finance-cancel-ai')));
+    expect(session.calls, hasLength(1));
+    expect(find.text('Отчёт за год'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'test_acceptance_74_changed_version_returns_to_source_without_widening',
+    (t) async {
+      final s = await _show(
+        t,
+        home: house,
+        updates: {'finance_scope': scope},
+        status: 409,
+      );
+      await _tap(t, find.text('Pulse AI'));
+      await _tap(t, find.byKey(_confirm));
+      expect(
+        find.textContaining('Версия или данные изменились'),
+        findsOneWidget,
+      );
+      expect(find.byKey(_confirm), findsNothing);
+      expect(find.text('Загрузить сводку'), findsNothing);
+      await _tap(t, find.text('Вернуться к отчёту'));
+      expect(find.text('Отчёт за год'), findsOneWidget);
+      expect(s.calls.where((o) => o.path.endsWith('/generate')), hasLength(1));
+      expect(s.calls.where((o) => o.path.endsWith('/preview')), hasLength(1));
+    },
+  );
+
+  testWidgets('test_acceptance_74_aggregate_offers_house_before_sending', (
+    t,
+  ) async {
+    const guide = Scaffold(
+      body: FinanceGuide(
+        topic: 'building_year',
+        year: 2025,
+        title: 'Выбор дома',
+        hint: 'Укажите адрес',
+        steps: [],
+      ),
+    );
+    final s = await _show(
+      t,
+      home: guide,
+      updates: {
+        'finance_scope': {'topic': 'building_year', 'organization_id': 1},
+      },
+    );
+    await _tap(t, find.text('Pulse AI'));
+    expect(find.textContaining('Все действующие дома'), findsOneWidget);
+    await _tap(t, find.text('Выбрать один дом'));
+    expect(find.text('Выбор дома'), findsOneWidget);
+    expect(s.calls.single.path, endsWith('/preview'));
+  });
+
+  for (final (label, replacement) in [
+    ('old_server', null),
+    ('aggregate', {...scope, 'house_id': null}),
+    ('other_house', {...scope, 'house_id': 18}),
+    ('other_company', {...scope, 'organization_id': 7}),
+    ('stale', {...scope, 'report_version': 3}),
+  ]) {
+    testWidgets('test_acceptance_74_reject_$label', (t) async {
+      final s = await _show(
+        t,
+        home: house,
+        updates: {'finance_scope': replacement},
+      );
+      await _tap(t, find.text('Pulse AI'));
+      expect(
+        find.textContaining('Охват или версия не совпали'),
+        findsOneWidget,
+      );
+      expect(find.byKey(_confirm), findsNothing);
+      expect(find.text('Актив'), findsNothing);
+      expect(s.calls.single.path, endsWith('/preview'));
+    });
+  }
+
+  for (final allowPayroll in [true, false]) {
+    testWidgets(
+      'test_acceptance_74_calendar_source_permissions_$allowPayroll',
+      (t) async {
+        const guide = Scaffold(
+          body: FinanceGuide(
+            topic: 'calendar',
+            horizonDays: 7,
+            title: 'Прогноз',
+            hint: 'Горизонт',
+            steps: [],
+          ),
+        );
+        final s = await _show(
+          t,
+          home: guide,
+          grants: {
+            'finance.read',
+            if (allowPayroll) 'payroll.read',
+            'report.read',
+            'scope.all_objects',
+          },
+          updates: {
+            'finance_scope': {
+              'topic': 'calendar',
+              'organization_id': 1,
+              'horizon_days': 7,
+            },
+            'metrics': {
+              if (allowPayroll) 'Ближайшая выплата по ведомости': '20.09.2026',
+              'Ближайшая оплата счёта РСО': '22.09.2026',
+            },
+          },
+        );
+        await _tap(t, find.text('Pulse AI'));
+        expect(
+          find.text('Ведомости · 20.09.2026'),
+          allowPayroll ? findsOneWidget : findsNothing,
+        );
+        expect(find.text('Счета РСО · 22.09.2026'), findsOneWidget);
+        expect(find.text('Платежи по дням'), findsOneWidget);
+        expect(s.calls.single.path, endsWith('/preview'));
+        s.allowed = false;
+        s.container.invalidate(permissionStateProvider);
+        await t.pumpAndSettle();
+        expect(find.text('Счета РСО · 22.09.2026'), findsNothing);
+        expect(find.text('Ведомости · 20.09.2026'), findsNothing);
+      },
+    );
+  }
+
+  testWidgets('test_acceptance_74_calendar_horizon', (t) async {
+    const guide = Scaffold(
+      body: FinanceGuide(
+        topic: 'calendar',
+        horizonDays: 30,
+        title: 'Прогноз',
+        hint: 'Горизонт',
+        steps: [],
+      ),
+    );
+    final s = await _show(
+      t,
+      home: guide,
+      updates: {
+        'finance_scope': {
+          'topic': 'calendar',
+          'organization_id': 1,
+          'horizon_days': 30,
+        },
+      },
+    );
+    await _tap(t, find.text('Pulse AI'));
+    expect(find.textContaining('на 30 дн.'), findsOneWidget);
+    expect(s.calls.single.data, {'topic': 'calendar', 'horizon_days': 30});
+    expect(find.byKey(_confirm), findsOneWidget);
+  });
+
+  testWidgets(
+    'test_acceptance_75_revocation_hides_old_summary_and_denies_deep_link',
+    (t) async {
+      final s = await _show(t, home: house, updates: {'finance_scope': scope});
+      await _tap(t, find.text('Pulse AI'));
+      expect(find.text('Актив'), findsOneWidget);
+      final old = t.widget<FilledButton>(find.byKey(_confirm)).onPressed!;
+      s.allowed = false;
+      s.container.invalidate(permissionStateProvider);
+      old();
+      await t.pumpAndSettle();
+      expect(find.text('Актив'), findsNothing);
+      expect(find.textContaining('Дом А'), findsNothing);
+      expect(find.byKey(_confirm), findsNothing);
+      final nav = t.state<NavigatorState>(find.byType(Navigator));
+      nav.pop();
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('finance-ai-building_year')), findsNothing);
+      nav.pushNamed(
+        FinanceInsightRequest.route,
+        arguments: const FinanceInsightRequest(
+          'building_year',
+          year: 2025,
+          houseId: 17,
+          reportVersion: 2,
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+      expect(s.calls.single.path, endsWith('/preview'));
+    },
+  );
+
   test(
     '12 тем различают права, роль администратора сама ничего не открывает',
     () {

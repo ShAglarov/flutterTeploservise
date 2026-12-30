@@ -157,6 +157,9 @@ void main() {
       await _tap(t, find.text('Pulse AI'));
       expect(api.request?.year, 2026);
       expect(api.request?.topic, 'building_year');
+      expect(api.request?.houseId, 42);
+      expect(api.request?.houseLabel, contains('Солнечная'));
+      expect(api.request?.reportVersion, 1);
       expect(api.writes, 0);
       expect(api.reads, 3);
     },

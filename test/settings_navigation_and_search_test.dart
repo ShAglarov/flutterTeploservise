@@ -34,6 +34,8 @@ class _FixedPermissionNotifier extends PermissionStateNotifier {
   final PermissionSnapshot _snapshot;
   _FixedPermissionNotifier(this._snapshot);
 
+  void revoke() => state = const PermissionSnapshot(isLoaded: true);
+
   @override
   PermissionSnapshot build() => _snapshot;
 }
@@ -312,6 +314,25 @@ void main() {
           expect(find.text(title, findRichText: true),
               mode.hasUk ? findsOneWidget : findsNothing, reason: query);
         }
+      });
+    }
+
+    for (final (query, title) in [
+      ('бухгалтерская отчетность', 'Годовая бухгалтерская отчётность'),
+      ('финансы в pulse ai', 'Финансы в Pulse AI'),
+    ]) {
+      testWidgets('test_acceptance_75_open_settings_search_revocation $query', (tester) async {
+        await tester.pumpWidget(buildSettingsApp(mode: OrganizationFunction.uk, perms: financeReader));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pumpAndSettle();
+        final result = find.text(title, findRichText: true);
+        expect(result, findsOneWidget);
+        final scope = ProviderScope.containerOf(tester.element(result), listen: false);
+        (scope.read(permissionStateProvider.notifier) as _FixedPermissionNotifier).revoke();
+        await tester.pumpAndSettle();
+        expect(result, findsNothing);
+        expect(find.byType(TextField), findsOneWidget);
       });
     }
 

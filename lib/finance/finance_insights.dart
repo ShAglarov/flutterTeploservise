@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/ai_report.dart';
+import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
+import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/google_verification_pane.dart';
 import '../widgets/ios_ui.dart';
@@ -32,7 +34,13 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
     'building_year',
   }.contains(_topic);
   late final _flow = const {'overview', 'reports', 'journal'}.contains(_topic);
-  late final _entry = FinanceAnalysisMenu.topics[_topic]!;
+  late final _entry = _topic == 'calendar'
+      ? (
+          'Платёжный календарь',
+          'На какие дни может не хватить денег?',
+          CupertinoIcons.calendar,
+        )
+      : FinanceAnalysisMenu.topics[_topic]!;
   late int? _year = widget.request.year;
   late DateTime? _from = widget.request.from, _to = widget.request.to;
   late final _session = ref.read(tenantSessionProvider);
@@ -45,6 +53,7 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
   String? _error;
   bool _sending = false;
   bool _refresh = false;
+  bool _returnToReport = false;
 
   bool get _offline => ref.read(isOfflineProvider);
   bool _current(CancelToken token) =>
@@ -79,6 +88,9 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
 
   Map<String, dynamic> get _selection => {
     'topic': _topic,
+    'house_id': ?widget.request.houseId,
+    'report_version': ?widget.request.reportVersion,
+    if (_topic == 'calendar') 'horizon_days': widget.request.horizonDays ?? 7,
     if (_annual && _year != null) ...{
       'date_from': '$_year-01-01',
       'date_to': '$_year-12-31',
@@ -88,6 +100,66 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
       'date_to': _iso(_to!),
     },
   };
+
+  bool _matches(AiReportPreview preview) {
+    final scope = preview.financeScope;
+    // An older server may provide only an aggregate. Never treat it as the
+    // selected building, saved report or cash forecast.
+    final request = widget.request;
+    if (scope == null) {
+      return request.houseId == null &&
+          request.reportVersion == null &&
+          _topic != 'calendar';
+    }
+    return scope['organization_id'] == _org &&
+        scope['topic'] == _topic &&
+        scope['house_id'] == request.houseId &&
+        (request.reportVersion == null ||
+            request.reportVersion == scope['report_version']) &&
+        (request.houseId == null ||
+            !preview.hasData ||
+            scope['report_version'] is int) &&
+        (_topic != 'calendar' ||
+            scope['horizon_days'] == (request.horizonDays ?? 7));
+  }
+
+  String _scope() {
+    final request = widget.request;
+    final label = request.houseLabel?.trim();
+    final selected = request.houseId;
+    if (selected != null) {
+      return 'Только один дом · ${label == null || label.isEmpty ? "№ $selected" : label}';
+    }
+    return switch (_topic) {
+      'building_year' =>
+        'Все действующие дома организации. Чтобы проверить один дом, выберите его в отчётах.',
+      'tasks' => 'Только моя очередь задач',
+      'payroll' => 'Только назначенные мне договоры',
+      'calendar' =>
+        'Прогноз организации на ${request.horizonDays ?? 7} дн. по доступным данным',
+      'annual' || 'activity' => 'Отчёт по всей организации',
+      _ when _flow =>
+        'Вся организация. Отбор по дому, счёту и другим фильтрам здесь не применяется.',
+      _ =>
+        'Доступные мне данные организации. Фильтры исходного экрана не применяются.',
+    };
+  }
+
+  String _version(AiReportPreview data) {
+    final version = data.financeScope?['report_version'];
+    if (version != null) {
+      return 'Сохранённая версия № $version. Несохранённые правки сюда не входят.';
+    }
+    if (_topic == 'building_year' && widget.request.houseId == null) {
+      return 'Последние сохранённые версии по каждому дому.';
+    }
+    if (_topic == 'annual' || widget.request.houseId != null) {
+      return data.hasData
+          ? 'Последняя сохранённая версия. Несохранённые правки сюда не входят.'
+          : 'Нет сохранённой версии за этот год.';
+    }
+    return 'Текущий расчёт · ${data.preparedLabel}';
+  }
 
   void _stop() {
     final wasSending = _sending;
@@ -104,7 +176,11 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
   }
 
   Future<void> _run({bool analyze = false}) async {
-    if (_busy != null ||
+    if (!mounted ||
+        _busy != null ||
+        _returnToReport ||
+        _session != ref.read(tenantSessionProvider) ||
+        _org != ref.read(currentOrganizationProvider) ||
         _offline ||
         !widget.request.allowed(ref.read(permissionStateProvider))) {
       return;
@@ -145,6 +221,13 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
       } else {
         final next = await api.previewReport('finance', _selection, token);
         if (_current(token)) {
+          if (!_matches(next)) {
+            _returnToReport = true;
+            _refresh = true;
+            _error =
+                'Охват или версия не совпали с выбранным отчётом. Вернитесь к нему и обновите данные.';
+            return;
+          }
           if (next.allOrganizations ||
               next.localLabels.isNotEmpty ||
               next.organizationFunction !=
@@ -158,6 +241,9 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
       if (!_current(token)) return;
       final status = e is DioException ? e.response?.statusCode : null;
       if (status == 403 || status == 401 || status == 409) _preview = null;
+      // Retrying a stale saved version would loop, and dropping its number
+      // would silently switch from a frozen report to a current calculation.
+      _returnToReport = status == 409 && widget.request.reportVersion != null;
       _refresh = true;
       _error = switch (status) {
         401 => 'Сеанс завершён. Войдите в Pulse снова.',
@@ -165,6 +251,8 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
           'Доступ к сводке изменился. Уточните права у администратора организации.',
         404 =>
           'Финансовая аналитика пока недоступна на этом сервере. Обратитесь к администратору Pulse.',
+        409 when widget.request.reportVersion != null =>
+          'Версия или данные изменились. Откройте актуальный отчёт и подтвердите новую сводку.',
         409 =>
           'Данные или права изменились. Обновите сводку и проверьте цифры ещё раз.',
         422 =>
@@ -188,6 +276,57 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
         _top();
       }
     }
+  }
+
+  Widget _calendarSources(AiReportPreview preview) {
+    final grants = ref.watch(permissionStateProvider);
+    final payroll = preview.metrics['Ближайшая выплата по ведомости'];
+    final supplier = preview.metrics['Ближайшая оплата счёта РСО'];
+    Widget link(String destination, String title, IconData icon, {int? days}) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: OutlinedButton.icon(
+          key: ValueKey('finance-ai-open-$destination'),
+          icon: Icon(icon),
+          label: Text(title),
+          onPressed: () {
+            final access = ref.read(permissionStateProvider);
+            if (!widget.request.allowed(access) ||
+                (destination == 'payroll' &&
+                    !access.hasPermission(PermissionKey.payrollRead))) {
+              return;
+            }
+            Navigator.of(
+              context,
+            ).pushNamed('/finance/$destination', arguments: days);
+          },
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Где сверить суммы',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'В календаре раскройте нужную дату и выберите платёж. В разделах ниже можно проверить документы.',
+        ),
+        link(
+          'calendar',
+          'Платежи по дням',
+          CupertinoIcons.calendar,
+          days: widget.request.horizonDays ?? 7,
+        ),
+        if (payroll != null && grants.hasPermission(PermissionKey.payrollRead))
+          link('payroll', 'Ведомости · $payroll', CupertinoIcons.person_2),
+        if (supplier != null && grants.hasPermission(PermissionKey.financeRead))
+          link('rso', 'Счета РСО · $supplier', CupertinoIcons.doc_text),
+      ],
+    );
   }
 
   // Only app-owned destinations, never instructions or links from model text.
@@ -272,8 +411,19 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
     final source = _sourceRoute();
     final response = _result;
     final loading = _busy != null;
-    final blocked = loading || offline;
+    final blocked = loading || offline || _returnToReport;
     final color = theme.colorScheme.onSurfaceVariant;
+    final user = ref.exists(currentUserProvider)
+        ? ref.watch(currentUserProvider).asData?.value
+        : null;
+    final name = user?.organizationId == _org
+        ? user?.organizationName?.trim()
+        : null;
+    final organization = name != null && name.isNotEmpty
+        ? name
+        : _org == null
+        ? 'Текущая организация'
+        : 'Организация № $_org';
     Widget card(Widget content, {Color? tint}) => IosGlassCard(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
@@ -346,7 +496,10 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
                     ],
                   ),
                   const SizedBox(height: 14),
-                  if (!loading && (_annual || _flow))
+                  if (!loading &&
+                      !_returnToReport &&
+                      widget.request.reportVersion == null &&
+                      (_annual || _flow))
                     Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: OutlinedButton.icon(
@@ -394,7 +547,14 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
                       Semantics(liveRegion: true, child: Text(message)),
                       tint: AppTheme.orange(context),
                     ),
-                  if (!loading && !offline && (data == null || _refresh))
+                  if (_returnToReport)
+                    OutlinedButton.icon(
+                      key: const Key('finance-return-to-report'),
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const Icon(CupertinoIcons.chevron_back),
+                      label: const Text('Вернуться к отчёту'),
+                    )
+                  else if (!loading && !offline && (data == null || _refresh))
                     Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: FilledButton.tonal(
@@ -438,20 +598,13 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
                           heading(
                             data.title == _entry.$1 ? 'Показатели' : data.title,
                           ),
-                          if (_flow)
-                            caption(
-                              'Сводка по организации. Отбор по дому, счёту и другим фильтрам здесь не применяется.',
-                            ),
-                          if (_topic == 'building_year')
-                            caption(
-                              'Показаны все доступные дома за выбранный год.',
-                            ),
-                          if (_topic == 'annual' && data.hasData)
-                            caption(
-                              'По последней сохранённой версии. Несохранённые правки сюда не входят.',
-                            ),
+                          caption(organization),
+                          caption(_scope()),
                           caption(data.period),
-                          caption('Обновлено ${data.preparedLabel}'),
+                          caption(_version(data)),
+                          if (_annual && _topic != 'activity' ||
+                              data.financeScope?['report_version'] != null)
+                            caption('Обновлено ${data.preparedLabel}'),
                           if (!data.hasData) ...[
                             const SizedBox(height: 10),
                             const Text('Пока нет данных для анализа.'),
@@ -491,6 +644,8 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
                         ),
                         tint: AppTheme.accent(context),
                       ),
+                    if (_topic == 'calendar' && !loading && !_refresh)
+                      card(_calendarSources(data)),
                     if (response == null &&
                         !loading &&
                         !_refresh &&
@@ -504,6 +659,9 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
                             children: [
                               heading('Запросить разбор'),
                               caption(
+                                'Проверьте охват и период в показателях выше.',
+                              ),
+                              caption(
                                 'Pulse AI выделит важные показатели и подскажет, что проверить. В анализ попадёт сводка без имён, реквизитов и первичных документов.',
                               ),
                               const SizedBox(height: 14),
@@ -515,11 +673,31 @@ class _InsightsState extends ConsumerState<FinanceInsightsScreen> {
                                 icon: const Icon(CupertinoIcons.sparkles),
                                 label: const Text('Отправить в Pulse AI'),
                               ),
+                              const SizedBox(height: 8),
+                              OutlinedButton(
+                                key: const Key('finance-cancel-ai'),
+                                onPressed: () =>
+                                    Navigator.of(context).maybePop(),
+                                child: const Text('Отмена'),
+                              ),
                             ],
                           ),
                           tint: AppTheme.systemIndigo,
                         ),
-                    if (source != null && !loading)
+                    if (_topic == 'building_year' &&
+                        widget.request.houseId == null &&
+                        !loading)
+                      OutlinedButton.icon(
+                        key: const Key('finance-select-house'),
+                        onPressed: () => widget.request.fromMenu
+                            ? Navigator.of(
+                                context,
+                              ).pushNamed('/finance/building-year')
+                            : Navigator.of(context).maybePop(),
+                        icon: const Icon(CupertinoIcons.house),
+                        label: const Text('Выбрать один дом'),
+                      )
+                    else if (source != null && !loading)
                       OutlinedButton.icon(
                         key: const Key('finance-open-source'),
                         onPressed: () =>
