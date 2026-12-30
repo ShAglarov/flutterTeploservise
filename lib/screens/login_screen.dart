@@ -869,8 +869,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
       await serverManager.selectServer(cred.serverId);
     }
     if (!mounted) return;
-    final disabled = await ref.read(offlineAuthVaultProvider)
-        .loginDisabled(serverManager.state.currentBaseUrl, cred.username);
+    final disabled = !cred.matches(serverManager.state) ||
+        await ref.read(offlineAuthVaultProvider).loginDisabled(
+          serverManager.state.currentBaseUrl,
+          cred.username,
+          savedPassword: cred.password,
+        );
     if (!mounted) return;
     if (disabled || !cred.matches(serverManager.state)) {
       _passwordController.clear();

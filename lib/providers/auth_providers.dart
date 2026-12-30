@@ -184,13 +184,17 @@ class Auth extends _$Auth {
 
   /// Переключение сервера не удаляет офлайн-очереди и сохранённые профили.
   Future<void> resetForServerSwitch() => _changeSession(() async {
+    ref.read(backgroundProcessGateProvider).transitionTo(
+      BackgroundProcessMode.transitioning,
+      reason: 'server_switch',
+    );
     // Пока адрес и авторизация ещё принадлежат старому серверу.
     if (state.status == AuthStatus.authenticated &&
         (AppPlatform.isMobile || AppPlatform.isWindows)) {
       if (AppPlatform.isMobile) {
-        await ref.read(workLocationServiceProvider).disconnect(remote: true);
+        await _cleanup(() => ref.read(workLocationServiceProvider).disconnect(remote: true));
       }
-      await _unregisterPush();
+      await _cleanup(_unregisterPush);
     }
     await Future.wait([
       _resetSession('server_switch'),
@@ -199,7 +203,6 @@ class Auth extends _$Auth {
   });
 
   Future<void> _resetSession(String reason) async {
-    if (AppPlatform.isMobile) await ref.read(workLocationServiceProvider).disconnect();
     ref.read(tokenRefreshCoordinatorProvider).invalidateSession();
     final revoke = reason == 'auth_event_logout' || reason == 'startup_refresh_rejected' ||
         reason == 'inactive_user';
@@ -207,6 +210,9 @@ class Auth extends _$Auth {
       BackgroundProcessMode.login,
       reason: reason,
     );
+    if (AppPlatform.isMobile) {
+      await _cleanup(() => ref.read(workLocationServiceProvider).disconnect());
+    }
     try {
       ref.read(realtimeServiceProvider).disconnect();
     } catch (_) {
@@ -610,6 +616,7 @@ class Auth extends _$Auth {
           return submit();
         },
       );
+      if (newPassword == null && current()) _freezeForLogout();
       // Важные шаги не зависят от доступности настроек согласий или чата.
       await Future.wait([
         _cleanup(() => vault.changeCredentials(
@@ -640,25 +647,22 @@ class Auth extends _$Auth {
   Future<void> logout({bool clearOfflineVault = false}) =>
       _changeSession(() => _logout(clearOfflineVault));
 
-  Future<void> _logout(bool clearOfflineVault) async {
-    // >>> LAST GASP: Отправляем финальный pong ДО очистки токенов
+  // Финальный pong ставим в очередь до синхронного закрытия сокета
+  // через pauseForGate. Между отправкой и остановкой очередей нет await.
+  void _freezeForLogout() {
+    final gate = ref.read(backgroundProcessGateProvider);
+    if (gate.mode == BackgroundProcessMode.transitioning) return;
     try {
-      final realtimeService = ref.read(realtimeServiceProvider);
-      if (realtimeService.isConnected) {
-        realtimeService.sendLastPong();
-        // Даём WebSocket 500мс на фактическую отправку фрейма
-        await Future.delayed(const Duration(milliseconds: 500));
-      }
+      final realtime = ref.read(realtimeServiceProvider);
+      if (realtime.isConnected) realtime.sendLastPong();
     } catch (_) {
-      // RealtimeService может быть не инициализирован — не критично
+      // Неисправный сокет не должен мешать завершению сеанса.
     }
+    gate.transitionTo(BackgroundProcessMode.transitioning, reason: 'logout');
+  }
 
-    // Мгновенно замораживаем все фоновые процессы (WS, прогрев БД, тайлы, presence)
-    // ДО очистки локальных данных и токенов.
-    ref.read(backgroundProcessGateProvider).transitionTo(
-      BackgroundProcessMode.transitioning,
-      reason: 'logout',
-    );
+  Future<void> _logout(bool clearOfflineVault) async {
+    _freezeForLogout();
     if (AppPlatform.isMobile || AppPlatform.isWindows) {
       if (AppPlatform.isMobile) {
         await _cleanup(() => ref.read(workLocationServiceProvider).disconnect(remote: true));

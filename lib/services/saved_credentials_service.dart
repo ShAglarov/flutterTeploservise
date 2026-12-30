@@ -47,18 +47,27 @@ class SavedCredential {
 class SavedCredentialsService {
   static const _storageKey = 'saved_credentials';
 
-  Future<List<SavedCredential>> getAll() async {
-    final raw = await SecureStorageService.readRaw(_storageKey);
-    if (raw == null || raw.isEmpty) return [];
+  SavedCredentialsService({Future<String?> Function(String)? read})
+      : _read = read ?? SecureStorageService.readRawStrict;
+
+  final Future<String?> Function(String) _read;
+
+  Future<List<SavedCredential>?> _load({bool changing = false}) async {
     try {
+      final read = _read(_storageKey);
+      final raw = await (changing ? read.timeout(const Duration(seconds: 2)) : read);
+      if (raw == null) return [];
       final list = jsonDecode(raw) as List;
       return list
           .map((e) => SavedCredential.fromJson(e as Map<String, dynamic>))
           .toList();
     } catch (_) {
-      return [];
+      // При отказе чтения список можно скрыть, перезаписывать его нельзя.
+      return null;
     }
   }
+
+  Future<List<SavedCredential>> getAll() async => await _load() ?? [];
 
   // Сериализуем весь цикл чтение → изменение → запись списка.
   Future<void> _tail = Future.value();
@@ -70,7 +79,8 @@ class SavedCredentialsService {
   }
 
   Future<void> save(SavedCredential cred) => _change(() async {
-    final all = await getAll();
+    final all = await _load(changing: true);
+    if (all == null) return;
     final idx = all.indexWhere(
         (c) => c.serverId == cred.serverId && c.username == cred.username);
     if (idx >= 0) {
@@ -82,7 +92,8 @@ class SavedCredentialsService {
   });
 
   Future<void> delete(String serverId, String username) => _change(() async {
-    final all = await getAll();
+    final all = await _load(changing: true);
+    if (all == null) return;
     all.removeWhere(
         (c) => c.serverId == serverId && c.username == username);
     await _write(all);
@@ -90,7 +101,8 @@ class SavedCredentialsService {
 
   Future<void> deleteForAccount(ServerManagerState server, String username) =>
       _change(() async {
-        final all = await getAll();
+        final all = await _load(changing: true);
+        if (all == null) return;
         final count = all.length;
         all.removeWhere((c) => c.matches(server) &&
             c.username.trim().toLowerCase() == username.trim().toLowerCase());
