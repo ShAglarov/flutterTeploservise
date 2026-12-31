@@ -7,6 +7,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_cache/flutter_map_cache.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/heating_network_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
@@ -39,6 +40,7 @@ import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/utils/error_message_mapper.dart';
 import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/boiler_3d_map_layer.dart';
 import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
 import 'package:teploservice_flutter/widgets/house_form_dialog.dart';
 import 'package:teploservice_flutter/widgets/map_house_rows.dart';
@@ -367,6 +369,90 @@ void main() {
           ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
           ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf')))
         .load();
+  });
+
+  testWidgets('Первый дом виден на слое карты по полной странице до записи точки в Drift', (tester) async {
+    final directory = _Directory();
+    addTearDown(directory.updates.close);
+    addTearDown(directory.boilers.close);
+    addTearDown(directory.points.close);
+    final rights = ActionRights({..._read, PermissionKey.savedLocationRead});
+    await _open(tester, rights, wide: false, repo: directory);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+    final bus = scope.read(realtimeEventBusProvider);
+    final sheet = tester.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+    sheet.controller!.jumpTo(sheet.maxChildSize);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(_address));
+    await tester.pumpAndSettle();
+    final layer = find.byType(Boiler3DBuildingLayer);
+    List<SavedLocationResponse> markers() => tester.widget<Boiler3DBuildingLayer>(layer).houses;
+    expect(markers(), isEmpty);
+    Future<void> point(String? name) async {
+      directory.serverName = name;
+      bus.publishForRemoteReaders(RealtimeDomainEvent(
+        entityType: 'saved_location',
+        action: RealtimeAction.reload,
+        rawAction: 'reload',
+        changes: const {'point_reload': true},
+        affectedIds: [_house.id],
+        receivedAt: DateTime.now(),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+    }
+    await point(_house.name);
+    expect(find.textContaining(_house.name, findRichText: true), findsOneWidget);
+    expect(find.text('Карточек: 1'), findsOneWidget);
+    expect(scope.read(mapDataProvider).locations, isEmpty);
+    expect(markers().map((h) => h.id), [_house.id]);
+    final controller = MapController.of(tester.element(layer));
+    controller.move(LatLng(_house.latitude, _house.longitude), 18);
+    await tester.pumpAndSettle();
+    int? hit() {
+      final geometry = computeHouse3DScreenGeometry(location: _house, camera: controller.camera);
+      return tester.state<Boiler3DBuildingLayerState>(layer).hitTestBuilding(geometry.roofCenter)?.house?.id;
+    }
+    expect(hit(), _house.id);
+    await tester.pump(const Duration(seconds: 31));
+    expect(markers().single.name, _house.name);
+
+    directory.points.add([_house]);
+    await tester.pumpAndSettle();
+    expect(markers().map((h) => h.id), [_house.id]);
+    expect(scope.read(boilerMarkerPageProvider(42)), isNull);
+    await point(null);
+    expect(find.text('Карточек: 0'), findsOneWidget);
+    expect(markers(), isEmpty);
+    expect(scope.read(mapDataProvider).locations.single.id, _house.id);
+    expect(hit(), isNull);
+    directory.points.add([]);
+    await tester.pumpAndSettle();
+    expect(markers(), isEmpty);
+
+    final delayed = directory.delayPage = Completer<void>();
+    await point('Запоздавшая, 8');
+    directory.delayPage = null;
+    await point('Обновлённая, 8');
+    expect(markers().single.name, 'Обновлённая, 8');
+    delayed.complete();
+    await tester.pumpAndSettle();
+    expect(markers().single.name, 'Обновлённая, 8');
+
+    directory.offline = true;
+    scope.invalidate(isOfflineProvider);
+    await tester.pumpAndSettle();
+    expect(markers(), isEmpty);
+    directory.offline = false;
+    scope.invalidate(isOfflineProvider);
+    await tester.pumpAndSettle();
+    expect(markers().single.name, 'Обновлённая, 8');
+    rights.change(_read);
+    await tester.pumpAndSettle();
+    expect(markers(), isEmpty);
   });
 
   testWidgets('Котельная 0 → 1 → 0 не ждёт сводку и не откатывается после позднего ответа', (tester) async {

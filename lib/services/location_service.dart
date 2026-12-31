@@ -26,6 +26,32 @@ import 'tenant_service.dart';
 import '../utils/api_json.dart';
 import '../utils/offline_write.dart';
 
+// Подписана только карта открытой котельной. Ноль домов — пустой список,
+// а null означает, что подтверждённой страницы нет и остаются точки Drift.
+final boilerMarkerPageProvider = NotifierProvider.autoDispose
+    .family<BoilerMarkerPage, List<SavedLocationResponse>?, int>(BoilerMarkerPage.new);
+
+class BoilerMarkerPage extends Notifier<List<SavedLocationResponse>?> {
+  BoilerMarkerPage(int id);
+
+  @override
+  List<SavedLocationResponse>? build() {
+    ref.watch(syncRepositoryProvider);
+    ref.watch(tenantSessionProvider);
+    ref.watch(isOfflineProvider);
+    ref.watch(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.savedLocationRead) &&
+        p.hasPermission(PermissionKey.boilerHouseRead)));
+    return null;
+  }
+
+  void Function(List<SavedLocationResponse>) _begin() {
+    final owner = ref;
+    return (rows) {
+      if (owner.mounted) state = List.unmodifiable(rows);
+    };
+  }
+}
+
 // Для маленькой котельной сервер может вернуть весь список раньше сводки
 // большого справочника. Это уточнение только для карты, не снимок для Drift.
 final boilerPageCountsProvider = NotifierProvider.autoDispose<BoilerPageCounts, Map<int, int>>(
@@ -44,7 +70,10 @@ class BoilerPageCounts extends Notifier<Map<int, int>> {
     return const {};
   }
 
-  void _reset() => ref.invalidateSelf();
+  void _reset() {
+    ref.invalidate(boilerMarkerPageProvider);
+    ref.invalidateSelf();
+  }
 
   // Сводка, запрошенная после страницы, заменяет её уточнения. Более
   // свежую страницу, полученную во время запроса сводки, не сбрасываем.
@@ -56,13 +85,16 @@ class BoilerPageCounts extends Notifier<Map<int, int>> {
     };
   }
 
-  void Function(int) _begin(int id) {
+  void Function(List<SavedLocationResponse>) _begin(int id) {
     final owner = ref;
     final request = _requests[id] = Object();
-    return (count) {
+    final selected = boilerMarkerPageProvider(id);
+    final show = ref.exists(selected) ? ref.read(selected.notifier)._begin() : null;
+    return (rows) {
       if (!owner.mounted || _requests[id] != request) return;
       _requests.remove(id);
-      if (state[id] != count) state = {...state, id: count};
+      show?.call(rows);
+      if (state[id] != rows.length) state = {...state, id: rows.length};
     };
   }
 }
@@ -101,6 +133,7 @@ final locationServiceProvider = Provider<LocationService>((ref) {
     // Запоздалый ответ страницы до этого события уже не может менять карту.
     if (event.matchesEntity('saved_location') || event.matchesEntity('boiler_house')) {
       ref.invalidate(boilerPageCountsProvider);
+      ref.invalidate(boilerMarkerPageProvider);
     }
     // Bulk reloads already installed the directory together with the map.
     if (event.entityType != 'saved_location') return;
@@ -494,7 +527,7 @@ class LocationService {
       if (confirm != null && rows.length < limit && cancelToken?.isCancelled != true &&
           _online?.call() == true && _permitted?.call(PermissionKey.savedLocationRead) == true &&
           rows.map((row) => row.id).toSet().length == rows.length) {
-        confirm(rows.length);
+        confirm(rows);
       }
     }
     return rows;
