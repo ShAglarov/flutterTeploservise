@@ -1593,6 +1593,8 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         .hasPermission(PermissionKey.legalCaseRead);
 
     final compact = MediaQuery.sizeOf(context).width < 640;
+    final actionSession = TenantService.sessionGeneration;
+    final canDeleteAccount = ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountDelete);
     final actions = <IconButton>[
       // Полное 360° досье по Л/С (жалобы, оплаты, действия)
       if (accountId != null)
@@ -1651,6 +1653,26 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         tooltip: 'Данные ГИС ЖКХ',
         onPressed: () => _openGis(account),
       ),
+      // Свайп недоступен с частью мышей и при видеоповторе iPhone.
+      // Используем то же подтверждение, что и у жеста, включая проверку прав.
+      if (!_selectMode && canDeleteAccount && accountId != null && accountId != 0)
+        IconButton(
+          key: Key('delete_account_$accountId'),
+          icon: Icon(Icons.delete_outline_rounded, size: 19, color: AppTheme.red(context)),
+          tooltip: accountId < 0 ? 'Отменить создание лицевого счёта' : 'Удалить лицевой счёт',
+          onPressed: () async {
+            if (!mounted || _selectMode || actionSession != TenantService.sessionGeneration) return;
+            if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountDelete)) {
+              _toast('Нет права на удаление лицевых счетов', AppTheme.red(context));
+              return;
+            }
+            if (!_filteredAccounts.contains(account)) {
+              _toast('Список обновился. Выберите счёт заново.', AppTheme.orange(context));
+              return;
+            }
+            await _confirmDelete(account);
+          },
+        ),
     ];
     return IosGlassCard(
       margin: const EdgeInsets.symmetric(vertical: 4),

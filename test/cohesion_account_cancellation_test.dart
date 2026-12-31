@@ -237,8 +237,9 @@ void main() {
   Future<_Permissions> open(
     WidgetTester t, {
     Widget home = const AccountsListScreen(),
+    double width = 1024,
   }) async {
-    t.view.physicalSize = const Size(1024, 1024);
+    t.view.physicalSize = Size(width, 1024);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     final permissions = _Permissions();
@@ -290,6 +291,45 @@ void main() {
     await t.pumpAndSettle();
     expect(await sync, 1);
   }
+
+  testWidgets('ЛС на узком экране можно удалить через меню только с подтверждением', (t) async {
+    await open(t, width: 340);
+    await sendOne(t);
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Действия с Л/С 777'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('delete_account_321')));
+    await t.pumpAndSettle();
+    expect(find.text('Удалить лицевой счёт?'), findsOneWidget);
+    expect(await repo.getPendingChanges(), isEmpty);
+    await t.tap(find.text('Отмена'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('acc_321')), findsOneWidget);
+    expect(await repo.getPendingChanges(), isEmpty);
+    await t.tap(find.byTooltip('Действия с Л/С 777'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('delete_account_321')));
+    await t.pumpAndSettle();
+    await confirm(t, label: 'Удалить');
+    final deletion = (await repo.getPendingChanges()).single;
+    expect(deletion.entityId, 321);
+    expect(deletion.actionType, 'delete');
+  });
+
+  testWidgets('Отзыв права при открытом меню ЛС блокирует отмену создания', (t) async {
+    final permissions = await open(t, width: 340);
+    await t.tap(find.byTooltip('Действия с Л/С 777'));
+    await t.pumpAndSettle();
+    permissions.revoke();
+    await t.pumpAndSettle();
+    final pending = find.byKey(Key('delete_account_$temp'));
+    if (pending.evaluate().isNotEmpty) {
+      await t.tap(pending);
+      await t.pumpAndSettle();
+    }
+    expect(find.byType(AlertDialog), findsNothing);
+    await expectRetained(original);
+  });
 
   testWidgets('Отмена до захвата удаляет запись и команду без POST', (t) async {
     await open(t);
