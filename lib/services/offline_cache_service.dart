@@ -19,6 +19,7 @@ import 'equipment_service.dart';
 import 'heating_network_service.dart';
 import 'retry_interceptor.dart';
 import 'realtime_scopes.dart';
+import 'request_priority.dart';
 import 'realtime_transport.dart' show httpOnlyExtraKey;
 import 'tenant_service.dart';
 import 'location_service.dart';
@@ -220,7 +221,7 @@ class OfflineCacheService {
   void queueRecipientRefresh() {
     if (_isAborted) return;
     _recipientsRequested = true;
-    if (!_refreshingRecipients) unawaited(_refreshRecipients());
+    if (!_refreshingRecipients) unawaited(runBackgroundReads(_refreshRecipients));
   }
 
   Future<void> _refreshRecipients() async {
@@ -265,7 +266,7 @@ class OfflineCacheService {
       if (_cancelled && force) return active.then((_) => warmCache(force: true));
       return active;
     }
-    return _running = _warm(force).catchError((Object error, StackTrace trace) {
+    return _running = runBackgroundReads(() => _warm(force)).catchError((Object error, StackTrace trace) {
       _lastError = 'Загрузка прервана. Проверьте соединение и свободное место';
       logDebug('⚠️ [OfflineCache] Не удалось завершить обновление: $error\n$trace');
     }).whenComplete(() {

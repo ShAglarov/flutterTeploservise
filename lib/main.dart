@@ -43,6 +43,7 @@ import 'services/queue_authorization.dart';
 import 'services/outbox_sync_service.dart';
 import 'services/background_process_gate.dart';
 import 'services/realtime_service.dart';
+import 'services/request_priority.dart';
 import 'services/data_sync_service.dart';
 import 'services/sync_service.dart';
 import 'services/windows_notification_service.dart';
@@ -962,7 +963,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           throw StateError('Session paused');
         }
         if (scopes.contains('user_permission') || scopes.contains('system')) {
-          final ok = await ref.read(permissionStateProvider.notifier).verifyFromServer();
+          final ok = await ref.read(requestPriorityProvider).runLive(
+            ref.read(permissionStateProvider.notifier).verifyAfterChange,
+          );
           if (!currentSession() || !ok) {
             throw StateError('Current permissions could not be confirmed');
           }
@@ -979,6 +982,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         if (currentSession() && scopes.any(const {'chat_read', 'incident_comment', 'system'}.contains)) {
           await ref.read(unreadCountsProvider.notifier).fetchAll();
         }
+      }, onPriority: (scopes, ids, connected) async {
+        bool active() => connected() && currentSession() &&
+            ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed;
+        if (!active()) return;
+        await ref.read(dataSyncServiceProvider).refreshPriority(scopes, ids, active);
       });
 
       // 2.5 Права от администратора в реальном времени.

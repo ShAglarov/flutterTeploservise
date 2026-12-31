@@ -17,6 +17,11 @@ import 'realtime_cursor.dart'
 import 'tenant_service.dart';
 
 typedef Frame = Map<String, dynamic>;
+typedef PriorityRefresh = Future<void> Function(
+  Set<String> scopes,
+  Map<String, Set<String>> entityIds,
+  bool Function() current,
+);
 
 /// Keep long-running operations on the normal HTTP connection, even if the
 /// socket negotiated RPC. All of Dio's interceptors still apply.
@@ -108,6 +113,11 @@ class RealtimeTransport {
   final _pending = <String, Completer<Frame>>{};
   void Function(Frame)? _send;
   ApplyChanges? _apply;
+  PriorityRefresh? _priority;
+  final _hints = <String, Set<String>?>{};
+  bool _refreshing = false;
+  String? _incomingEpoch;
+  int _incomingThrough = 0;
   int _generation = 0;
   String? _origin;
   int? _org;
@@ -138,8 +148,9 @@ class RealtimeTransport {
   bool canRoute(Uri uri) =>
       _rpc && _current && _origin == uri.origin && _pending.length < 16;
 
-  void bind(ApplyChanges apply) {
+  void bind(ApplyChanges apply, {PriorityRefresh? onPriority}) {
     _apply = apply;
+    _priority = onPriority;
     if (_replay) unawaited(resume());
   }
 
@@ -201,6 +212,10 @@ class RealtimeTransport {
 
   void detach() {
     ++_generation;
+    _hints.clear();
+    _refreshing = false;
+    _incomingEpoch = null;
+    _incomingThrough = 0;
     _cancelRetry();
     _send = null;
     _origin = null;
@@ -285,6 +300,8 @@ class RealtimeTransport {
             pending.completeError(StateError('Organization changed'));
           }
         }
+      case 'priority':
+        _notify(frame);
       case 'changes':
         if (_resumed &&
             _current &&
@@ -294,6 +311,62 @@ class RealtimeTransport {
         }
     }
     return true;
+  }
+
+  // An optional read hint, never a page. Coalesce successive edits while a
+  // read is outstanding. Broad invalidations always win over point IDs.
+  void _notify(Frame frame) {
+    final effects = frame['effects'];
+    final through = frame['through'];
+    if (_priority == null || !_resumed || !_current || !_busy ||
+        _incomingEpoch == null || frame['epoch'] != _incomingEpoch ||
+        frame['organization_id'] != _org || frame['user_id'] != _uid ||
+        through is! int || through <= _incomingThrough ||
+        effects is! Map || effects.length > 256) return;
+    for (final entry in effects.entries) {
+      final name = entry.key;
+      final raw = entry.value;
+      if (name is! String || name.isEmpty || name.length > 96 ||
+          raw != null && (raw is! List || !raw.every((id) => id is String))) return;
+    }
+    _incomingThrough = through;
+    for (final entry in effects.entries) {
+      final name = entry.key as String;
+      if (_hints.length >= 256 && !_hints.containsKey(name)) continue;
+      final raw = entry.value;
+      final ids = _hints.putIfAbsent(name, () => <String>{});
+      if (ids == null) continue;
+      if (raw is! List || raw.isEmpty || raw.length > 100) {
+        _hints[name] = null;
+      } else {
+        ids.addAll(raw.cast<String>());
+        if (ids.length > 100) _hints[name] = null;
+      }
+    }
+    if (!_refreshing) unawaited(_drainHints(_generation));
+  }
+
+  Future<void> _drainHints(int generation) async {
+    _refreshing = true;
+    bool current() => generation == _generation && _current;
+    try {
+      while (current() && _hints.isNotEmpty && _priority != null) {
+        final scopes = _hints.keys.toSet();
+        final ids = <String, Set<String>>{
+          for (final item in _hints.entries)
+            if (item.value != null) item.key: item.value!,
+        };
+        _hints.clear();
+        try {
+          await _priority!(scopes, ids, current);
+        } catch (_) {
+          // The ordered journal still owns this change and its retry.
+          // Do not advance its cursor or disconnect the RPC channel.
+        }
+      }
+    } finally {
+      if (generation == _generation) _refreshing = false;
+    }
   }
 
   String get _key => 'committed.v3.$_origin.$_org.$_uid.$_device';
@@ -389,6 +462,7 @@ class RealtimeTransport {
       'epoch': _epoch,
       'after': _after,
       'include_cursor': true,
+      if (_priority != null) 'include_priority': true,
       if (_headSupported) 'include_head': true,
     });
   }
@@ -462,6 +536,8 @@ class RealtimeTransport {
         }
       }
       final cursor = frame['last_action_id'];
+      _incomingEpoch = epoch;
+      _incomingThrough = through;
       stage = ReplayIssue.apply;
       diagnostics._report(ReplayPhase.applying);
       await _apply!(
@@ -505,7 +581,10 @@ class RealtimeTransport {
       }
       _retryReplay(stage);
     } finally {
-      if (generation == _generation) _busy = false;
+      if (generation == _generation) {
+        _busy = false;
+        _incomingEpoch = null;
+      }
     }
   }
 

@@ -18,6 +18,7 @@ import 'equipment_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'offline_cache_service.dart';
 import 'realtime_scopes.dart';
+import 'request_priority.dart';
 import 'telemetry_service.dart';
 import 'boiler_house_service.dart';
 import 'heating_network_service.dart';
@@ -1135,6 +1136,71 @@ class DataSyncService {
     }
   }
 
+  static const _mapGrants = {
+    'boiler_house': PermissionKey.boilerHouseRead,
+    'saved_location': PermissionKey.savedLocationRead,
+    'incident': PermissionKey.incidentRead,
+  };
+
+  /// Read current values from the authenticated API while a previous page
+  /// is blocked. No mutation, replay marker, financial calculation or ACK.
+  Future<void> refreshPriority(
+    Set<String> scopes,
+    Map<String, Set<String>> ids,
+    bool Function() current,
+  ) async {
+    final generation = _generation;
+    bool active() => _ref.mounted && generation == _generation &&
+        !_batchAppliedController.isClosed && current();
+    if (!active() || scopes.isEmpty) return;
+    final scheduler = _ref.read(requestPriorityProvider);
+    final reset = scopes.contains('system') || scopes.contains('all');
+    if (reset || scopes.contains('user_permission') || _unverifiedChange) {
+      final verified = await scheduler.runLive(_ref.read(permissionStateProvider.notifier).verifyAfterChange);
+      if (!active() || !verified) return;
+    }
+    if (reset || scopes.any(const {'user', 'user_permission', 'organization'}.contains)) {
+      _ref.invalidate(currentUserProvider);
+    }
+    final grants = _ref.read(permissionStateProvider);
+    if (!grants.isLoaded) return;
+    bool valid() => active() && identical(grants, _ref.read(permissionStateProvider));
+    final bus = _ref.read(realtimeEventBusProvider);
+    final cache = _ref.read(offlineCacheStoreProvider);
+    if (reset) {
+      await cache.invalidateAllHttp();
+    } else {
+      await cache.invalidateHttpPrefixes(scopes.expand(realtimeHttpPrefixes));
+    }
+    if (!valid()) return;
+    final events = {for (final scope in scopes) scope: _committedEvent(scope, ids)};
+    for (final event in events.values) {
+      bus.publishForRemoteReaders(event);
+    }
+    // Drift-only map readers need fresh rows. A broad or restricted change
+    // has no reliable point IDs and will be rebuilt by ordered replay.
+    final pool = RealtimeRefreshPool(() {
+      if (!valid()) throw StateError('Stale priority refresh');
+    }, limit: 2);
+    for (final type in _mapGrants.keys.where(scopes.contains)) {
+      final points = realtimePointIds(ids[type], limit: 12);
+      if (!valid() || points == null || !grants.hasPermission(_mapGrants[type]!)) continue;
+      _syncRepo.invalidateSnapshot(type);
+      await pool.each(points, (id) => scheduler.runLive(() => _refreshMapRow(type, id, valid: valid)));
+      if (valid()) bus.publish(events[type]!, includeRemoteReaders: false);
+    }
+    if (valid() && scopes.any(networkScopes.contains) && grants.hasPermission(PermissionKey.heatingNetworkRead)) {
+      final service = _ref.read(heatingNetworkServiceProvider);
+      _syncRepo.invalidateSnapshot('heating_network');
+      service.invalidateCache();
+      await scheduler.runLive(() => service.fetchFullNetwork(forceRefresh: true));
+      if (!valid()) return;
+      for (final type in scopes.where(networkScopes.contains)) {
+        bus.publish(events[type]!, includeRemoteReaders: false);
+      }
+    }
+  }
+
   /// Committed notifications share ordering with replay. The
   /// caller advances the server sequence only after this future succeeds.
   Future<void> applyCommittedScopes(
@@ -1297,11 +1363,7 @@ class DataSyncService {
       'legal_case',
       'receipt_reconcile',
     };
-    const mapScopes = {
-      'boiler_house': PermissionKey.boilerHouseRead,
-      'saved_location': PermissionKey.savedLocationRead,
-      'incident': PermissionKey.incidentRead,
-    };
+    const mapScopes = _mapGrants;
     const warmable = {
       'account',
       'payment_document',
@@ -1411,7 +1473,7 @@ class DataSyncService {
         final ids = full ? null : realtimePointIds(entityIds[type], limit: 12);
         if (ids != null) {
           await pool.each(ids, (id) async {
-            await _refreshMapRow(type, id);
+            await _ref.read(requestPriorityProvider).runLive(() => _refreshMapRow(type, id));
             rows.add('realtime:row:$type:$id');
             rows.add('realtime:photos:$type:$id');
           });
@@ -1698,7 +1760,8 @@ class DataSyncService {
     }
   }
 
-  Future<void> _refreshMapRow(String type, int id) async {
+  Future<void> _refreshMapRow(String type, int id, {bool Function()? valid}) async {
+    final version = _syncRepo.snapshotVersion(type);
     try {
       switch (type) {
         case 'incident':
@@ -1710,16 +1773,18 @@ class DataSyncService {
       }
     } on DioException catch (e) {
       if (!_unavailable(e)) rethrow;
-      if ((await _syncRepo.pendingIds(type)).contains(id)) return;
-      if (type == 'saved_location') await _syncRepo.deleteSavedLocation(id);
-      if (type == 'incident') await _syncRepo.deleteIncident(id);
-      if (type == 'boiler_house') {
-        if (e.response?.statusCode == 403) {
-          await _syncRepo.deleteBoilerHouse(id);
-        } else {
-          await _syncRepo.deleteBoilerHouseCascade(id);
+      await _syncRepo.applySnapshotIfCurrent(type, version, () async {
+        if ((await _syncRepo.pendingIds(type)).contains(id) || valid?.call() == false) return;
+        if (type == 'saved_location') await _syncRepo.deleteSavedLocation(id);
+        if (type == 'incident') await _syncRepo.deleteIncident(id);
+        if (type == 'boiler_house') {
+          if (e.response?.statusCode == 403) {
+            await _syncRepo.deleteBoilerHouse(id);
+          } else {
+            await _syncRepo.deleteBoilerHouseCascade(id);
+          }
         }
-      }
+      });
     }
   }
 
@@ -1750,11 +1815,11 @@ class DataSyncService {
     Future<dynamic> fetch(String path, {Map<String, dynamic>? query}) async {
       ensureActive();
       try {
-        final response = await dio.get(
+        final response = await _ref.read(requestPriorityProvider).runLive(() => dio.get(
           path,
           queryParameters: query,
           options: Options(extra: const {offlineNoStoreExtraKey: true, offlineBypassExtraKey: true}),
-        );
+        ));
         ensureActive();
         if (response.extra[offlineCacheExtraKey] == true || response.data == null) {
           throw StateError('Server response required for $path');
