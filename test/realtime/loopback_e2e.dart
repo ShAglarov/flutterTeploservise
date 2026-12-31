@@ -229,9 +229,6 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final writer = _Device('flutter-writer', org, base, token);
       final reader = _Device('flutter-reader', org, base, token);
-      reader.http.on('GET', '/api/v1/locations/count', (request) {
-        return const FakeReply(200, {'count': 1});
-      });
       writer.transport.bind(
         (
           _, {
@@ -509,7 +506,21 @@ void main() {
           'подтверждение восстановления',
           () async => !reader.applying,
         );
+        // IDs обоих домов приходят с переносом. Для этих точечных
+        // обновлений и восстановления ПД достаточно WebSocket.
         expect(writer.http.calls, isEmpty);
+        expect(reader.http.calls, isEmpty);
+
+        // Первая проверка доступа к УК не обязана менять права. Запускаем
+        // полную сверку справочника явно, без списка изменившихся домов.
+        reader.http.on('GET', '/api/v1/locations/count', (request) {
+          return const FakeReply(200, {'count': 2});
+        });
+        await sync.applyCommittedScopes({'saved_location'}, recovery: true);
+        expect({
+          for (final house in await repo.watchAllLocations().first)
+            house.id: house.accountsCount,
+        }, {source: 0, target: 1});
         expect(reader.http.calls, ['GET /api/v1/locations/count']);
         expect(reader.http.requests.single.headers.entries
             .where((e) => e.key.toLowerCase() == 'cache-control')
