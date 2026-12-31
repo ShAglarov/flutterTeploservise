@@ -144,9 +144,9 @@ void main() {
     reader.httpClientAdapter = RealtimeAdapter(reader.httpClientAdapter, transport);
     // Match the native reader. A shared in-memory connection hides early
     // notifications from a savepoint before the outer transaction commits.
-    final cache = await Directory.systemTemp.createTemp('pulse_boiler_map_');
-    addTearDown(() => cache.delete(recursive: true));
-    final db = AppDatabase.forTesting(openNativeCache(File('${cache.path}/reader.db')));
+    final cacheDirectory = await Directory.systemTemp.createTemp('pulse_boiler_map_');
+    addTearDown(() => cacheDirectory.delete(recursive: true));
+    final db = AppDatabase.forTesting(openNativeCache(File('${cacheDirectory.path}/reader.db')));
 
     final writerStorage = _Storage(env['TEPLO_TEST_WRITER']!);
     final writerDevice = _Device(writerStorage, 'writer');
