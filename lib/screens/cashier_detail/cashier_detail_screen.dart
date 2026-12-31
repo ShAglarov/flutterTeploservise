@@ -151,7 +151,17 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   void initState() {
     super.initState();
     _session = ref.read(cashierSessionProvider);
-    _loadDetails();
+    ref.listenManual(
+      permissionStateProvider.select((p) => p.hasPermission(PermissionKey.accountRead)),
+      (_, allowed) {
+        if (allowed) {
+          _loadDetails();
+        } else {
+          _clearOnAccessLoss();
+        }
+      },
+      fireImmediately: true,
+    );
     _outboxSyncSub = ref.listenManual<AsyncValue<OutboxSyncActivity>>(
       outboxSyncActivityProvider,
       (prev, next) {
@@ -275,6 +285,32 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     });
   }
 
+  // Подписка v3 может успеть опубликовать обновление в том же кадре,
+  // в котором отозвали доступ. Отбрасываем и уже запущенные ответы.
+  bool get _canRead => mounted && ref.read(cashierSessionProvider) == _session &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
+
+  void _clearOnAccessLoss() {
+    ++_detailsRequest;
+    ++_historyRequest;
+    _remoteBannerTimer?.cancel();
+    _remoteUpdateBanner = null;
+    _details = null;
+    _operationsPage = null;
+    _operationsError = null;
+    _operationsLoading = false;
+    _xlsDetails = const [];
+    _selectedServiceKey = null;
+    _needHistory = _refreshRequired = _refreshFailed = false;
+    final sheet = _paymentSheet;
+    _paymentSheet = null;
+    if (sheet != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (sheet.isActive) sheet.navigator?.removeRoute(sheet);
+      });
+    }
+  }
+
   void _refreshAfterSuccess() {
     if (mounted) _loadDetails(silent: true, ownOperation: true, history: true);
   }
@@ -289,7 +325,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     bool ownOperation = false,
     bool history = false,
   }) async {
-    if (!mounted || _deletedRemotely) return;
+    if (!_canRead || _deletedRemotely) return;
     final request = ++_detailsRequest;
     _needHistory |= history || _operationsPage != null || _operationsLoading;
     ++_historyRequest;
@@ -380,7 +416,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   Future<void> _loadOperations({int limit = 200, bool silent = false}) async {
-    if (_operationsLoading && !silent) return;
+    if (!_canRead || (_operationsLoading && !silent)) return;
     final request = ++_historyRequest;
     if (!silent) {
       setState(() {
@@ -502,7 +538,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     } finally {
       _deleteDialogOpen = false;
     }
-    if (!ok || !mounted) return;
+    if (!ok || !_canRead ||
+        !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountDelete)) {
+      return;
+    }
     setState(() => _deletingDocument = true);
     try {
       await ref.read(cashierServiceProvider).deleteDocument(widget.docId);
@@ -786,6 +825,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                         builder: (_, revision, child) => Consumer(
                           builder: (context, ref, _) {
                             final perms = ref.watch(permissionStateProvider);
+                            if (!perms.hasPermission(PermissionKey.accountRead) || _details == null) {
+                              return const SizedBox.shrink();
+                            }
                             final outbox = projectCashierDetails(ref, _details!);
                             return CashierOperationPanel(
                               details: _details!.withPendingOutbox(outbox.pending),
@@ -869,6 +911,16 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     }
     final perms = ref.watch(permissionStateProvider);
     final canReadAccount = perms.hasPermission(PermissionKey.accountRead);
+    if (!canReadAccount) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Карточка документа')),
+        body: Center(
+          child: perms.isLoaded
+              ? const Text('Нет доступа к платёжному документу.')
+              : const CircularProgressIndicator(),
+        ),
+      );
+    }
     final canCreate = perms.hasPermission(PermissionKey.accountCreate);
     final canUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canDelete = perms.hasPermission(PermissionKey.accountDelete);

@@ -449,7 +449,7 @@ void main() {
           permissionStateProvider.overrideWith(
             () => _FixedPermissionNotifier(const PermissionSnapshot(
               isLoaded: true,
-              permissions: {PermissionKey.accountDelete: true},
+              permissions: {PermissionKey.accountRead: true, PermissionKey.accountDelete: true},
             )),
           ),
         ],
