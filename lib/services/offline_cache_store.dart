@@ -734,7 +734,8 @@ class OfflineCacheStore {
       }
       return rows;
     }
-    throw StateError('Справочник получателей обновляется');
+    // The caller treats an incomplete snapshot as a cache miss.
+    throw const FormatException('No stable directory snapshot');
   }
 
   /// Pages are staged under a private collection. Readers keep the previous
