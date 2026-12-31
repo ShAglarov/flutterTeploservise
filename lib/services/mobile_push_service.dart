@@ -31,11 +31,17 @@ final mobilePushServiceProvider = Provider<MobilePushService>((ref) {
     );
   }
 
-  final android = AppPlatform.isAndroid ? _AndroidPush(currentSession) : null;
+  late final MobilePushService service;
+  final android = AppPlatform.isAndroid
+      ? _AndroidPush(
+          currentSession,
+          (message) => service.showAndroidForeground(message),
+        )
+      : null;
   if (android != null) ref.onDispose(android.dispose);
 
   // Switching API hosts during login must not cancel the OS permission dialog.
-  final service = MobilePushService._(
+  service = MobilePushService._(
     () => ref.read(dioProvider),
     () => ref.read(deviceIdServiceProvider).getDeviceId(),
     android?.tokens ?? apnsTokens,
@@ -44,6 +50,10 @@ final mobilePushServiceProvider = Provider<MobilePushService>((ref) {
     native: AppPlatform.isMobile ? _nativeNotification : null,
     pause: android?.pause,
   );
+  if (AppPlatform.isIOS) {
+    _mobileChannel.setMethodCallHandler(service._onIosNotification);
+    ref.onDispose(() => _mobileChannel.setMethodCallHandler(null));
+  }
   ref.onDispose(service._dispose);
   return service;
 });
@@ -166,9 +176,10 @@ bool acceptsForegroundPush(
 }
 
 class _AndroidPush {
-  _AndroidPush(this._session);
+  _AndroidPush(this._session, this._show);
 
   final MobilePushSession? Function() _session;
+  final void Function(RemoteMessage) _show;
   final opens = StreamController<Map<String, dynamic>>.broadcast();
   StreamSubscription<RemoteMessage>? _taps;
   StreamSubscription<RemoteMessage>? _messages;
@@ -178,7 +189,6 @@ class _AndroidPush {
   bool _disposed = false;
   bool _listening = false;
   String? _lastOpen;
-  String? _lastShown;
 
   void _open(RemoteMessage? message) {
     if (!_listening || message == null || _session() == null) return;
@@ -187,36 +197,8 @@ class _AndroidPush {
     opens.add(message.data);
   }
 
-  void _show(RemoteMessage message) {
-    if (!_listening) return;
-    if (message.data['action'] == 'ping_location') {
-      unawaited(handleWorkLocationRequest(message.data));
-      return;
-    }
-    final session = _session();
-    final alert = message.notification;
-    final id = message.messageId;
-    if (session == null ||
-        alert == null ||
-        id == null ||
-        id == _lastShown ||
-        !acceptsForegroundPush(message.data, session)) {
-      return;
-    }
-    _lastShown = id;
-    final payment = message.data['type'] == paymentPushType;
-    final advance = message.data['type'] == advancePushType;
-    unawaited(
-      _nativeNotification('show', {
-        'id': id,
-        'title': advance || payment ? paymentPushTitle : alert.title,
-        'body': advance
-            ? advancePushBody
-            : payment
-            ? paymentPushBody
-            : alert.body,
-      }),
-    );
+  void _listenForeground() {
+    if (_listening) _messages ??= FirebaseMessaging.onMessage.listen(_show);
   }
 
   Future<void> _initialize() async {
@@ -224,7 +206,7 @@ class _AndroidPush {
     if (_disposed) return;
     FirebaseMessaging.onBackgroundMessage(handleBackgroundLocationMessage);
     _taps = FirebaseMessaging.onMessageOpenedApp.listen(_open);
-    _messages = FirebaseMessaging.onMessage.listen(_show);
+    _listenForeground();
     // Cold start only. Calling getInitialMessage on every resume replays taps.
     try {
       _open(await FirebaseMessaging.instance.getInitialMessage());
@@ -258,6 +240,7 @@ class _AndroidPush {
       rethrow;
     }
     if (!_listening) return;
+    _listenForeground();
     final messaging = FirebaseMessaging.instance;
     // Повторный start при возврате из системного диалога ждёт его результата.
     final settings = await (_permission ??= _readPermission(
@@ -276,13 +259,16 @@ class _AndroidPush {
   // disappear. Stop presentation immediately, including during that wait.
   void pause() {
     _listening = false;
+    // Discard pending FCM callbacks even if the next login happens before
+    // the stream drains. The next session attaches its own subscription.
+    unawaited(_messages?.cancel());
+    _messages = null;
   }
 
   void dispose() {
     pause();
     _disposed = true;
     unawaited(_taps?.cancel());
-    unawaited(_messages?.cancel());
     unawaited(opens.close());
   }
 }
@@ -323,15 +309,104 @@ class MobilePushService {
   final _status = ValueNotifier(PushRegistrationStatus.idle);
   ValueListenable<PushRegistrationStatus> get status => _status;
 
+  // A token retry in the same login must not reset the deduplication window.
+  // A later login, even by the same person, cannot consume a queued callback.
+  static int _nextAudience = 0;
+  int _audience = 0;
+  MobilePushSession? _foregroundSession;
+  String? _lastShown;
+  final _recent = <(int, String, String)>{};
+  final _foreground = StreamController<({int audience, int id})>.broadcast();
+
+  bool get _current =>
+      _foregroundSession != null && _foregroundSession == _session?.call();
+
+  /// Signals a server re-read only. Push content never changes local status
+  /// and never enters the navigation stream.
+  Stream<int> get foregroundIncidentIds => _foreground.stream
+      .where((event) => event.audience == _audience && _current)
+      .map((event) => event.id);
+
+  void _setAudience(MobilePushSession? session) {
+    if (_foregroundSession == session) return;
+    if (_foregroundSession != null) _pause?.call();
+    _foregroundSession = session;
+    _audience = ++_nextAudience;
+    _recent.clear();
+  }
+
+  Future<void> _onIosNotification(MethodCall call) async {
+    // Swift has already checked recipient_ids and excluded the actor.
+    final data = call.arguments;
+    if (call.method != 'foregroundIncident' ||
+        data is! Map ||
+        data['generation'] != _audience ||
+        data['user'] != _foregroundSession?.user ||
+        data['organization_id'] != _foregroundSession?.organization) {
+      return;
+    }
+    _incident(data, data['message_id']);
+  }
+
+  void _incident(Map<dynamic, dynamic> data, Object? messageId) {
+    if (!_current || (_foregroundSession?.organization ?? 0) <= 0) return;
+    final type = data['type'];
+    const types = {'incident_created', 'incident_updated', 'incident_resolved'};
+    if (type is! String || !types.contains(type)) return;
+    final id = int.tryParse('${data['incident_id']}');
+    final event = data['event_id'];
+    final key = event is String && event.isNotEmpty ? event : messageId;
+    if (id == null || id <= 0 || key is! String || key.isEmpty) return;
+    if (!_recent.add((id, type, key))) return;
+    if (_recent.length > 128) _recent.remove(_recent.first);
+    _foreground.add((audience: _audience, id: id));
+  }
+
+  @visibleForTesting
+  void showAndroidForeground(RemoteMessage message) {
+    if (message.data['action'] == 'ping_location') {
+      unawaited(handleWorkLocationRequest(message.data));
+      return;
+    }
+    final session = _foregroundSession;
+    final alert = message.notification;
+    final id = message.messageId;
+    if (session == null ||
+        !_current ||
+        alert == null ||
+        id == null ||
+        id == _lastShown ||
+        !acceptsForegroundPush(message.data, session)) {
+      return;
+    }
+    _lastShown = id;
+    final payment = message.data['type'] == paymentPushType;
+    final advance = message.data['type'] == advancePushType;
+    unawaited(
+      _nativeNotification('show', {
+        'id': id,
+        'title': advance || payment ? paymentPushTitle : alert.title,
+        'body': advance
+            ? advancePushBody
+            : payment
+            ? paymentPushBody
+            : alert.body,
+      }),
+    );
+    _incident(message.data, id);
+  }
+
   void start() {
     _stopRegistration();
     final session = _session?.call();
+    _setAudience(session);
     if (_session != null && session == null) return;
     if (session != null) {
       unawaited(
         _native?.call('session', {
           'user': session.user,
           'organization': session.organization,
+          'generation': _audience,
         }),
       );
     }
@@ -431,7 +506,7 @@ class MobilePushService {
   }
 
   void cancel() {
-    _pause?.call();
+    _setAudience(null);
     _stopRegistration();
     unawaited(_native?.call('clear'));
   }
@@ -447,6 +522,8 @@ class MobilePushService {
   }
 
   void _dispose() {
+    _setAudience(null);
+    unawaited(_foreground.close());
     _stopRegistration();
     _status.dispose();
   }
