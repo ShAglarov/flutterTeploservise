@@ -199,7 +199,7 @@ class BoilerHouseMetrics {
 
     return BoilerHouseMetrics(
       linkedHouses: houses,
-      directoryCount: data.directory?.boilerCounts[bh.id],
+      directoryCount: data.directory?.countForBoiler(bh.id),
       totalResidents: residents,
       allIncidents: bhIncidents,
       activeIncidents: activeIncs,

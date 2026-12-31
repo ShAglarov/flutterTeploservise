@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/offline_identity.dart';
 import '../models/location_models.dart';
 import '../models/location_directory.dart';
+import '../models/permission_key.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import '../providers/connectivity_provider.dart';
@@ -50,7 +51,9 @@ final locationServiceProvider = Provider<LocationService>((ref) {
       return ref.read(offlineCacheServiceProvider);
     },
   );
-  final events = ref.watch(realtimeEventBusProvider).onEntity('saved_location').listen((event) {
+  // Счётчики и страница домов читаются с сервера. Оба запроса могут
+  // начаться после сброса HTTP-кэша, до завершения остальных записей в Drift.
+  final events = ref.watch(realtimeEventBusProvider).remoteEvents.listen((event) {
     // Bulk reloads already installed the directory together with the map.
     if (event.entityType != 'saved_location') return;
     if (!event.isBulkReload || (event.changes?['point_reload'] == true &&
@@ -123,11 +126,12 @@ class LocationService {
 
   /// A point event changes one row, but not the per-boiler totals.
   /// Coalesce WS bursts and the local edit echoed by the server.
-  void _scheduleCounts() {
+  void _scheduleCounts({bool retry = true}) {
     if (_online?.call() != true) return;
     _cancelCounts();
     final generation = _countGeneration;
-    bool current() => generation == _countGeneration && _online?.call() == true;
+    bool current() => generation == _countGeneration && _online?.call() == true &&
+        (_permitted?.call(PermissionKey.savedLocationRead) ?? true);
     _countTimer = Timer(const Duration(milliseconds: 350), () async {
       try {
         if (!current() || await _syncRepository.watchMapDirectory().first == null || !current()) return;
@@ -139,9 +143,12 @@ class LocationService {
           await refreshMapLocations(forceRefresh: true);
           return;
         }
-        await _syncRepository.applySnapshotIfCurrent('saved_location', version, () async {
+        final applied = await _syncRepository.applySnapshotIfCurrent('saved_location', version, () async {
           if (current()) await _syncRepository.saveMapDirectory(directory);
         });
+        // Локальное применение того же события может сменить версию уже
+        // во время GET. При новом событии его таймер сам запросит свежий итог.
+        if (!applied && retry && current()) _scheduleCounts(retry: false);
       } catch (error) {
         if (current()) debugPrint('[LocationService] Directory counts deferred: $error');
       }

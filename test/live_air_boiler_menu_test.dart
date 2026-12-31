@@ -1,0 +1,630 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_cache/flutter_map_cache.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/boiler_house_models.dart';
+import 'package:teploservice_flutter/models/heating_network_models.dart';
+import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/location_directory.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/providers/app_update_provider.dart';
+import 'package:teploservice_flutter/providers/cached_tile_provider.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/incident_providers.dart';
+import 'package:teploservice_flutter/providers/map_providers.dart';
+import 'package:teploservice_flutter/providers/map_tile_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
+import 'package:teploservice_flutter/providers/pending_count_provider.dart';
+import 'package:teploservice_flutter/providers/user_presence_provider.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/screens/map_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/boiler_house_service.dart';
+import 'package:teploservice_flutter/services/chat_read_service.dart';
+import 'package:teploservice_flutter/services/incident_schedule_manager.dart';
+import 'package:teploservice_flutter/services/location_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/server_reachability_service.dart';
+import 'package:teploservice_flutter/services/sync_worker.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/utils/error_message_mapper.dart';
+import 'package:teploservice_flutter/utils/offline_write.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
+import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
+import 'package:teploservice_flutter/widgets/house_form_dialog.dart';
+import 'package:teploservice_flutter/widgets/map_house_rows.dart';
+
+import 'support/action_rights.dart';
+
+const _address = 'Учебная котельная 42';
+const _read = {PermissionKey.boilerHouseRead};
+const _edit = {..._read, PermissionKey.boilerHouseUpdate};
+const _delete = {..._read, PermissionKey.boilerHouseDelete};
+const _all = {..._edit, PermissionKey.boilerHouseDelete};
+final _house = SavedLocationResponse(
+  id: 8,
+  name: 'Учебная, 8',
+  latitude: 42.986,
+  longitude: 47.507,
+  boilerHouseId: 42,
+  createdAt: '2026-01-01',
+);
+
+class _Map extends MapData {
+  @override
+  MapDataState build() => MapDataState(
+    locations: [
+      if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead)) _house,
+    ],
+    boilerHouses: [
+      BoilerHouseResponse(
+        id: 42,
+        address: _address,
+        latitude: 42.985,
+        longitude: 47.505,
+        createdAt: '2026-01-01',
+      ),
+    ],
+  );
+}
+
+class _Boilers extends Fake implements BoilerHouseService {
+  final deleted = <int>[];
+  Future<void> Function()? beforeWrite;
+  String? saved;
+
+  @override
+  Future<BoilerHouseResponse> updateBoilerHouse(
+    int id,
+    BoilerHouseUpdate update, {
+    String? ifUnmodifiedSince,
+    String? idempotencyKey,
+  }) async {
+    await beforeWrite?.call();
+    saved = update.address;
+    return BoilerHouseResponse(
+      id: id,
+      address: saved!,
+      latitude: 42.985,
+      longitude: 47.505,
+      createdAt: '2026-01-01',
+    );
+  }
+
+  @override
+  Future<void> deleteBoilerHouse(int id, {String? idempotencyKey}) async {
+    await beforeWrite?.call();
+    deleted.add(id);
+  }
+
+  @override
+  Future<List<PhotoInfo>> getBoilerHousePhotos(int boilerHouseId) async => [];
+}
+
+class _Unread extends UnreadCountsNotifier {
+  @override
+  Map<int, int> build() => const {};
+  @override
+  Future<void> fetchAll() async {}
+}
+
+class _Users extends UsersNotifier {
+  @override
+  UsersState build() => UsersState();
+}
+
+class _Schedule extends Fake implements IncidentScheduleManager {}
+
+class _Locations extends Fake implements LocationService {
+  String? saved;
+
+  @override
+  Future<SavedLocationResponse> updateSavedLocation(
+    int id,
+    SavedLocationUpdate update, {
+    String? ifUnmodifiedSince,
+    String? idempotencyKey,
+  }) async {
+    saved = update.name;
+    return SavedLocationResponse.fromJson({..._house.toJson(), 'name': saved});
+  }
+}
+
+class _Repository extends Fake implements SyncRepository {
+  String? queued;
+
+  @override
+  Future<void> saveLocationEditOffline({
+    required SavedLocationResponse local,
+    required Map<String, dynamic> payload,
+    required String? baseVersion,
+  }) async {
+    queued = local.name;
+  }
+
+  @override
+  Future<void> enqueueChange({
+    required String entityType,
+    int? entityId,
+    required String actionType,
+    required Map<String, dynamic> payload,
+    int? priority,
+    String? baseVersion,
+  }) async {
+    queued = payload['name'] as String;
+  }
+
+  @override
+  Future<void> upsertBoilerHouses(List<BoilerHouseResponse> boilerHouses) async {}
+}
+
+// Пока локальная карта ждёт применения событий, страница домов и итоги
+// уже могут получить ответ сервера. Для последнего дома ключ котельной исчезает.
+class _Directory extends _Repository {
+  final updates = StreamController<LocationDirectory>.broadcast();
+  final boilers = StreamController<List<BoilerHouseResponse>>.broadcast();
+  final points = StreamController<List<SavedLocationResponse>>.broadcast();
+  LocationDirectory cached = const LocationDirectory(6000, {});
+  String? serverName;
+  int version = 0;
+  int countRequests = 0;
+  bool supersedeOnce = false;
+
+  Object response(RequestOptions req) {
+    if (req.path == '/locations/') {
+      return [
+        if (serverName != null) {..._house.toJson(), 'name': serverName},
+      ];
+    }
+    if (req.path == '/locations/count') {
+      if (req.queryParameters['with_boiler_counts'] != true) return {'house_kind_counts': {}};
+      countRequests++;
+      if (supersedeOnce) {
+        version++;
+        supersedeOnce = false;
+      }
+      return {
+        'supports_map_only': true,
+        'count': serverName == null ? 6000 : 6001,
+        'active_count': serverName == null ? 6000 : 6001,
+        'boiler_counts': {if (serverName != null) '42': 1},
+      };
+    }
+    return [];
+  }
+
+  BoilerHouseResponse boiler(String address) => BoilerHouseResponse(
+    id: 42,
+    address: address,
+    latitude: 42.985,
+    longitude: 47.505,
+    createdAt: '2026-01-01',
+  );
+
+  @override
+  Stream<List<BoilerHouseResponse>> watchAllBoilerHouses() async* {
+    yield [boiler(_address)];
+    yield* boilers.stream;
+  }
+
+  @override
+  Stream<List<SavedLocationResponse>> watchAllLocations({bool forMap = false}) => points.stream;
+  @override
+  Stream<List<NetworkNodeModel>> watchActiveNetworkNodes() => const Stream.empty();
+  @override
+  Stream<List<PipeSegmentModel>> watchActivePipeSegments() => const Stream.empty();
+  @override
+  Stream<LocationDirectory?> watchMapDirectory() async* {
+    yield cached;
+    yield* updates.stream;
+  }
+
+  @override
+  Future<void> saveMapDirectory(LocationDirectory? directory) async {
+    updates.add(cached = directory!);
+  }
+
+  @override
+  int snapshotVersion(String scope) => version;
+  @override
+  Future<bool> applySnapshotIfCurrent(String scope, int version, Future<void> Function() apply) async {
+    if (version != this.version) return false;
+    await apply();
+    return true;
+  }
+}
+
+Future<_Boilers> _open(
+  WidgetTester tester,
+  ActionRights rights, {
+  bool wide = true,
+  bool offline = false,
+  bool canEditOffline = false,
+  int Function()? session,
+  _Locations? locations,
+  _Repository? repo,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = wide ? const Size(1280, 900) : const Size(393, 808);
+  addTearDown(tester.view.reset);
+  final tiles = CachedTileProviderManager.instance.tileProvider as CachedTileProvider;
+  final blank = InterceptorsWrapper(
+    onRequest: (req, handler) => handler.resolve(
+      Response<List<int>>(requestOptions: req, data: TileProvider.transparentImage, statusCode: 200),
+    ),
+  );
+  tiles.dio.interceptors.add(blank);
+  addTearDown(() => tiles.dio.interceptors.remove(blank));
+  final dio = Dio()
+    ..interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (req, handler) => handler.resolve(
+          Response(requestOptions: req, data: repo is _Directory ? repo.response(req) : [], statusCode: 200),
+        ),
+      ),
+    );
+  addTearDown(dio.close);
+  final boilers = _Boilers();
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        dioProvider.overrideWithValue(dio),
+        if (session != null) tenantSessionProvider.overrideWith((_) => session()),
+        syncRepositoryProvider.overrideWithValue(repo ?? _Repository()),
+        if (repo is! _Directory) locationServiceProvider.overrideWithValue(locations ?? _Locations()),
+        boilerHouseServiceProvider.overrideWithValue(boilers),
+        serverReachabilityProvider.overrideWithBuild((_, _) => ServerReachability.unreachable),
+        isOfflineProvider.overrideWithValue(offline),
+        canEditOfflineProvider.overrideWithValue(canEditOffline),
+        resolvedMapTileSourceProvider.overrideWithValue(
+          const MapTileConfig(urlTemplate: 'https://example.invalid/{z}/{x}/{y}.png'),
+        ),
+        currentOrganizationFunctionProvider.overrideWithBuild((_, _) => OrganizationFunction.both),
+        if (repo is! _Directory)
+          mapDataProvider.overrideWith(_Map.new)
+        else
+          mapHasGisPairsProvider.overrideWithValue(true),
+        appUpdateVersionProvider.overrideWithValue(null),
+        unreadCountsProvider.overrideWith(_Unread.new),
+        permissionStateProvider.overrideWith(() => rights),
+        usersWithPresenceProvider.overrideWith(_Users.new),
+        usersMapProvider.overrideWithValue(const AsyncData({})),
+        boilerPhotosProvider.overrideWith((ref, id) => Stream.value(const [])),
+        housePhotosProvider.overrideWith((ref, id) => Stream.value(const [])),
+        incidentScheduleManagerProvider.overrideWithValue(_Schedule()),
+        allIncidentsProvider.overrideWith((ref) => Stream.value(const <IncidentResponse>[])),
+        pendingCountsProvider.overrideWith((ref) => Stream.value(const PendingCounts())),
+        syncActivityProvider.overrideWith((ref) => Stream.value(const SyncActivity(isSyncing: false))),
+      ],
+      child: MaterialApp(
+        theme: AppTheme.lightTheme.copyWith(
+          textTheme: AppTheme.lightTheme.textTheme.apply(fontFamily: 'Roboto'),
+        ),
+        home: const MapScreen(),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  expect(find.text(_address), findsOneWidget);
+  return boilers;
+}
+
+Future<void> _menu(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Действия'));
+  await tester.pumpAndSettle();
+  expect(find.text('Открыть дома'), findsOneWidget);
+  expect(find.text('Показать на карте'), findsOneWidget);
+}
+
+Future<void> _rename(WidgetTester tester, String oldName, String name) async {
+  final field = find.byWidgetPredicate((w) => w is EditableText && w.controller.text == oldName);
+  await tester.enterText(field, name);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Сохранить'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _onlyMessage(WidgetTester tester, String expected) async {
+  expect(find.text(expected), findsOneWidget);
+  // Диалог и карта используют один ScaffoldMessenger. Второе сообщение
+  // показывается только после исчезновения первого.
+  ScaffoldMessenger.of(tester.element(find.byType(MapScreen))).hideCurrentSnackBar();
+  await tester.pumpAndSettle();
+  expect(find.text('Дом успешно обновлен'), findsNothing);
+  expect(find.text('Котельная успешно обновлена'), findsNothing);
+  expect(find.byType(SnackBar), findsNothing);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    await (FontLoader('Roboto')
+          ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
+          ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf')))
+        .load();
+  });
+
+  for (final early in [true, false]) {
+    final mode = early ? 'пока обновляется локальная карта' : 'при смене версии во время запроса';
+    testWidgets('Счётчик последнего дома котельной $mode', (tester) async {
+      final directory = _Directory();
+      addTearDown(directory.updates.close);
+      addTearDown(directory.boilers.close);
+      addTearDown(directory.points.close);
+      final rights = ActionRights({..._read, PermissionKey.savedLocationRead});
+      await _open(tester, rights, wide: false, repo: directory);
+      final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+      final bus = scope.read(realtimeEventBusProvider);
+      final sheet = tester.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+      sheet.controller!.jumpTo(sheet.maxChildSize);
+      await tester.pumpAndSettle();
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      await tester.tap(find.text(_address));
+      await tester.pumpAndSettle();
+
+      RealtimeDomainEvent point() => RealtimeDomainEvent(
+        entityType: 'saved_location',
+        action: RealtimeAction.reload,
+        rawAction: 'reload',
+        changes: const {'point_reload': true},
+        affectedIds: [_house.id],
+        receivedAt: DateTime.now(),
+      );
+      directory.serverName = _house.name;
+      directory.points.add([_house]);
+      for (var i = 0; i < 12; i++) {
+        bus.publish(point());
+      }
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(_house.name, findRichText: true), findsOneWidget);
+      expect(find.text('Карточек: 1'), findsOneWidget);
+      expect(directory.countRequests, 1);
+      directory.serverName = 'Учебная, 8А';
+      bus.publish(point());
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Учебная, 8А', findRichText: true), findsOneWidget);
+      directory.boilers.add([directory.boiler('Новая котельная')]);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Новая котельная'), findsWidgets);
+      final requests = directory.countRequests;
+      expect(requests, 2);
+      directory.serverName = null;
+      directory.supersedeOnce = !early;
+      final deleted = point();
+      if (early) {
+        bus.publishForRemoteReaders(deleted);
+      } else {
+        bus.publish(deleted);
+      }
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Учебная, 8А', findRichText: true), findsNothing);
+      expect(find.text('Карточек: 1'), findsNothing);
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      await tester.tap(find.byTooltip('К списку котельных'));
+      await tester.pumpAndSettle();
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      final map = scope.read(mapDataProvider);
+      expect(map.locations.single.id, _house.id);
+      expect(BoilerHouseMetrics.fromMapData(map.boilerHouses.single, map).housesCount, 0);
+      directory.points.add([]);
+      if (early) bus.publish(deleted, includeRemoteReaders: false);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      expect(directory.countRequests - requests, early ? 1 : 2);
+    });
+  }
+
+  testWidgets('Котельная на широкой карте. Читатель не видит правку и удаление', (tester) async {
+    await _open(tester, ActionRights(_read));
+    await _menu(tester);
+    expect(find.text('Редактировать'), findsNothing);
+    expect(find.text('Удалить'), findsNothing);
+  });
+
+  testWidgets('Свайп котельной на iPhone учитывает изменение прав', (tester) async {
+    final rights = ActionRights({..._read, PermissionKey.incidentRead});
+    await _open(tester, rights, wide: false);
+    await tester.drag(find.text(_address), const Offset(-210, 0));
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey('bh_42'));
+    expect(find.descendant(of: row, matching: find.text('Инциденты')), findsOneWidget);
+    expect(find.text('Удалить'), findsNothing);
+    expect(find.text('Редакт.'), findsNothing);
+    rights.change(_read);
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    for (final (grants, action, forbidden) in [
+      (_edit, 'Редакт.', 'Удалить'),
+      (_delete, 'Удалить', 'Редакт.'),
+    ]) {
+      rights.change(grants);
+      await tester.pumpAndSettle();
+      await tester.drag(find.text(_address), const Offset(-210, 0));
+      await tester.pumpAndSettle();
+      expect(find.text(action), findsOneWidget);
+      expect(find.text(forbidden), findsNothing);
+      rights.change(_read);
+      await tester.pumpAndSettle();
+      expect(row, findsNothing);
+    }
+  });
+
+  for (final action in ['Редактировать', 'Удалить']) {
+    testWidgets('Открытое меню котельной. «$action» блокируется при отзыве права', (tester) async {
+      final rights = ActionRights(_all);
+      await _open(tester, rights);
+      await _menu(tester);
+      expect(find.text(action), findsOneWidget);
+      rights.change(action == 'Удалить' ? _edit : _delete);
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+      expect(find.byType(BoilerHouseFormDialog), findsNothing);
+      expect(find.text('Удалить котельную?'), findsNothing);
+      await _menu(tester);
+      expect(find.text(action), findsNothing);
+      expect(find.text(action == 'Удалить' ? 'Редактировать' : 'Удалить'), findsOneWidget);
+    });
+  }
+
+  testWidgets('Подтверждение удаления котельной требует действующего права', (tester) async {
+    final rights = ActionRights(_delete);
+    final boilers = await _open(tester, rights);
+    for (final revoke in [true, false]) {
+      rights.change(_delete);
+      await tester.pumpAndSettle();
+      await _menu(tester);
+      await tester.tap(find.text('Удалить'));
+      await tester.pumpAndSettle();
+      expect(find.text('Удалить котельную?'), findsOneWidget);
+      if (revoke) rights.change(_read);
+      await tester.tap(find.text('Удалить').last);
+      await tester.pumpAndSettle();
+      expect(boilers.deleted, revoke ? isEmpty : [42]);
+    }
+  });
+
+  testWidgets('Редактор с правом изменения может открыть форму котельной', (tester) async {
+    await _open(tester, ActionRights(_edit));
+    await _menu(tester);
+    await tester.tap(find.text('Редактировать'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BoilerHouseFormDialog), findsOneWidget);
+  });
+
+  for (final scenario in [
+    'отзыв',
+    'офлайн',
+    'отзыв при сбое',
+    'новая сессия при сбое',
+    '403',
+    'удаление 403',
+  ]) {
+    testWidgets('Доступ котельной. $scenario', (tester) async {
+      final rights = ActionRights(_all);
+      final repo = _Repository();
+      var session = 1;
+      final service = await _open(
+        tester,
+        rights,
+        repo: repo,
+        session: () => session,
+        canEditOffline: true,
+        offline: scenario == 'офлайн',
+      );
+      final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+      final deleting = scenario == 'удаление 403';
+      final forbidden = scenario.endsWith('403');
+      final interrupted = scenario.endsWith('при сбое');
+      final signal = Completer<void>();
+      final req = RequestOptions(path: '/boiler-houses/42');
+      var calls = 0;
+      service.beforeWrite = () async {
+        calls++;
+        if (forbidden) {
+          throw DioException.badResponse(
+            statusCode: 403,
+            requestOptions: req,
+            response: Response(requestOptions: req, statusCode: 403, data: {'detail': 'permission_denied'}),
+          );
+        }
+        if (interrupted) {
+          await signal.future;
+          throw DioException.connectionError(requestOptions: req, reason: 'connection refused');
+        }
+      };
+      await _menu(tester);
+      await tester.tap(find.text(deleting ? 'Удалить' : 'Редактировать'));
+      await tester.pumpAndSettle();
+      if (!deleting) expect(find.byType(BoilerHouseFormDialog), findsOneWidget);
+      if (!interrupted && !forbidden) rights.change(_read);
+      await tester.tap(find.text(deleting ? 'Удалить' : 'Сохранить').last);
+      await tester.pump();
+      if (interrupted) {
+        expect(calls, 1);
+        if (scenario.startsWith('новая')) {
+          session++;
+          scope.invalidate(tenantSessionProvider);
+        } else {
+          rights.change(_read);
+        }
+        signal.complete();
+      }
+      await tester.pumpAndSettle();
+      expect(calls, interrupted || forbidden ? 1 : 0);
+      expect(repo.queued, isNull);
+      expect(service.saved, isNull);
+      expect(service.deleted, isEmpty);
+      expect(find.textContaining('DioException'), findsNothing);
+      expect(find.text(ErrorMessageMapper.authOrForbidden), findsOneWidget);
+      if (!deleting) expect(find.byType(BoilerHouseFormDialog), findsOneWidget);
+    });
+  }
+
+  for (final queued in [true, false]) {
+    final mode = queued ? 'очередь' : 'подтверждение сервера';
+    testWidgets('Карта → котельная → карточка дома → правка онлайн. Только $mode', (tester) async {
+      final repo = _Repository();
+      final locations = _Locations();
+      final rights = ActionRights({
+        ..._read,
+        PermissionKey.savedLocationRead,
+        PermissionKey.savedLocationUpdate,
+      });
+      await _open(tester, rights, repo: repo, locations: locations, canEditOffline: queued);
+      await tester.tap(find.text(_address));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining(_house.name, findRichText: true).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Действия').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'Редактировать дом'));
+      await tester.pumpAndSettle();
+      expect(find.byType(HouseFormDialog), findsOneWidget);
+      const name = 'Учебная, 8А';
+      await _rename(tester, _house.name, name);
+      expect(find.byType(HouseFormDialog), findsNothing);
+      expect(repo.queued, queued ? name : null);
+      expect(locations.saved, queued ? null : name);
+      await _onlyMessage(tester, queued ? offlineSavedMessage : 'Дом успешно обновлен');
+    });
+
+    testWidgets('Правка котельной с карты. Только $mode', (tester) async {
+      final repo = _Repository();
+      final boilers = await _open(
+        tester,
+        ActionRights(_edit),
+        repo: repo,
+        offline: queued,
+        canEditOffline: true,
+      );
+      await _menu(tester);
+      await tester.tap(find.text('Редактировать'));
+      await tester.pumpAndSettle();
+      const name = 'Обновлённая котельная';
+      await _rename(tester, _address, name);
+      expect(find.byType(BoilerHouseFormDialog), findsNothing);
+      expect(repo.queued, queued ? name : null);
+      expect(boilers.saved, queued ? null : name);
+      await _onlyMessage(
+        tester,
+        queued ? 'Сохранено локально. Синхронизация при восстановлении сети.' : 'Котельная успешно обновлена',
+      );
+    });
+  }
+}

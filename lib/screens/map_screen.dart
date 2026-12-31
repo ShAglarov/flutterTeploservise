@@ -61,6 +61,7 @@ import '../utils/app_theme.dart';
 import '../utils/boiler_hover_scope.dart';
 import '../utils/compact_house_address.dart';
 import '../utils/constants.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
 import '../utils/incident_service_impact.dart';
@@ -114,6 +115,24 @@ class MapScreenState extends ConsumerState<MapScreen>
   late final _houseScope = ref.read(houseSessionProvider);
   bool get _sameHouseSession => mounted && _houseScope == ref.read(houseSessionProvider);
   HouseActions get _houseActions => _sameHouseSession ? ref.read(houseActionsProvider) : noHouseActions;
+
+  bool _canCreateBoiler() => _sameHouseSession &&
+      ref.read(currentOrganizationFunctionProvider).hasRso &&
+      ref.read(permissionStateProvider).allowsAction(PermissionKey.boilerHouseCreate);
+
+  // Меню и подтверждение могут оставаться открытыми после изменения прав.
+  // Повторно читаем их при выборе действия и перед отправкой удаления.
+  ({bool edit, bool delete}) get _boilerActions {
+    if (!_sameHouseSession || !ref.read(currentOrganizationFunctionProvider).hasRso) {
+      return (edit: false, delete: false);
+    }
+    final rights = ref.read(permissionStateProvider);
+    final read = rights.hasPermission(PermissionKey.boilerHouseRead);
+    return (
+      edit: read && rights.allowsAction(PermissionKey.boilerHouseUpdate),
+      delete: read && rights.allowsAction(PermissionKey.boilerHouseDelete),
+    );
+  }
 
   bool _allowNewHouse() {
     if (!_sameHouseSession) return false;
@@ -1172,7 +1191,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
 
     if (linkedHouses.isEmpty) {
-      if ((rawData.directory?.boilerCounts[bh.id] ?? 0) > 0) {
+      if ((rawData.directory?.countForBoiler(bh.id) ?? 0) > 0) {
         _expandSheet();
         return;
       }
@@ -2190,6 +2209,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       builder: (context) => BoilerHouseFormDialog(
         position: centroid,
         initialAdditionalData: initialAdditional,
+        canSave: _canCreateBoiler,
       ),
     );
     if (result != null) {
@@ -3289,7 +3309,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       }
       final result = await showDialog<BoilerHouseResponse>(
         context: context,
-        builder: (context) => BoilerHouseFormDialog(position: point),
+        builder: (context) => BoilerHouseFormDialog(position: point, canSave: _canCreateBoiler),
       );
       
       if (result != null) {
@@ -7076,10 +7096,12 @@ class MapScreenState extends ConsumerState<MapScreen>
     BoilerHouseResponse bh, {
     required bool isWide,
   }) {
+    final actions = _boilerActions;
+    final canReadIncidents = ref.watch(canReadIncidentsProvider);
     final activeIncidents = _activeIncidentsForBoilerHouse(data, bh.id);
     final incidentCount = activeIncidents.length;
     final hasIncident = incidentCount > 0;
-    final houseCount = data.directory?.boilerCounts[bh.id] ??
+    final houseCount = data.directory?.countForBoiler(bh.id) ??
         data.locations.where((loc) => loc.boilerHouseId == bh.id).length;
     final statusColor = hasIncident
         ? _statusColorForIncidents(
@@ -7216,7 +7238,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                               ],
                             ),
                           ),
-                          if (ref.read(canReadIncidentsProvider)) PopupMenuItem(
+                          if (canReadIncidents) PopupMenuItem(
                             value: 'incidents',
                             child: Row(
                               children: [
@@ -7232,7 +7254,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                               ],
                             ),
                           ),
-                          PopupMenuItem(
+                          if (actions.edit) PopupMenuItem(
                             value: 'edit',
                             child: Row(
                               children: [
@@ -7246,7 +7268,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                               ],
                             ),
                           ),
-                          PopupMenuItem(
+                          if (actions.delete) PopupMenuItem(
                             value: 'delete',
                             child: Row(
                               children: [
@@ -7354,15 +7376,16 @@ class MapScreenState extends ConsumerState<MapScreen>
       ),
     );
 
-    if (isWide) return card;
+    final count = (actions.delete ? 1 : 0) + (actions.edit ? 1 : 0) + (canReadIncidents ? 1 : 0);
+    if (isWide || count == 0) return card;
 
     return Slidable(
       key: ValueKey('bh_${bh.id}'),
       endActionPane: ActionPane(
         motion: const ScrollMotion(),
-        extentRatio: 0.65,
+        extentRatio: switch (count) { 1 => .3, 2 => .5, _ => .65 },
         children: [
-          CustomSlidableAction(
+          if (actions.delete) CustomSlidableAction(
             onPressed: (_) => _deleteBoilerHouse(bh),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -7393,7 +7416,7 @@ class MapScreenState extends ConsumerState<MapScreen>
               ],
             ),
           ),
-          CustomSlidableAction(
+          if (actions.edit) CustomSlidableAction(
             onPressed: (_) => _editBoilerHouse(bh),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -7424,7 +7447,7 @@ class MapScreenState extends ConsumerState<MapScreen>
               ],
             ),
           ),
-          if (ref.read(canReadIncidentsProvider)) CustomSlidableAction(
+          if (canReadIncidents) CustomSlidableAction(
             onPressed: (_) => _showBoilerHouseIncidents(bh),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -7934,7 +7957,7 @@ class MapScreenState extends ConsumerState<MapScreen>
         ? directory
         : ref.watch(matchingHouseCountsProvider((query: query, kind: kind))).asData?.value;
     if (totals == null) return null;
-    return boilerId == null ? totals.activeCount : totals.boilerCounts[boilerId] ?? 0;
+    return boilerId == null ? totals.activeCount : totals.countForBoiler(boilerId);
   }
 
   // The boiler header describes its houses, independent of the address text.
@@ -8200,6 +8223,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _deleteBoilerHouse(BoilerHouseResponse bh) async {
+    if (!_boilerActions.delete) return;
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
       if (mounted) {
@@ -8226,15 +8250,19 @@ class MapScreenState extends ConsumerState<MapScreen>
       icon: Icons.delete_outline_rounded,
     );
     
-    if (confirm && mounted) {
+    if (confirm && _boilerActions.delete) {
+      if (ref.read(isOfflineProvider)) {
+        _showOnlineOnly('Удаление котельной');
+        return;
+      }
       try {
         await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id);
-        if (mounted) {
+        if (mounted && _sameHouseSession) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Котельная удалена')));
         }
       } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка удаления: $e')));
+        if (mounted && _sameHouseSession) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ErrorMessageMapper.map(e))));
         }
       }
     }
@@ -8249,19 +8277,16 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _editBoilerHouse(BoilerHouseResponse bh) async {
-    final result = await showDialog<BoilerHouseResponse>(
+    if (!_boilerActions.edit) return;
+    await showDialog<BoilerHouseResponse>(
       context: context,
       builder: (context) => BoilerHouseFormDialog(
         position: LatLng(bh.latitude, bh.longitude),
         initialBoilerHouse: bh,
+        canSave: () => _boilerActions.edit,
+        showEditConfirmation: true,
       ),
     );
-    
-    if (result != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Котельная успешно обновлена')),
-      );
-    }
   }
 
   void _showBoilerHouseIncidents(BoilerHouseResponse bh) {
@@ -8400,20 +8425,15 @@ class MapScreenState extends ConsumerState<MapScreen>
 
   Future<void> _editLocation(SavedLocationResponse loc) async {
     if (!_houseActions.edit) return;
-    final result = await showDialog<SavedLocationResponse>(
+    await showDialog<SavedLocationResponse>(
       context: context,
       builder: (context) => HouseFormDialog(
         position: LatLng(loc.latitude, loc.longitude),
         boilerHouseId: loc.boilerHouseId ?? 0,
         initialLocation: loc,
+        showEditConfirmation: true,
       ),
     );
-    
-    if (result != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Дом успешно обновлен')),
-      );
-    }
   }
 
   void _showLocationIncidents(SavedLocationResponse loc) {
