@@ -15,6 +15,7 @@ import '../services/boiler_house_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/building_form_data.dart';
 import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
@@ -30,6 +31,7 @@ class BoilerHouseFormDialog extends ConsumerStatefulWidget {
   final BoilerHouseResponse? initialBoilerHouse;
   final Map<String, dynamic>? initialAdditionalData;
   final bool showEditConfirmation;
+  final bool Function()? canSave;
 
   const BoilerHouseFormDialog({
     super.key,
@@ -37,6 +39,7 @@ class BoilerHouseFormDialog extends ConsumerStatefulWidget {
     this.initialBoilerHouse,
     this.initialAdditionalData,
     this.showEditConfirmation = false,
+    this.canSave,
   });
 
   @override
@@ -54,6 +57,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
   String? _selectedSiteManager;
   int? _selectedSiteManagerId;
   bool _isSaving = false;
+  String? _saveError;
   /// Снимок полей на момент открытия — см. `_snapshot`.
   String _initialSnapshot = '';
   int _totalBoilersCount = 1;
@@ -415,8 +419,15 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
     super.dispose();
   }
 
+  bool _checkAccess() {
+    if (!mounted) return false;
+    if (widget.canSave?.call() != false) return true;
+    setState(() => _saveError = ErrorMessageMapper.authOrForbidden);
+    return false;
+  }
+
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (_isSaving || !_checkAccess() || !_formKey.currentState!.validate()) return;
 
     final isOffline = ref.read(isOfflineProvider);
     final canWrite = ref.read(writeAccessProvider);
@@ -452,7 +463,10 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
       return;
     }
 
-    setState(() => _isSaving = true);
+    setState(() {
+      _isSaving = true;
+      _saveError = null;
+    });
 
     try {
       final isEditing = widget.initialBoilerHouse != null;
@@ -494,7 +508,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
             result = await ref.read(boilerHouseServiceProvider).createBoilerHouse(boilerHouse);
           }
 
-          if (mounted) {
+          if (mounted && _checkAccess()) {
             if (isEditing && widget.showEditConfirmation) {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Котельная успешно обновлена')),
@@ -503,6 +517,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
             Navigator.of(context).pop(result);
           }
         } catch (e) {
+          // За время запроса могли смениться организация, сотрудник или права.
+          if (!_checkAccess()) return;
           if (!ref.read(canEditOfflineProvider) || !wasNotDelivered(e)) rethrow;
           saveOffline = true;
         }
@@ -530,6 +546,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           // Версия, поверх которой правим: чужая правка за это время → 409.
           baseVersion: _conflictCtrl?.baseVersion ?? widget.initialBoilerHouse?.updatedAt,
         );
+        if (!_checkAccess()) return;
 
         // Также обновляем локальный кэш в Drift если это update
         if (isEditing) {
@@ -552,7 +569,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           ]);
         }
 
-        if (mounted) {
+        if (mounted && _checkAccess()) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: const Text('Сохранено локально. Синхронизация при восстановлении сети.'),
@@ -563,14 +580,11 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
         }
       }
     } catch (e) {
+      if (!_checkAccess()) return;
       if (_conflictCtrl?.handleHttpConflict(e) == true) {
         return;
       }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Ошибка сохранения: $e')),
-        );
-      }
+      setState(() => _saveError = ErrorMessageMapper.map(e));
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -601,6 +615,11 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
         children: [
           _buildHeader(),
           Divider(height: 0.75, thickness: 0.75, color: AppTheme.glassBorder(context)),
+          if (_saveError case final error?)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Text(error, style: TextStyle(color: AppTheme.red(context))),
+            ),
           Flexible(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),

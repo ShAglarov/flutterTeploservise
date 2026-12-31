@@ -35,6 +35,7 @@ import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/utils/error_message_mapper.dart';
 import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
@@ -77,6 +78,7 @@ class _Map extends MapData {
 
 class _Boilers extends Fake implements BoilerHouseService {
   final deleted = <int>[];
+  Future<void> Function()? beforeWrite;
   String? saved;
 
   @override
@@ -86,6 +88,7 @@ class _Boilers extends Fake implements BoilerHouseService {
     String? ifUnmodifiedSince,
     String? idempotencyKey,
   }) async {
+    await beforeWrite?.call();
     saved = update.address;
     return BoilerHouseResponse(
       id: id,
@@ -97,7 +100,10 @@ class _Boilers extends Fake implements BoilerHouseService {
   }
 
   @override
-  Future<void> deleteBoilerHouse(int id, {String? idempotencyKey}) async => deleted.add(id);
+  Future<void> deleteBoilerHouse(int id, {String? idempotencyKey}) async {
+    await beforeWrite?.call();
+    deleted.add(id);
+  }
 
   @override
   Future<List<PhotoInfo>> getBoilerHousePhotos(int boilerHouseId) async => [];
@@ -242,6 +248,7 @@ Future<_Boilers> _open(
   bool wide = true,
   bool offline = false,
   bool canEditOffline = false,
+  int Function()? session,
   _Locations? locations,
   _Repository? repo,
 }) async {
@@ -270,6 +277,7 @@ Future<_Boilers> _open(
     ProviderScope(
       overrides: [
         dioProvider.overrideWithValue(dio),
+        if (session != null) tenantSessionProvider.overrideWith((_) => session()),
         syncRepositoryProvider.overrideWithValue(repo ?? _Repository()),
         if (repo is! _Directory) locationServiceProvider.overrideWithValue(locations ?? _Locations()),
         boilerHouseServiceProvider.overrideWithValue(boilers),
@@ -498,6 +506,75 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(BoilerHouseFormDialog), findsOneWidget);
   });
+
+  for (final scenario in [
+    'отзыв',
+    'офлайн',
+    'отзыв при сбое',
+    'новая сессия при сбое',
+    '403',
+    'удаление 403',
+  ]) {
+    testWidgets('Доступ котельной. $scenario', (tester) async {
+      final rights = ActionRights(_all);
+      final repo = _Repository();
+      var session = 1;
+      final service = await _open(
+        tester,
+        rights,
+        repo: repo,
+        session: () => session,
+        canEditOffline: true,
+        offline: scenario == 'офлайн',
+      );
+      final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+      final deleting = scenario == 'удаление 403';
+      final forbidden = scenario.endsWith('403');
+      final interrupted = scenario.endsWith('при сбое');
+      final signal = Completer<void>();
+      final req = RequestOptions(path: '/boiler-houses/42');
+      var calls = 0;
+      service.beforeWrite = () async {
+        calls++;
+        if (forbidden) {
+          throw DioException.badResponse(
+            statusCode: 403,
+            requestOptions: req,
+            response: Response(requestOptions: req, statusCode: 403, data: {'detail': 'permission_denied'}),
+          );
+        }
+        if (interrupted) {
+          await signal.future;
+          throw DioException.connectionError(requestOptions: req, reason: 'connection refused');
+        }
+      };
+      await _menu(tester);
+      await tester.tap(find.text(deleting ? 'Удалить' : 'Редактировать'));
+      await tester.pumpAndSettle();
+      if (!deleting) expect(find.byType(BoilerHouseFormDialog), findsOneWidget);
+      if (!interrupted && !forbidden) rights.change(_read);
+      await tester.tap(find.text(deleting ? 'Удалить' : 'Сохранить').last);
+      await tester.pump();
+      if (interrupted) {
+        expect(calls, 1);
+        if (scenario.startsWith('новая')) {
+          session++;
+          scope.invalidate(tenantSessionProvider);
+        } else {
+          rights.change(_read);
+        }
+        signal.complete();
+      }
+      await tester.pumpAndSettle();
+      expect(calls, interrupted || forbidden ? 1 : 0);
+      expect(repo.queued, isNull);
+      expect(service.saved, isNull);
+      expect(service.deleted, isEmpty);
+      expect(find.textContaining('DioException'), findsNothing);
+      expect(find.text(ErrorMessageMapper.authOrForbidden), findsOneWidget);
+      if (!deleting) expect(find.byType(BoilerHouseFormDialog), findsOneWidget);
+    });
+  }
 
   for (final queued in [true, false]) {
     final mode = queued ? 'очередь' : 'подтверждение сервера';

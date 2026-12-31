@@ -61,6 +61,7 @@ import '../utils/app_theme.dart';
 import '../utils/boiler_hover_scope.dart';
 import '../utils/compact_house_address.dart';
 import '../utils/constants.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
 import '../utils/incident_service_impact.dart';
@@ -114,6 +115,10 @@ class MapScreenState extends ConsumerState<MapScreen>
   late final _houseScope = ref.read(houseSessionProvider);
   bool get _sameHouseSession => mounted && _houseScope == ref.read(houseSessionProvider);
   HouseActions get _houseActions => _sameHouseSession ? ref.read(houseActionsProvider) : noHouseActions;
+
+  bool _canCreateBoiler() => _sameHouseSession &&
+      ref.read(currentOrganizationFunctionProvider).hasRso &&
+      ref.read(permissionStateProvider).allowsAction(PermissionKey.boilerHouseCreate);
 
   // Меню и подтверждение могут оставаться открытыми после изменения прав.
   // Повторно читаем их при выборе действия и перед отправкой удаления.
@@ -2204,6 +2209,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       builder: (context) => BoilerHouseFormDialog(
         position: centroid,
         initialAdditionalData: initialAdditional,
+        canSave: _canCreateBoiler,
       ),
     );
     if (result != null) {
@@ -3303,7 +3309,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       }
       final result = await showDialog<BoilerHouseResponse>(
         context: context,
-        builder: (context) => BoilerHouseFormDialog(position: point),
+        builder: (context) => BoilerHouseFormDialog(position: point, canSave: _canCreateBoiler),
       );
       
       if (result != null) {
@@ -8251,12 +8257,12 @@ class MapScreenState extends ConsumerState<MapScreen>
       }
       try {
         await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id);
-        if (mounted) {
+        if (mounted && _sameHouseSession) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Котельная удалена')));
         }
       } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка удаления: $e')));
+        if (mounted && _sameHouseSession) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ErrorMessageMapper.map(e))));
         }
       }
     }
@@ -8277,6 +8283,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       builder: (context) => BoilerHouseFormDialog(
         position: LatLng(bh.latitude, bh.longitude),
         initialBoilerHouse: bh,
+        canSave: () => _boilerActions.edit,
         showEditConfirmation: true,
       ),
     );
