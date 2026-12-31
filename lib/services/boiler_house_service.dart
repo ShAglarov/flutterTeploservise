@@ -84,20 +84,26 @@ class BoilerHouseService {
     );
   }
 
-  Future<BoilerHouseResponse> getBoilerHouse(int id, {bool requireServer = false, bool Function()? isCurrent}) async {
-    final version = _syncRepository.snapshotVersion('boiler_house');
-    final response = await _dio.get('/boiler-houses/$id');
-    final result = BoilerHouseResponse.fromJson(response.data);
-    if (result.id != id) throw const FormatException('Unexpected boiler_house id');
-    if (response.extra[offlineCacheExtraKey] == true) {
-      if (!requireServer) return result;
-      throw StateError('Offline response is not an authoritative snapshot');
-    }
-    await _syncRepository.applySnapshotIfCurrent('boiler_house', version, () async {
-      if (isCurrent?.call() != false) await _syncRepository.upsertBoilerHouses([result]);
-    });
-    return result;
-  }
+  Future<BoilerHouseResponse> getBoilerHouse(
+    int id, {
+    bool requireServer = false,
+    bool Function()? isCurrent,
+  }) => _syncRepository.readMapPoint<BoilerHouseResponse>(
+    'boiler_house',
+    id,
+    requireServer: requireServer,
+    isCurrent: isCurrent,
+    fetch: () async {
+      final response = await _dio.get(
+        '/boiler-houses/$id',
+        options: requireServer ? Options(extra: const {offlineNoStoreExtraKey: true}) : null,
+      );
+      final row = BoilerHouseResponse.fromJson(response.data);
+      if (row.id != id) throw const FormatException('Unexpected boiler_house id');
+      return (row: row, cached: response.extra[offlineCacheExtraKey] == true);
+    },
+    install: (row) => _syncRepository.upsertBoilerHouses([row]),
+  );
 
   Future<BoilerHouseResponse> createBoilerHouse(BoilerHouseCreate boilerHouse, {String? idempotencyKey}) async {
     final response = await _dio.post('/boiler-houses/', data: boilerHouse.toJson(),

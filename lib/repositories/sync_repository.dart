@@ -236,6 +236,77 @@ class SyncRepository {
     return true;
   });
 
+  /// A confirmed deletion also preserves conflicts until the outbox
+  /// resolves them. Positive updates follow the normal bulk upsert policy.
+  Future<bool> protectsMapPoint(String scope, int id, {bool deleting = false}) async {
+    final changes = _db.pendingChanges;
+    final query = _db.selectOnly(changes)
+      ..addColumns([changes.entityId])
+      ..where(changes.entityType.equals(scope) & changes.entityId.equals(id) &
+          (deleting
+              ? changes.syncStatus.isNotIn(const ['synced', 'resolved'])
+              : changes.syncStatus.isIn(isOfflineReplay ? const ['pending'] : const ['pending', 'syncing'])))
+      ..limit(1);
+    return await query.getSingleOrNull() != null;
+  }
+
+  // During map startup several live hints may share a directory version.
+  // Keep only in-flight IDs. Deleting a point cancels its old detail even if
+  // the row did not exist locally, without restarting the whole directory.
+  final _pointReads = <(String, int), Object>{};
+
+  Future<T> readMapPoint<T>(
+    String scope,
+    int id, {
+    required Future<({T row, bool cached})> Function() fetch,
+    required Future<void> Function(T) install,
+    required bool requireServer,
+    bool Function()? isCurrent,
+  }) async {
+    _ensureActive();
+    final version = snapshotVersion(scope);
+    final key = (scope, id);
+    final token = _pointReads[key] = Object();
+    bool ownsRead() => identical(_pointReads[key], token);
+    void check() {
+      _ensureActive();
+      if (!ownsRead() || snapshotVersion(scope) != version || isCurrent?.call() == false) {
+        throw SnapshotSuperseded(scope);
+      }
+    }
+
+    try {
+      final result = await fetch();
+      if (result.cached) {
+        if (requireServer) throw StateError('Offline response is not an authoritative snapshot');
+        return result.row;
+      }
+      try {
+        final applied = await applySnapshotIfCurrent(scope, version, () async {
+          check();
+          // A pending local edit is protected by the bulk upsert. Calling
+          // that a successful point install would suppress later replay.
+          if (requireServer && await protectsMapPoint(scope, id)) {
+            throw SnapshotSuperseded(scope);
+          }
+          await install(result.row);
+          check();
+        });
+        if (!applied) throw SnapshotSuperseded(scope);
+      } on SnapshotSuperseded {
+        // Ordinary detail callers may still display their own response.
+        if (requireServer) rethrow;
+      }
+      return result.row;
+    } catch (_) {
+      // A stale 403/404/410 must not become a fresh tombstone either.
+      if (requireServer) check();
+      rethrow;
+    } finally {
+      if (ownsRead()) _pointReads.remove(key);
+    }
+  }
+
   Future<T> transaction<T>(Future<T> Function() body) => _db.transaction(body);
 
   Future<Set<int>> pendingIds(String entityType) async {
@@ -3428,6 +3499,7 @@ class SyncRepository {
   }
 
   Future<void> deleteBoilerHouse(int backendId) async {
+    _pointReads.remove(('boiler_house', backendId));
     await (_db.delete(_db.boilerPhotos)..where((t) => t.boilerHouseId.equals(backendId))).go();
     await (_db.delete(_db.boilerHouses)..where((t) => t.backendId.equals(backendId))).go();
   }
@@ -3473,6 +3545,7 @@ class SyncRepository {
   }
 
   Future<void> deleteSavedLocation(int backendId) async {
+    _pointReads.remove(('saved_location', backendId));
     // Сначала удаляем связи из affected_houses, чтобы не было FK constraint error
     await (_db.delete(_db.affectedHouses)..where((t) => t.savedLocationId.equals(backendId))).go();
     // Затем удаляем фото дома
