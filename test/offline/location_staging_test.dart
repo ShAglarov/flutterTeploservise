@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/database/connection_native.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/location_directory.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
@@ -39,6 +41,12 @@ class _PausedStore extends OfflineCacheStore {
 }
 
 void main() {
+  group('memory', () => _stagingTests(native: false));
+  group('native WAL', () => _stagingTests(native: true));
+}
+
+void _stagingTests({required bool native}) {
+  Directory? root;
   late AppDatabase db;
   late SyncRepository repo;
   late _PausedStore store;
@@ -53,11 +61,14 @@ void main() {
 
   Future<void> cleanStage() async {
     expect(
-      await db
-          .customSelect(
-            "SELECT name FROM sqlite_temp_master WHERE name LIKE 'houses_%'",
-          )
-          .get(),
+      // TEMP is private to the writer connection.
+      await db.transaction(
+        () => db
+            .customSelect(
+              "SELECT name FROM sqlite_temp_master WHERE name LIKE 'houses_%'",
+            )
+            .get(),
+      ),
       isEmpty,
     );
     expect(
@@ -71,7 +82,12 @@ void main() {
   }
 
   setUp(() async {
-    db = AppDatabase.forTesting(NativeDatabase.memory());
+    if (native) root = await Directory.systemTemp.createTemp('pulse_staging_');
+    db = AppDatabase.forTesting(
+      native
+          ? openNativeCache(File('${root!.path}/staging.db'))
+          : NativeDatabase.memory(),
+    );
     repo = SyncRepository(db);
     store = _PausedStore(db);
     priority = RequestPriority();
@@ -122,6 +138,7 @@ void main() {
     priority.dispose();
     dio.close();
     await db.close();
+    await root?.delete(recursive: true);
   });
 
   test(

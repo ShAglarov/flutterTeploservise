@@ -1007,6 +1007,20 @@ class AppDatabase extends _$AppDatabase {
   /// в каталоге документов, который в тестовой среде недоступен.
   AppDatabase.forTesting(super.executor);
 
+  // Drift 2.31 открывает savepoint на текущем соединении, но присоединяет
+  // его уведомления к объекту, на котором вызван transaction(). Если это
+  // корневая БД, отдельный WAL-читатель перечитает старые строки до COMMIT
+  // и больше не получит сигнал. Запускаем savepoint от его реального родителя.
+  // При обновлении Drift проверять live_air_native_commit_test перед снятием.
+  @override
+  Future<T> transaction<T>(Future<T> Function() action, {bool requireNew = false}) {
+    // ignore: invalid_use_of_internal_member
+    final parent = resolvedEngine;
+    return identical(parent, this)
+        ? super.transaction(action, requireNew: requireNew)
+        : parent.transaction(action, requireNew: requireNew);
+  }
+
   @override
   // 15: добавлены индексы affected_houses_incident_id и
   // incident_photos_incident_id. Бамп нужен, чтобы уже установленные копии
