@@ -101,14 +101,15 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     super.dispose();
   }
 
-  bool get _active =>
+  bool get _canRefresh =>
       mounted &&
-      _current &&
       _foreground &&
       _gate.isBackgroundWorkAllowed &&
       ref.read(qrPaymentsProvider) == _api &&
       _api.canReview &&
       !ref.read(isOfflineProvider);
+
+  bool get _active => _current && _canRefresh;
 
   @override
   void didChangeDependencies() {
@@ -116,10 +117,18 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     final current = ModalRoute.isCurrentOf(context) != false;
     if (_current == current) return;
     _current = current;
-    if (current) {
-      _requestRefresh();
+    if (!current) {
+      // Keep outstanding work while another route covers this page. A late
+      // response is discarded and the same offset is loaded on return.
+      _generation++;
+      _fallback?.cancel();
+      if (_busy) _pendingOffset ??= _offset;
+    } else if (_history) {
+      // Opening a receipt does not change the decisions. Only catch up if
+      // a financial signal arrived or a previous GET was interrupted.
+      _resumeRefresh();
     } else {
-      _pause();
+      _requestRefresh();
     }
   }
 
@@ -140,7 +149,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     if (firstPage && mounted && ref.read(qrPaymentsProvider) == _api) {
       _pendingOffset = 0;
     }
-    if (!_active || _manualOnly) return;
+    if (!_canRefresh || _manualOnly) return;
     _fallback?.cancel();
     _pendingOffset ??= _offset;
     _resumeRefresh();
