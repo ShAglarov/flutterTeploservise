@@ -1074,7 +1074,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         ? _documents.length.clamp(_pageSize, _maxPreserveReloadLimit)
         : _pageSize;
 
-    if (!preserveScroll || _documents.isEmpty) {
+    // Пустая страница тоже подтверждена сервером. При фоновом событии
+    // (например, удалении последнего ЛС) не заменяем её индикатором.
+    if (!preserveScroll || _isLoading || _error != null) {
       setState(() {
         _isLoading = true;
         _isLoadingMore = false;

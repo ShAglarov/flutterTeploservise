@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
@@ -146,6 +147,68 @@ void main() {
       expect(params['sort_by'], 'last_payment');
       expect(params['sort_order'], 'desc');
     });
+  });
+
+  testWidgets('Пустой список ПД остаётся на экране при удалении ЛС по WebSocket', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+    final held = Completer<void>();
+    var loads = 0;
+    final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
+    addTearDown(() => dio.close(force: true));
+    dio.httpClientAdapter = _CapturingAdapter((opts) async {
+      if (opts.path.endsWith('/payment-documents/')) {
+        if (++loads > 1) await held.future;
+        return _jsonBody({'items': [], 'total': 0, 'skip': 0, 'limit': 100});
+      }
+      if (opts.path.endsWith('/statistics')) return _jsonBody({'count': 0});
+      return _jsonBody([]);
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          realtimeEventBusProvider.overrideWithValue(bus),
+          permissionStateProvider.overrideWith(
+            () => _StaticPermNotifier(
+              const PermissionSnapshot(
+                permissions: {PermissionKey.accountRead: true},
+                isLoaded: true,
+              ),
+            ),
+          ),
+          serverReachabilityProvider.overrideWith(_StaticReachNotifier.new),
+          outboxSummaryProvider.overrideWith((_) => Stream.value(const OutboxSummary())),
+          outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
+          outboxSyncActivityProvider.overrideWith((_) => const Stream.empty()),
+        ],
+        child: const MaterialApp(home: PaymentDocumentsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final empty = find.text('Документы не найдены');
+    expect(empty, findsOneWidget);
+    expect(loads, 1);
+    bus.publish(RealtimeDomainEvent(
+      entityType: 'account',
+      entityId: '51',
+      action: RealtimeAction.delete,
+      rawAction: 'delete',
+      receivedAt: DateTime.now(),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+    expect(loads, 2);
+    expect(empty, findsOneWidget);
+    held.complete();
+    await tester.pumpAndSettle();
+    expect(empty, findsOneWidget);
   });
 
   testWidgets(
