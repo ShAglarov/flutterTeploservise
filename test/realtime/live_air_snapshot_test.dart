@@ -31,7 +31,11 @@ class _Permissions extends PermissionStateNotifier {
   @override
   PermissionSnapshot build() => const PermissionSnapshot(
     isLoaded: true,
-    permissions: {PermissionKey.savedLocationRead: true, PermissionKey.boilerHouseRead: true},
+    permissions: {
+      PermissionKey.savedLocationRead: true,
+      PermissionKey.boilerHouseRead: true,
+      PermissionKey.equipmentRead: true,
+    },
   );
 }
 
@@ -175,6 +179,35 @@ void main() {
     } finally {
       finish?.call();
     }
+  });
+
+  test('Deleting a boiler and its equipment together never leaves a pin after an invalidated response', () async {
+    final path = _paths[_boiler]!;
+    server.on('GET', path, (_) => FakeReply(200, _row(_boiler, 'K2')));
+    await apply(_boiler, 41);
+    expect(await values(_boiler), ['K2']);
+    const effects = {
+      'action_log': {'42'},
+      'boiler_equipment_unit': {'7'},
+      'boiler_house': {'8'},
+      'equipment_boiler': {'8'},
+    };
+    await repo.updateSyncCursor('equipment:detail:7', 1);
+    var requests = 0;
+    server.on('GET', path, (_) {
+      if (++requests == 1) repo.invalidateSnapshot(_boiler);
+      return const FakeReply(404);
+    });
+    final update = repo.watchAllBoilerHouses().firstWhere((rows) => rows.isEmpty);
+    await sync.applyCommittedScopes(effects.keys.toSet(), entityIds: effects, actionHead: 42, recovery: false);
+    await update.timeout(const Duration(seconds: 2));
+    expect(await values(_boiler), isEmpty);
+    expect(requests, 2);
+    expect(await repo.getSyncCursor('realtime:row:boiler_house:8'), 42);
+    expect(
+      server.calls,
+      containsAll(['GET /api/v1/equipment/boiler-houses/8/summary', 'GET /api/v1/equipment/units/7']),
+    );
   });
 
   for (final type in _ids.keys) {
@@ -379,12 +412,7 @@ void main() {
       server.on('GET', path, (_) => const FakeReply(404));
       await apply(type, 43);
       expect(
-        await sync.processAction({
-          'id': 43,
-          'entity_type': type,
-          'entity_id': '$id',
-          'action_type': 'delete',
-        }),
+        await sync.processAction({'id': 43, 'entity_type': type, 'entity_id': '$id', 'action_type': 'delete'}),
         isTrue,
       );
       expect(await values(type), ['local']);
