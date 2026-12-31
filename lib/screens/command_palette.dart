@@ -321,30 +321,42 @@ class _PaletteState extends ConsumerState<_Palette> {
     );
     final description = [?fio, if (address.isNotEmpty) address].join(' · ');
     final title = 'ЛС $number';
+    if (id <= 0) {
+      // Не подменяем локальный идентификатор поиском по номеру ЛС.
+      yield _Result(
+        '$title · Ожидает синхронизации',
+        description,
+        Icons.cloud_upload_outlined,
+        (host) => ScaffoldMessenger.of(host).showSnackBar(
+          const SnackBar(
+            content: Text('Касса станет доступна после подтверждения ЛС сервером. Повторите поиск после синхронизации.'),
+          ),
+        ),
+      );
+      return;
+    }
     yield _Result.page(
       '$title · Касса',
       description,
       Icons.point_of_sale,
       PaymentDocumentsScreen(accountId: id, accountNumber: number, fio: fio),
     );
-    if (id > 0) {
-      yield _Result.page(
-        '$title · Карточка',
-        description,
-        Icons.badge_outlined,
-        AccountDetailsScreen.fromRow(
-          accountId: id,
-          accountTitle: title,
-          row: row,
-        ),
-      );
-      yield _Result.page(
-        '$title · Досье 360°',
-        description,
-        Icons.person_search_outlined,
-        AccountDossier360Screen(accountId: id, accountTitle: title),
-      );
-    }
+    yield _Result.page(
+      '$title · Карточка',
+      description,
+      Icons.badge_outlined,
+      AccountDetailsScreen.fromRow(
+        accountId: id,
+        accountTitle: title,
+        row: row,
+      ),
+    );
+    yield _Result.page(
+      '$title · Досье 360°',
+      description,
+      Icons.person_search_outlined,
+      AccountDossier360Screen(accountId: id, accountTitle: title),
+    );
   }
 
   void _search(String raw, {bool resetScroll = true}) {

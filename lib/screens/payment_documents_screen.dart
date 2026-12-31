@@ -1014,9 +1014,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         maxDebt: _maxDebt,
       );
 
-  Options _readOptions(bool committed, {Duration? timeout}) => Options(
+  Options _readOptions(bool committed, {Duration? timeout, bool window = false}) => Options(
     receiveTimeout: timeout,
-    extra: committed ? const {offlineBypassExtraKey: true} : null,
+    extra: {
+      if (committed) offlineBypassExtraKey: true,
+      if (window) paymentWindowReadKey: true,
+    },
   );
 
   Future<void> _loadPeriods({bool committed = false}) async {
@@ -1051,7 +1054,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/statistics',
-          options: _readOptions(committed), queryParameters: _buildQueryParams());
+          options: _readOptions(committed, window: true), queryParameters: _buildQueryParams());
       if (!mounted || request != _statisticsRequest) return;
       if (response.statusCode == 200 && response.data is Map) {
         if (mounted) {
@@ -1100,7 +1103,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final response = await dio.get(
         '/payment-documents/',
         queryParameters: params,
-        options: _readOptions(committed, timeout: const Duration(minutes: 5)),
+        options: _readOptions(committed, window: true, timeout: const Duration(minutes: 5)),
       );
 
       if (!mounted || requestId != _loadRequestId) return;
@@ -1194,7 +1197,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final response = await dio.get(
         '/payment-documents/',
         queryParameters: params,
-        options: Options(receiveTimeout: const Duration(minutes: 5)),
+        options: _readOptions(false, window: true, timeout: const Duration(minutes: 5)),
       );
 
       if (!mounted || requestId != _loadRequestId) return;
