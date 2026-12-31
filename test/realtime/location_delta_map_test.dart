@@ -59,15 +59,15 @@ void main() {
     await db.close();
   });
 
-  ProviderContainer container(Future<bool> Function() refresh) {
+  ProviderContainer container(Future<bool> Function() refresh, {bool canDelete = false}) {
     final scope = ProviderContainer(
       overrides: [
         canReadOfflineProvider.overrideWithValue(true),
         isOfflineProvider.overrideWithValue(false),
         permissionStateProvider.overrideWithBuild(
-          (_, _) => const PermissionSnapshot(
+          (_, _) => PermissionSnapshot(
             isLoaded: true,
-            permissions: {'saved_location.read': true},
+            permissions: {'saved_location.read': true, if (canDelete) 'saved_location.delete': true},
           ),
         ),
         dioProvider.overrideWithValue(dio),
@@ -273,6 +273,15 @@ void main() {
     );
   }
 
+  test('Для просмотра последствий удаления также требуется право удаления', () async {
+    final scope = container(() async => fail('Unexpected refresh'));
+    await expectLater(
+      scope.read(locationServiceProvider).deleteUnlinkedLocations(dryRun: true),
+      throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'status', 403)),
+    );
+    expect(calls, isEmpty);
+  });
+
   test('Массовое удаление не удаляет оставшиеся локальные дома', () async {
     await repo.upsertSavedLocations([
       for (var i = 1; i <= 2; i++) SavedLocationResponse.fromJson(_house(i)),
@@ -280,7 +289,7 @@ void main() {
     final scope = container(() async {
       await repo.deleteSavedLocation(1);
       return true;
-    });
+    }, canDelete: true);
     reply = (_) => {'deleted': 1};
     final service = scope.read(locationServiceProvider);
     await service.deleteUnlinkedLocations(dryRun: true);
