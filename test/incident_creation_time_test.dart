@@ -173,6 +173,30 @@ void main() {
     expect(server.requests.single.data, containsPair('start_explicit', false));
   });
 
+  test('Отстающие часы получателя не переносят обычный инцидент в план', () async {
+    open();
+    final server = DateTime.now().toUtc().add(const Duration(seconds: 45));
+    await repo.upsertIncidents([
+      for (final (id, start) in [
+        (11, null),
+        (12, server.subtract(const Duration(seconds: 3))),
+        (13, server.add(const Duration(minutes: 2))),
+      ])
+        IncidentResponse.fromJson({
+          'id': id,
+          'created_at': server.toIso8601String(),
+          'started_at': start?.toIso8601String(),
+          'status': 'open',
+          'is_scheduled': id == 13,
+        }),
+    ]);
+    for (final id in [11, 12, 13]) {
+      final item = (await repo.watchIncidentById(id).first)!;
+      expect(item.isScheduledLocal, id == 13, reason: 'Инцидент $id');
+      expect(item.isActiveNow, id != 13);
+    }
+  });
+
   test('Новая дата в черновике не теряется даже на границе следующей минуты', () async {
     final controller = open(queue: true, offline: true)
       ..updateCreatedAt(planned.subtract(const Duration(milliseconds: 25)));

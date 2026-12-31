@@ -597,16 +597,23 @@ class IncidentResponse {
         equipmentUnitImpacts = source.equipmentUnitImpacts,
         equipmentDefects = source.equipmentDefects;
 
-  /// Проверяет локально, запланирован ли инцидент (startedAt в будущем).
-  /// НЕ используем серверный isScheduled — он не обновляется при наступлении startedAt.
-  /// Аналогично iOS-версии: проверяем только по локальному времени.
-  bool get isScheduledLocal {
-    if (isGisAppeal) return false;
-    if (status == IncidentStatus.resolved || status == IncidentStatus.closed) return false;
-    if (startedAt == null) return false;
-    final parsed = DateTime.tryParse(startedAt!);
-    if (parsed == null) return false;
-    return parsed.toLocal().isAfter(DateTime.now());
+  bool get isScheduledLocal => scheduledStartAfter(DateTime.now()) != null;
+
+  /// Таймер, журнал и печать используют одно время старта. Признак с сервера
+  /// может устареть, пока приложение работает без связи.
+  DateTime? scheduledStartAfter(DateTime now) {
+    if (isGisAppeal || startedAt == null) return null;
+    if (status == IncidentStatus.resolved || status == IncidentStatus.closed) return null;
+    final start = DateTime.tryParse(startedAt!);
+    if (start == null || !start.isAfter(now)) return null;
+    // Drift подставляет дату создания при отсутствии начала. На отстающем
+    // устройстве обе даты могут быть впереди, хотя инцидент уже начался.
+    // У черновика дата создания локальная, а время может быть выбрано вручную.
+    if (id > 0 && !isScheduled && createdAt != null) {
+      final recorded = DateTime.tryParse(createdAt!);
+      if (recorded != null && !start.isAfter(recorded)) return null;
+    }
+    return start.toLocal();
   }
 
   /// Для ГИС срок ответа не зависит от локального завершения инцидента.

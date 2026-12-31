@@ -314,7 +314,7 @@ abstract final class IncidentPrintPdf {
     }
     if (i.status == IncidentStatus.resolved) return 'Решён';
     if (i.status == IncidentStatus.closed) return 'Закрыт';
-    if (DateTime.tryParse(i.startedAt ?? '')?.isAfter(now) ?? false) {
+    if (i.scheduledStartAfter(now) != null) {
       return 'Запланирован';
     }
     final status = i.status?.title ?? 'Статус не указан';

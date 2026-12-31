@@ -87,15 +87,9 @@ class IncidentScheduleManager {
     DateTime? nextStart;
 
     for (final inc in incidents) {
-      if (inc.isGisAppeal || inc.startedAt == null) continue;
-      if (inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed) continue;
-      final parsed = DateTime.tryParse(inc.startedAt!);
-      if (parsed == null) continue;
-      final localDt = parsed.toLocal();
-      if (localDt.isAfter(now)) {
-        if (nextStart == null || localDt.isBefore(nextStart)) {
-          nextStart = localDt;
-        }
+      final start = inc.scheduledStartAfter(now);
+      if (start != null && (nextStart == null || start.isBefore(nextStart))) {
+        nextStart = start;
       }
     }
 
