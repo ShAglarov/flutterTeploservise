@@ -229,6 +229,242 @@ class _Client {
 }
 
 void main() {
+  test('Снимок 84 областей SQLite v3 доходит до шины Flutter', () async {
+    SharedPreferences.setMockInitialValues({});
+    // Synthetic hub.allowed output for all capture tables, all three photo
+    // kinds, parent/child notifications and external changes. Version a9aa8007.
+    const effects = <String, List<String>?>{
+      'account': ['42', '5'],
+      'account_phone': ['5'],
+      'action_log': ['5'],
+      'address_matcher_rule': null,
+      'address_matcher_session': null,
+      'backup': null,
+      'benefit': ['5'],
+      'boiler_equipment_unit': ['42', '5'],
+      'boiler_house': ['42', '5'],
+      'boiler_house_photo': null,
+      'boiler_telemetry_alert': ['5'],
+      'cashier_operation': ['5'],
+      'chat_read': null,
+      'custom_report_preset': null,
+      'debt_notice': ['5'],
+      'equipment_boiler': ['42'],
+      'equipment_change_log': null,
+      'equipment_component': null,
+      'equipment_document': null,
+      'extra_service': ['5'],
+      'extra_service_subscriber': ['5'],
+      'gis_account_basis': ['5'],
+      'gis_entrance': ['5'],
+      'gis_executor': ['5'],
+      'gis_lift': ['5'],
+      'gis_parameter': ['5'],
+      'gis_pd_debt': ['5'],
+      'gis_pd_energy': ['5'],
+      'gis_pd_payment_notice': ['5'],
+      'gis_pd_penalty': ['5'],
+      'gis_pd_requisite': ['5'],
+      'gis_pd_service_status': ['5'],
+      'gis_room': ['5'],
+      'heating_network_photo': null,
+      'house_document': ['5'],
+      'house_work': ['5'],
+      'incident': ['42', '5'],
+      'incident_attachment': ['5'],
+      'incident_comment': null,
+      'incident_equipment_defect': null,
+      'incident_photo': null,
+      'legal_case': ['42', '5'],
+      'maintenance_task': ['5'],
+      'management_company': ['42'],
+      'meter': null,
+      'meter_gis_batch': null,
+      'meter_reading': null,
+      'meter_settings': null,
+      'meter_value': ['5'],
+      'network_node': ['5'],
+      'operation_job': null,
+      'org_requisites': ['5'],
+      'organization': null,
+      'payment_document': ['42', '5'],
+      'payment_promise': ['5'],
+      'pipe_inspection': ['5'],
+      'pipe_segment': ['5'],
+      'pulse_review': ['5'],
+      'receipt_reconcile': null,
+      'receipt_reconcile_batch': ['5'],
+      'resident': ['5'],
+      'resident_announcement': ['42', '5'],
+      'resident_document': ['5'],
+      'resident_profile': ['5'],
+      'saved_location': ['42', '5'],
+      'saved_location_photo': null,
+      'session_event': null,
+      'subsidy': ['5'],
+      'tariff': null,
+      'telemetry_benchmark': null,
+      'telemetry_commissioning': null,
+      'telemetry_config': null,
+      'telemetry_device': null,
+      'telemetry_verification': null,
+      'user': ['44', '5'],
+      'user_permission': null,
+      'whatsapp_campaign': ['42', '5'],
+      'whatsapp_dialog': ['42', '5'],
+      'whatsapp_group': null,
+      'whatsapp_proxy': null,
+      'whatsapp_settings': null,
+      'work_plan': ['5'],
+      'work_report': ['5'],
+      'xls_payment_detail': ['5'],
+    };
+    final journal = _Journal()..changes.add(effects);
+    final client = _Client(journal, 44);
+    addTearDown(client.close);
+    final remote = <RealtimeDomainEvent>[];
+    final events = client.container.read(realtimeEventBusProvider);
+    final sub = events.remoteEvents.listen(remote.add);
+    addTearDown(sub.cancel);
+    expect((await client.connect())['after'], 0);
+    final frame = {
+      ...journal.page(0),
+      'bootstrap_ids': true,
+      'last_action_id': 77,
+    };
+    expect((await client.deliver(frame))['applied_through'], 1);
+    await Future<void>.delayed(Duration.zero);
+    for (final scope in effects.keys) {
+      expect(realtimeHttpPrefixes(scope), isNotEmpty, reason: scope);
+      expect(client.bus.where((e) => e == scope), hasLength(1), reason: scope);
+      final one = remote.singleWhere((e) => e.entityType == scope);
+      expect(one.isBulkReload, isTrue, reason: scope);
+      expect(one.entityData, isNull, reason: scope);
+      // A permissions change in the same page forces an authorised reload.
+      expect(one.affectedIds, isNull, reason: scope);
+    }
+    expect(client.bus, contains('system'));
+    // Exercise point delivery again without a concurrent access change.
+    final next = Map.of(effects)..remove('user_permission');
+    journal.changes.add(next);
+    client.bus.clear();
+    remote.clear();
+    expect(
+      (await client.deliver({
+        ...journal.page(1),
+        'bootstrap_ids': true,
+        'last_action_id': 78,
+      }))['applied_through'],
+      2,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(client.bus, unorderedEquals(next.keys));
+    expect(remote.map((e) => e.entityType), unorderedEquals(next.keys));
+    for (final event in remote) {
+      expect(
+        event.affectedIds?.map((id) => id.toString()).toSet(),
+        next[event.entityType]?.toSet(),
+        reason: event.entityType,
+      );
+    }
+    expect(client.fallback.calls, isEmpty);
+  });
+
+  test(
+    'v3 QR не несёт ID и не повторяется из-за запоздалой страницы или потери ACK',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      const qr = 'qr_payment_review';
+      final journal = _Journal()
+        ..changes.addAll([
+          {qr: null},
+          {
+            'payment_document': ['9'],
+          },
+        ]);
+      final client = _Client(journal, 44);
+      addTearDown(client.close);
+      final events = client.container.read(realtimeEventBusProvider);
+      final remote = <RealtimeDomainEvent>[];
+      final sub = events.remoteEvents.listen(remote.add);
+      addTearDown(sub.cancel);
+      await client.connect();
+      expect((await client.deliver(journal.page(0)))['applied_through'], 1);
+      expect((await client.deliver(journal.page(1)))['applied_through'], 2);
+      final late = await client.deliver(journal.page(0));
+      expect(late['type'], 'resume');
+      expect(late['after'], 2);
+      expect((await client.deliver(journal.page(1)))['applied_through'], 2);
+      await Future<void>.delayed(Duration.zero);
+      expect(client.bus, [qr, 'payment_document']);
+      expect(remote.map((e) => e.entityType), client.bus);
+      expect(remote.first.affectedIds, isNull);
+      expect(remote.first.entityData, isNull);
+      expect(remote.first.changes, isNull);
+      expect(remote.last.affectedIds, [9]);
+      expect(client.fallback.calls, isEmpty);
+      expect(
+        client.outgoing.map((e) => e['type']),
+        everyElement(isNot('query')),
+      );
+    },
+  );
+
+  test(
+    'Сигнал QR приходит во время задержки предыдущей страницы без раннего ACK',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      const qr = 'qr_payment_review';
+      final journal = _Journal()
+        ..changes.addAll([
+          {
+            'account': ['7'],
+          },
+          {qr: null},
+        ]);
+      final client = _Client(journal, 44);
+      addTearDown(client.close);
+      final blocked = Completer<void>();
+      client.transport.bind((
+        scopes, {
+        required recovery,
+        required entityIds,
+        required actionHead,
+      }) async {
+        await blocked.future;
+        await client.data.applyCommittedScopes(
+          scopes,
+          recovery: recovery,
+          entityIds: entityIds,
+          actionHead: actionHead,
+        );
+      }, onPriority: client.data.refreshPriority);
+      expect((await client.connect())['include_priority'], isTrue);
+      final previous = client.deliver(journal.page(0));
+      final events = client.container.read(realtimeEventBusProvider);
+      final priority = events.remoteEvents.firstWhere(
+        (e) => e.entityType == qr,
+      );
+      client.transport.handle({
+        ...journal.page(1),
+        'type': 'priority',
+        'user_id': 44,
+      });
+      final hint = await priority.timeout(const Duration(seconds: 2));
+      expect(hint.affectedIds, isNull);
+      expect(hint.changes, isNull);
+      expect(hint.entityData, isNull);
+      expect(client.bus, isEmpty);
+      expect(client.outgoing.last['type'], 'resume');
+      blocked.complete();
+      expect((await previous)['applied_through'], 1);
+      expect((await client.deliver(journal.page(1)))['applied_through'], 2);
+      await Future<void>.delayed(Duration.zero);
+      expect(client.bus, ['account', qr]);
+      expect(client.fallback.calls, isEmpty);
+    },
+  );
+
   test('Повторный импорт реестра УК обновляет только журнал', () async {
     final client = _Client(_Journal(), 44);
     addTearDown(client.close);
