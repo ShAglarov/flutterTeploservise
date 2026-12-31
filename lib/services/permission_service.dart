@@ -67,6 +67,10 @@ class PermissionSnapshot {
       allowsAction(PermissionKey.equipmentWrite) ||
       allowsAction(PermissionKey.boilerHouseUpdate);
 
+  /// Самостоятельное право на замер смены не открывает сценарии и настройку.
+  bool get canSubmitManualMeasurement =>
+      canRunBoilerSimulation || allowsAction(PermissionKey.operationLogCreate);
+
   /// Старое полномочие банковской сверки действует только в режиме УК.
   bool canReviewQrPayments({required bool hasUk}) =>
       hasPermission(PermissionKey.accountCreate) &&

@@ -6,6 +6,7 @@ library;
 
 import 'dart:async';
 
+import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -17,6 +18,9 @@ import '../services/realtime_service.dart';
 import '../services/telemetry_service.dart';
 import '../services/tenant_service.dart';
 import '../services/background_process_gate.dart';
+import '../services/base_api_service.dart';
+import '../services/queue_authorization.dart';
+import '../services/write_receipt.dart';
 import '../services/permission_service.dart';
 import '../utils/error_message_mapper.dart';
 import 'connectivity_provider.dart';
@@ -768,25 +772,37 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
   }
 
   Future<bool> submitManualMeasurement(Map<String, dynamic> payload) async {
+    if (_disposed || !ref.mounted || state.isSubmitting) return false;
     final session = ref;
+    final scope = _measurementScope(session);
+    bool allowed() => scope() && !_disposed &&
+        session.read(permissionStateProvider).canSubmitManualMeasurement;
+    if (!allowed()) return false;
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
-      await ref.read(telemetryServiceProvider).submitManualMeasurement(
-            boilerHouseId,
-            payload,
-          );
-      if (session.mounted && !_disposed) {
-        await refresh();
-        if (session.mounted) ref.read(telemetryOverviewProvider.notifier).refresh();
-      }
-      return session.mounted;
+      // Между нажатием и передачей запроса может обновляться токен.
+      // Проверка в Dio действует также на повтор после 401.
+      await guardDelivery(
+        session.read(dioProvider),
+        null,
+        () => session.read(telemetryServiceProvider).submitManualMeasurement(boilerHouseId, payload),
+        permission: allowed,
+      );
+      if (!allowed()) return false;
+      await refresh();
+      if (!allowed()) return false;
+      session.read(telemetryOverviewProvider.notifier).refresh();
+      return true;
     } catch (e) {
-      if (session.mounted && !_disposed) {
+      if (e is DioException && deliveryPaused(e)) {
+        // Отмена до отправки не оставляет операцию на проверке сервера.
+        await WriteReceiptInterceptor.confirm(e.requestOptions);
+      } else if (allowed()) {
         state = state.copyWith(errorMessage: 'Не удалось сохранить замер: $e');
       }
       return false;
     } finally {
-      if (session.mounted && !_disposed) state = state.copyWith(isSubmitting: false);
+      if (scope() && !_disposed) state = state.copyWith(isSubmitting: false);
     }
   }
 
@@ -797,6 +813,9 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
   }
 
   Future<bool> updateConfig(Map<String, dynamic> updates, {String? ifUnmodifiedSince}) async {
+    if (_disposed || !ref.mounted || !ref.read(permissionStateProvider).canRunBoilerSimulation) {
+      return false;
+    }
     final session = ref;
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
