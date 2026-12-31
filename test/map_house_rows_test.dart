@@ -136,13 +136,15 @@ RegistryMapSnapshot _merged({int main = 101, bool cached = false}) {
 }
 
 class _Rights extends PermissionStateNotifier {
-  _Rights(this.update);
+  _Rights(this.update, {this.boilers = false});
   final bool update;
+  final bool boilers;
   @override
   PermissionSnapshot build() => PermissionSnapshot(
     isLoaded: true,
     permissions: {
       PermissionKey.managementCompanyRead: true,
+      PermissionKey.boilerHouseRead: boilers,
       PermissionKey.savedLocationRead: true,
       PermissionKey.savedLocationUpdate: update,
     },
@@ -301,7 +303,7 @@ void main() {
               isOfflineProvider.overrideWithValue(true),
               appUpdateVersionProvider.overrideWithValue(null),
               registryMapProvider.overrideWithValue(snapshot),
-              permissionStateProvider.overrideWith(() => _Rights(true)),
+              permissionStateProvider.overrideWith(() => _Rights(true, boilers: true)),
               mapDataProvider.overrideWithBuild((_, _) => state),
               allIncidentsProvider.overrideWith(
                 (ref) => Stream.value(const []),

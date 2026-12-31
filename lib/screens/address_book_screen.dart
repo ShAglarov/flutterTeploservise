@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import '../models/location_models.dart';
 import '../services/base_api_service.dart';
 import '../services/location_service.dart';
+import '../services/house_write_access.dart';
 import '../widgets/house_action_access.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
@@ -727,7 +728,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       count: ids.length,
       fields: fields,
       onSubmit: (payload, {required overwrite, required dryRun}) async {
-        if (!_actions.manage || ids.length != _selectedIds.length || !_selectedIds.containsAll(ids)) {
+        bool canApply() => _actions.manage && ids.length == _selectedIds.length && _selectedIds.containsAll(ids);
+        if (!canApply()) {
           throw 'Условия изменились. Проверьте права, подключение и выбор домов.';
         }
         final kindLabel = payload['gis_house_kind'];
@@ -736,16 +738,17 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
               .firstWhere((kind) => kind.label == kindLabel).gisCode};
         }
         try {
-          final response = await ref.read(dioProvider).post(
-              '/locations/bulk-update',
-              data: {
-                'location_ids': ids,
-                'fields': payload,
-                'overwrite': overwrite,
-                'dry_run': dryRun,
-              },
-              options: Options(receiveTimeout: const Duration(minutes: 5)),
-            );
+          final response = await sendHouseWrite(
+            ref.read(dioProvider), 'POST', '/locations/bulk-update',
+            permitted: (_) => canApply(),
+            data: {
+              'location_ids': ids,
+              'fields': payload,
+              'overwrite': overwrite,
+              'dry_run': dryRun,
+            },
+            options: Options(receiveTimeout: const Duration(minutes: 5)),
+          );
           return (response.data as Map).cast<String, dynamic>();
         } catch (error) {
           throw houseActionError(error);

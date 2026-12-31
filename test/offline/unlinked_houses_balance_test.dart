@@ -7,12 +7,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/offline_billing.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 
 SavedLocationResponse _house(int id, {int? boiler, bool manual = false}) =>
@@ -41,6 +43,15 @@ void main() {
       overrides: [
         databaseProvider.overrideWithValue(db),
         isOfflineProvider.overrideWithValue(true),
+        permissionStateProvider.overrideWithBuild(
+          (_, _) => const PermissionSnapshot(
+            isLoaded: true,
+            permissions: {
+              PermissionKey.savedLocationRead: true,
+              PermissionKey.boilerHouseRead: true,
+            },
+          ),
+        ),
       ],
     );
     scope

@@ -100,13 +100,6 @@ import '../widgets/map_floating_menu.dart';
 import 'boiler_houses_comparison_screen.dart';
 import 'digital_twin_pilot_kpi_screen.dart';
 
-final _mapUsesBoilerListProvider = Provider<bool>((ref) {
-  final mode = ref.watch(currentOrganizationFunctionProvider);
-  final rights = ref.watch(permissionStateProvider);
-  return mode.hasRso && !(rights.hasPermission(PermissionKey.savedLocationRead) &&
-      !rights.hasPermission(PermissionKey.boilerHouseRead));
-});
-
 class MapScreen extends ConsumerStatefulWidget {
   const MapScreen({super.key});
 
@@ -121,6 +114,20 @@ class MapScreenState extends ConsumerState<MapScreen>
   late final _houseScope = ref.read(houseSessionProvider);
   bool get _sameHouseSession => mounted && _houseScope == ref.read(houseSessionProvider);
   HouseActions get _houseActions => _sameHouseSession ? ref.read(houseActionsProvider) : noHouseActions;
+
+  bool _allowNewHouse() {
+    if (!_sameHouseSession) return false;
+    if (_houseActions.create) return true;
+    final rights = ref.read(permissionStateProvider);
+    final message = !rights.isLoaded
+        ? 'Проверяем права. Попробуйте ещё раз через несколько секунд.'
+        : !rights.allowsAction(PermissionKey.savedLocationCreate)
+            ? 'Нет прав на создание домов'
+            : 'Для создания дома нужна связь с сервером.';
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    return false;
+  }
+
   final TextEditingController _searchController = TextEditingController();
   final MapController _mapController = MapController();
 
@@ -1986,17 +1993,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
 
     // Создание нового 3D-дома (выбираем котельную: текущая выбранная или ближайшая)
-    if (!_houseActions.create) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Нет прав на создание домов'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
-      }
-      return;
-    }
+    if (!_allowNewHouse()) return;
 
     int targetBoilerHouseId = _selectedBoilerHouse?.id ?? 0;
     if (targetBoilerHouseId == 0 && ref.read(currentOrganizationFunctionProvider).isRsoOnly) {
@@ -3279,7 +3276,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
 
     final perms = ref.read(permissionStateProvider);
-    final hasRso = ref.read(_mapUsesBoilerListProvider);
+    final hasRso = ref.read(mapUsesBoilerListProvider);
     if (hasRso && _selectedBoilerHouse == null) {
       // Create Boiler House
       if (!perms.hasPermission(PermissionKey.boilerHouseCreate)) {
@@ -3304,14 +3301,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       }
     } else {
       // Create House (linked to selected Boiler House or standalone in UK-only mode)
-      if (!_houseActions.create) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: const Text('Нет прав на создание адресов'), backgroundColor: AppTheme.red(context)),
-          );
-        }
-        return;
-      }
+      if (!_allowNewHouse()) return;
       final result = await showDialog<SavedLocationResponse>(
         context: context,
         builder: (context) => HouseFormDialog(
@@ -3427,7 +3417,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     final actions = _houseScope == ref.watch(houseSessionProvider)
         ? ref.watch(houseActionsProvider) : noHouseActions;
     final canEditHouses = actions.create || actions.edit;
-    final showBoilers = ref.watch(_mapUsesBoilerListProvider);
+    final showBoilers = ref.watch(mapUsesBoilerListProvider);
     if (!showBoilers && _selectedBoilerHouse != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _selectedBoilerHouse != null) {
@@ -5272,7 +5262,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                         ),
 
                         // 3. Header when viewing a selected boiler house
-                        if (_selectedBoilerHouse != null && ref.watch(_mapUsesBoilerListProvider))
+                        if (_selectedBoilerHouse != null && ref.watch(mapUsesBoilerListProvider))
                           _buildFilterHeader(
                             mapData,
                             hPad: hPad,
@@ -5371,7 +5361,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   Widget _buildSearchBar(List<String> sections, double sheetWidth) {
     final filter = ref.watch(mapFilterProvider);
     final rawMapData = ref.watch(mapDataProvider);
-    final hasRso = ref.watch(_mapUsesBoilerListProvider);
+    final hasRso = ref.watch(mapUsesBoilerListProvider);
     final showBoilerFilters = hasRso && _selectedBoilerHouse == null;
     final showInlineToggle = showBoilerFilters && sheetWidth >= 560;
     final problemCount = showBoilerFilters
@@ -6780,7 +6770,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     bool ultraCompactEmpty = false,
   }) {
     final rights = ref.watch(permissionStateProvider);
-    final hasRso = ref.watch(_mapUsesBoilerListProvider);
+    final hasRso = ref.watch(mapUsesBoilerListProvider);
     if (!hasRso || _selectedBoilerHouse != null) {
       // В том числе в УК + РСО без доступа к котельным показываем дома
       // организации напрямую. Пока права неизвестны, не открываем каталог.

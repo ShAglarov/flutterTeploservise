@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/map_tile_provider.dart';
@@ -21,6 +22,7 @@ import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/offline_tile_warmer.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
@@ -565,6 +567,15 @@ void main() {
         overrides: [
           offlineIdentityProvider.overrideWithBuild(
             (_, _) => (org: 1, user: 5, suffix: '_test', folder: 'test'),
+          ),
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {
+                PermissionKey.boilerHouseRead: true,
+                PermissionKey.savedLocationRead: true,
+              },
+            ),
           ),
           databaseProvider.overrideWithValue(db),
           dioProvider.overrideWithValue(fakeDio(adapter)),

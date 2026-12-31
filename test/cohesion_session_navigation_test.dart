@@ -58,6 +58,8 @@ import 'package:teploservice_flutter/widgets/operator_shortcuts.dart';
 class _Sync extends Fake implements SyncService, DataSyncService {
   @override
   Future<void> start() async {}
+  @override
+  Future<void> incrementalSync() async {}
 }
 
 class _Push extends Fake implements MobilePushService {
@@ -85,6 +87,8 @@ class _Socket extends Fake implements RealtimeService {
   Stream<void> get onReconnect => const Stream.empty();
   @override
   Never? get transport => null;
+  @override
+  Future<void> connect() async {}
   @override
   void disconnect() {}
 }
@@ -201,7 +205,7 @@ class _Fixture {
   final owner = _Owner();
   late final ProviderContainer scope;
   late final NavigatorState initial;
-  Future<void> start(WidgetTester t, {bool routes = false}) async {
+  Future<void> start(WidgetTester t, {bool routes = false, bool offline = true}) async {
     SharedPreferences.setMockInitialValues({});
     t.view.physicalSize = const Size(1240, 1000);
     t.view.devicePixelRatio = 1;
@@ -286,7 +290,7 @@ class _Fixture {
           ConnectionStatus.online,
         ),
         permissionStateProvider.overrideWith(() => rights),
-        isOfflineProvider.overrideWithValue(true),
+        isOfflineProvider.overrideWithValue(offline),
         appUpdateVersionProvider.overrideWithValue(null),
         registryMapProvider.overrideWithValue(
           RegistryMapSnapshot({
@@ -356,11 +360,23 @@ class _Fixture {
 }
 
 void main() {
+  testWidgets('С правом создания дома без сети карта объясняет, что нужна связь', (t) async {
+    final f = _Fixture();
+    await f.start(t, routes: true);
+    f.rights.routes(loaded: true);
+    await t.pumpAndSettle();
+    final map = t.getRect(find.byType(FlutterMap));
+    await t.longPressAt(Offset(map.center.dx, map.top + map.height * .3));
+    await t.pumpAndSettle();
+    expect(find.byType(HouseFormDialog), findsNothing);
+    expect(find.text('Для создания дома нужна связь с сервером.'), findsOneWidget);
+  });
+
   testWidgets(
     'Рабочие входы с карты. Журнал, реестр, локальный фильтр выбора УК в новом доме',
     (t) async {
       final f = _Fixture();
-      await f.start(t, routes: true);
+      await f.start(t, routes: true, offline: false);
       expect(f.initial.canPop(), false);
       List<MapMenuEntry> menu() =>
           t.widget<MapFloatingMenu>(find.byType(MapFloatingMenu)).entries;

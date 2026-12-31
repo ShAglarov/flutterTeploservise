@@ -155,10 +155,9 @@ class LocationService {
   // online search. Confirmed offline reads keep their ordinary local path.
   Options? _directoryOptions({bool requireServer = false}) {
     if (!requireServer && _online?.call() != true) return null;
-    return Options(
-      extra: const {offlineNoStoreExtraKey: true},
-      headers: const {'Cache-Control': 'no-store, no-cache'},
-    );
+    // A Cache-Control header forces RealtimeAdapter to fall back to HTTP.
+    // Keep individual houses, pages and searches on the active socket.
+    return Options(extra: const {offlineNoStoreExtraKey: true});
   }
 
   Future<int> countSavedLocations({
@@ -245,7 +244,10 @@ class LocationService {
           if (query != null && query.isNotEmpty) 'q': query,
           'gis_house_kind': ?houseKind?.filterCode,
         },
-        options: _directoryOptions(requireServer: requireServer),
+        options: requireServer ? Options(
+          extra: const {offlineNoStoreExtraKey: true},
+          headers: const {'Cache-Control': 'no-store, no-cache'},
+        ) : _directoryOptions(),
       );
       if (session != TenantService.sessionGeneration) {
         throw StateError('Session changed during location count');

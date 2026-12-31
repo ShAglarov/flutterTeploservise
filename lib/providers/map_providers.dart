@@ -196,27 +196,67 @@ class MapData extends _$MapData {
       state = state.copyWith(error: _storageError, localStoreUnavailable: true, isLoading: false);
     }
 
-    // 1. Subscribe to local DB streams for reactive updates
-    final bhSub = syncRepo.watchAllBoilerHouses().listen((bhs) {
-      if (!owner.mounted) return;
-      _applyBatchUpdate((s) => _withRecomputedHighlights(
-        s.copyWith(boilerHouses: bhs, isLoading: s.isLoading && _fetching != null && bhs.isEmpty),
-      ));
-    }, onError: localReadFailed);
-    
-    final directorySub = syncRepo.watchMapDirectory().listen((directory) {
-      if (!owner.mounted) return;
-      _applyBatchUpdate((s) => s.copyWith(directory: directory));
-    }, onError: localReadFailed);
-    final locSub = syncRepo.watchAllLocations(forMap: true).listen((locs) {
-      // До поиска и отбора по графу, чтобы ни один слой карты не включал
-      // снятые дома, в том числе из кэша до миграции.
-      final activeLocs = locs.where((l) => !l.isOffBalanceFor(isRsoOnly: isRsoOnly)).toList();
-      if (!owner.mounted) return;
-      _applyBatchUpdate((s) => _withRecomputedHighlights(
-        s.copyWith(locations: activeLocs, isLoading: s.isLoading && _fetching != null && activeLocs.isEmpty),
-      ));
-    }, onError: localReadFailed);
+    // A cached point must disappear together with its list row on revocation.
+    // A queued UI update may still run after the old stream was cancelled.
+    StreamSubscription<List<BoilerHouseResponse>>? bhSub;
+    StreamSubscription<LocationDirectory?>? directorySub;
+    StreamSubscription<List<SavedLocationResponse>>? locSub;
+    var houseRevision = 0;
+    var boilerRevision = 0;
+    ref.listen(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.boilerHouseRead)),
+        (previous, allowed) async {
+      final current = ++boilerRevision;
+      bhSub?.cancel();
+      bhSub = null;
+      if (!allowed) {
+        if (previous == true) {
+          syncRepo.forgetSnapshot('boiler_house');
+          state = _withRecomputedHighlights(state.copyWith(boilerHouses: const []));
+        }
+        return;
+      }
+      bhSub = syncRepo.watchAllBoilerHouses().listen((bhs) {
+        if (!owner.mounted || current != boilerRevision) return;
+        _applyBatchUpdate((s) => current != boilerRevision ? s : _withRecomputedHighlights(
+          s.copyWith(boilerHouses: bhs, isLoading: s.isLoading && _fetching != null && bhs.isEmpty),
+        ));
+      }, onError: localReadFailed);
+      if (previous == false && identity.user != null) {
+        await _fetching;
+        if (owner.mounted && current == boilerRevision && !_isOfflineSafe() &&
+            !syncRepo.hasInstalledSnapshot('boiler_house')) {
+          await _fetchInitialData(missingOnly: true);
+        }
+      }
+    }, fireImmediately: true);
+
+    ref.listen(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.savedLocationRead)),
+        (previous, allowed) {
+      final current = ++houseRevision;
+      directorySub?.cancel();
+      locSub?.cancel();
+      directorySub = null;
+      locSub = null;
+      if (!allowed) {
+        if (previous == true) {
+          syncRepo.forgetSnapshot('saved_location');
+          state = _withRecomputedHighlights(state.copyWith(locations: const [], directory: null));
+        }
+        return;
+      }
+      directorySub = syncRepo.watchMapDirectory().listen((directory) {
+        if (!owner.mounted || current != houseRevision) return;
+        _applyBatchUpdate((s) => current != houseRevision ? s : s.copyWith(directory: directory));
+      }, onError: localReadFailed);
+      locSub = syncRepo.watchAllLocations(forMap: true).listen((locs) {
+        if (!owner.mounted || current != houseRevision) return;
+        // До поиска и отбора по графу исключаем снятые дома из старого кэша.
+        final activeLocs = locs.where((l) => !l.isOffBalanceFor(isRsoOnly: isRsoOnly)).toList();
+        _applyBatchUpdate((s) => current != houseRevision ? s : _withRecomputedHighlights(
+          s.copyWith(locations: activeLocs, isLoading: s.isLoading && _fetching != null && activeLocs.isEmpty),
+        ));
+      }, onError: localReadFailed);
+    }, fireImmediately: true);
 
     // Меняем только слой инцидентов. Карте не нужны тексты чатов.
     StreamSubscription<List<IncidentResponse>>? incSub;
@@ -280,9 +320,9 @@ class MapData extends _$MapData {
         _uiCoalescer = null;
       }
       _pendingUpdater = null;
-      bhSub.cancel();
-      directorySub.cancel();
-      locSub.cancel();
+      bhSub?.cancel();
+      directorySub?.cancel();
+      locSub?.cancel();
       incSub?.cancel();
       netNodesSub.cancel();
       netSegsSub.cancel();
@@ -310,6 +350,7 @@ class MapData extends _$MapData {
       unawaited(_fetchInitialData().whenComplete(finish));
     } else {
       // Offline/guest sessions have no remote completion to unblock the UI.
+      if (bhSub == null && locSub == null && incSub == null) return MapDataState();
       final timer = Timer(_storageLimit, () {
         if (owner.mounted && state.isLoading) {
           state = state.copyWith(error: _storageError, localStoreUnavailable: true, isLoading: false);

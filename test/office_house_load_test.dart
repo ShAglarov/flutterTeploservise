@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/location_directory.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
@@ -32,6 +33,11 @@ class _Device extends Fake implements DeviceIdService {
 }
 
 class _Grants extends PermissionStateNotifier {
+  void setHouseRead(bool allowed, {bool boilers = false}) => state = PermissionSnapshot(
+    isLoaded: true,
+    permissions: {'saved_location.read': allowed, 'boiler_house.read': boilers, 'scope.all_objects': true},
+  );
+
   @override
   PermissionSnapshot build() => const PermissionSnapshot(
     isLoaded: true,
@@ -189,6 +195,8 @@ void main() {
         ]);
         expect(f.server.requests.first.queryParameters['with_delta'], isNull);
         expect(f.server.requests.last.queryParameters['limit'], 100);
+        expect(f.server.requests.last.extra[offlineNoStoreExtraKey], isTrue);
+        expect(f.server.requests.last.headers.containsKey('Cache-Control'), isFalse);
         expect(
           f.server.requests.last.queryParameters['off_balance'],
           'exclude',
@@ -200,6 +208,43 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'Отзыв права чтения на открытой карте скрывает сохранённые точки и счётчик',
+    (t) async {
+      final rights = _Grants();
+      final f = _Fixture(grants: rights, function: OrganizationFunction.both)..offline = true;
+      await f.staleDirectory();
+      await f.repo.upsertBoilerHouses([
+        BoilerHouseResponse(
+          id: 7, address: 'Учебная', latitude: 49, longitude: 39, createdAt: '2026-01-01T00:00:00Z',
+        ),
+      ]);
+      f.scope.listen(mapDataProvider, (_, _) {});
+      await t.pump();
+      await t.pump(Duration.zero);
+      expect(f.scope.read(mapDataProvider).locations.single.id, 111);
+      expect(f.scope.read(mapDataProvider).directory?.activeCount, 87859);
+      expect(f.scope.read(mapDataProvider).boilerHouses, isEmpty);
+      rights.setHouseRead(false, boilers: true);
+      await t.pump();
+      await t.pump(Duration.zero);
+      expect(f.scope.read(mapDataProvider).boilerHouses.single.id, 7);
+      expect(f.scope.read(mapDataProvider).locations, isEmpty);
+      expect(f.scope.read(mapDataProvider).directory, isNull);
+      await f.repo.upsertSavedLocations([SavedLocationResponse.fromJson(_house(112))]);
+      await t.pump(Duration.zero);
+      expect(f.scope.read(mapDataProvider).locations, isEmpty);
+      rights.setHouseRead(true);
+      await t.pump();
+      await t.pump(Duration.zero);
+      expect(f.scope.read(mapDataProvider).locations.map((h) => h.id), unorderedEquals([111, 112]));
+      expect(f.scope.read(mapDataProvider).boilerHouses, isEmpty);
+      await t.pump(const Duration(seconds: 9));
+      expect(f.scope.read(mapDataProvider).error, isNull);
+      expect(f.server.calls, isEmpty);
+    },
+  );
 
   testWidgets(
     'Пока нет матрицы прав, новая сессия не запрашивает все слои карты',
@@ -231,6 +276,8 @@ void main() {
       expect(await service.countSavedLocations(), 87859);
       expect((await service.directoryCounts(query: 'Дом'))?.activeCount, 87859);
       expect((await service.searchHouses(q: 'Дом')).map((h) => h.id), [8, 111]);
+      expect(f.server.requests.last.extra[offlineNoStoreExtraKey], isTrue);
+      expect(f.server.requests.last.headers.containsKey('Cache-Control'), isFalse);
       expect(f.server.calls, [
         'GET /api/v1/locations/count',
         'GET /api/v1/locations/count',
@@ -282,6 +329,8 @@ void main() {
         'Новый адрес',
       );
       expect(f.server.calls, ['GET /api/v1/locations/111']);
+      expect(f.server.requests.single.extra[offlineNoStoreExtraKey], isTrue);
+      expect(f.server.requests.single.headers.containsKey('Cache-Control'), isFalse);
     },
   );
 

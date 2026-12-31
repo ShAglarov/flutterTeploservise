@@ -17,6 +17,7 @@ import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart';
 import '../utils/offline_write.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../services/house_write_access.dart';
 import '../widgets/house_action_access.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/review_common_widgets.dart';
@@ -307,8 +308,9 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     setState(() => _detecting = true);
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.post(
-        '/locations/off-balance/detect',
+      final resp = await sendHouseWrite(
+        dio, 'POST', '/locations/off-balance/detect',
+        permitted: (_) => _canManage,
         data: {'dry_run': false},
       );
       final body = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
