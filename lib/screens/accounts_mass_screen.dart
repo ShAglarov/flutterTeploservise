@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/import_policy_models.dart';
+import '../widgets/house_action_access.dart';
 import '../models/permission_key.dart';
 import '../services/accounts_bulk_service.dart';
 import '../services/file_export_helper.dart';
@@ -427,7 +428,11 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     return false;
   }
 
+  bool get _canDedupe => mounted && _session == TenantService.sessionGeneration &&
+      ref.read(houseActionsProvider).delete;
+
   Future<void> _dedupe() async {
+    if (!_canDedupe) return;
     final revision = _revision;
     setState(() {
       _busy = true;
@@ -441,7 +446,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = _errorText(e);
+          _error = houseActionError(e);
           _busy = false;
         });
       }
@@ -450,7 +455,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     if (!mounted) return;
     setState(() => _busy = false);
 
-    if (!plan.dryRun || !_confirmStillCurrent(revision)) return;
+    if (!_canDedupe || !plan.dryRun || !_confirmStillCurrent(revision)) return;
     if (plan.wouldRemove == 0) {
       _toast('Дублей в адресной базе нет');
       return;
@@ -472,9 +477,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     if (!confirmed ||
         !mounted ||
         !_confirmStillCurrent(revision) ||
-        !ref
-            .read(permissionStateProvider)
-            .hasPermission(PermissionKey.savedLocationDelete)) {
+        !_canDedupe) {
       return;
     }
 
@@ -487,7 +490,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
       _toast('Удалено дублей: ${done.removed}');
       await _load();
     } catch (e) {
-      if (mounted) setState(() => _error = _errorText(e));
+      if (mounted) setState(() => _error = houseActionError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1192,9 +1195,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
 
   /// Кнопка чистки дублей адресной базы.
   Widget _buildDedupeCard() {
-    final canDelete = ref
-        .watch(permissionStateProvider)
-        .hasPermission(PermissionKey.savedLocationDelete);
+    final canDelete = ref.watch(houseActionsProvider).delete;
     if (!canDelete) return const SizedBox.shrink();
 
     return IosGlassCard(

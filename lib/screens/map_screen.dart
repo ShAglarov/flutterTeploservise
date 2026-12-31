@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:dio/dio.dart';
+import '../widgets/house_action_access.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import '../services/incident_schedule_manager.dart';
 import 'dart:math' as math;
@@ -100,6 +100,13 @@ import '../widgets/map_floating_menu.dart';
 import 'boiler_houses_comparison_screen.dart';
 import 'digital_twin_pilot_kpi_screen.dart';
 
+final _mapUsesBoilerListProvider = Provider<bool>((ref) {
+  final mode = ref.watch(currentOrganizationFunctionProvider);
+  final rights = ref.watch(permissionStateProvider);
+  return mode.hasRso && !(rights.hasPermission(PermissionKey.savedLocationRead) &&
+      !rights.hasPermission(PermissionKey.boilerHouseRead));
+});
+
 class MapScreen extends ConsumerStatefulWidget {
   const MapScreen({super.key});
 
@@ -111,6 +118,9 @@ class MapScreen extends ConsumerStatefulWidget {
 // MapController.move() переносит камеру мгновенно, без анимации.
 class MapScreenState extends ConsumerState<MapScreen>
     with TickerProviderStateMixin {
+  late final _houseScope = ref.read(houseSessionProvider);
+  bool get _sameHouseSession => mounted && _houseScope == ref.read(houseSessionProvider);
+  HouseActions get _houseActions => _sameHouseSession ? ref.read(houseActionsProvider) : noHouseActions;
   final TextEditingController _searchController = TextEditingController();
   final MapController _mapController = MapController();
 
@@ -1800,6 +1810,9 @@ class MapScreenState extends ConsumerState<MapScreen>
 
   /// Запуск рисования/подгонки 3D-здания дома (МКД или частный дом) — 1-в-1 как у котельных.
   void _startDraw3DHouseBuilding({SavedLocationResponse? existingHouse}) {
+    // Режим рисования без выбранного дома допускает выбор существующего контура.
+    final actions = _houseActions;
+    if (!actions.edit && (existingHouse != null || !actions.create)) return;
     _buildingBaseVersion = existingHouse?.updatedAt;
     _initialBuildingGeometry = existingHouse == null ? null : _geometrySignature(
         existingHouse.latitude, existingHouse.longitude, existingHouse.additionalData);
@@ -1854,6 +1867,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     final editingId = edState.editingBuildingHouseId;
 
     if (editingId != null) {
+      if (!_houseActions.edit) return;
       final rawData = ref.read(mapDataProvider);
       SavedLocationResponse? existing;
       for (final loc in rawData.locations) {
@@ -1930,16 +1944,19 @@ class MapScreenState extends ConsumerState<MapScreen>
               ifUnmodifiedSince: baseVersion,
             );
           },
-          offline: () => repo.applyBuildingFootprint(
-            isHouse: true,
-            id: buildingId,
-            center: centroid,
-            additionalData: mergedAdditional,
-            offlineUpdate: update.toJson(),
-            floors: edState.draftHouseFloors,
-            houseKind: houseKind.gisCode,
-            baseVersion: baseVersion,
-          ),
+          offline: () {
+            if (!_houseActions.edit) throw const OfflineWriteNotPermitted();
+            return repo.applyBuildingFootprint(
+              isHouse: true,
+              id: buildingId,
+              center: centroid,
+              additionalData: mergedAdditional,
+              offlineUpdate: update.toJson(),
+              floors: edState.draftHouseFloors,
+              houseKind: houseKind.gisCode,
+              baseVersion: baseVersion,
+            );
+          },
         );
         edCtrl.clearBuildingDraft();
         edCtrl.exitEditor();
@@ -1959,7 +1976,7 @@ class MapScreenState extends ConsumerState<MapScreen>
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Ошибка сохранения 3D-контура дома: $e'),
+              content: Text(houseActionError(e)),
               backgroundColor: AppTheme.red(context),
             ),
           );
@@ -1969,8 +1986,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
 
     // Создание нового 3D-дома (выбираем котельную: текущая выбранная или ближайшая)
-    final perms = ref.read(permissionStateProvider);
-    if (!perms.hasPermission(PermissionKey.savedLocationCreate)) {
+    if (!_houseActions.create) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -2476,7 +2492,7 @@ class MapScreenState extends ConsumerState<MapScreen>
           }
           if (editorState.tool == NetworkEditorTool.drawHouseBuilding &&
               editorState.editingBuildingHouseId == null &&
-              existing?.house != null && perms.hasPermission(PermissionKey.savedLocationUpdate)) {
+              existing?.house != null && _houseActions.edit) {
             HapticFeedback.selectionClick();
             _startDraw3DHouseBuilding(existingHouse: existing!.house);
             return;
@@ -3263,7 +3279,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
 
     final perms = ref.read(permissionStateProvider);
-    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+    final hasRso = ref.read(_mapUsesBoilerListProvider);
     if (hasRso && _selectedBoilerHouse == null) {
       // Create Boiler House
       if (!perms.hasPermission(PermissionKey.boilerHouseCreate)) {
@@ -3288,7 +3304,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       }
     } else {
       // Create House (linked to selected Boiler House or standalone in UK-only mode)
-      if (!perms.hasPermission(PermissionKey.savedLocationCreate)) {
+      if (!_houseActions.create) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: const Text('Нет прав на создание адресов'), backgroundColor: AppTheme.red(context)),
@@ -3408,9 +3424,11 @@ class MapScreenState extends ConsumerState<MapScreen>
         hasRso && permState.allowsAction(PermissionKey.heatingNetworkWrite);
     final canEditBoilers = hasRso && (permState.hasPermission(PermissionKey.boilerHouseCreate) ||
         permState.hasPermission(PermissionKey.boilerHouseUpdate));
-    final canEditHouses = permState.hasPermission(PermissionKey.savedLocationCreate) ||
-        permState.hasPermission(PermissionKey.savedLocationUpdate);
-    if (!hasRso && _selectedBoilerHouse != null) {
+    final actions = _houseScope == ref.watch(houseSessionProvider)
+        ? ref.watch(houseActionsProvider) : noHouseActions;
+    final canEditHouses = actions.create || actions.edit;
+    final showBoilers = ref.watch(_mapUsesBoilerListProvider);
+    if (!showBoilers && _selectedBoilerHouse != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _selectedBoilerHouse != null) {
           _clearBoilerHouseFilter();
@@ -3440,7 +3458,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     // Внутри выбранной котельной карта/трубы строятся по полному набору домов
     // этой котельной из rawMapData (с учётом тумблера «С инцидентами»), чтобы
     // ввод поискового запроса по домам не стирал котельную и трубы с карты.
-    _selectedScope = !hasRso || _selectedBoilerHouse == null ? null
+    _selectedScope = !showBoilers || _selectedBoilerHouse == null ? null
         : _computeHoverScopeForBoilerHouse(rawMapData, _selectedBoilerHouse!.id);
     final houseKind = ref.watch(mapFilterProvider.select((f) => f.houseKind));
     var mapVisualData = _selectedScope == null
@@ -4281,7 +4299,7 @@ class MapScreenState extends ConsumerState<MapScreen>
             ),
 
           // 3c. Плашка активного фильтра «Дома котельной» с быстрым сбросом на всю карту
-          if (!editorState.isActive && _selectedBoilerHouse != null)
+          if (showBoilers && !editorState.isActive && _selectedBoilerHouse != null)
             _buildBoilerHousesFilterBanner(
               _selectedBoilerHouse!,
               housesCount: _boilerHouseResultCount(rawMapData, _selectedBoilerHouse!.id),
@@ -4520,7 +4538,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                 child: Center(
                   child: _CollapsedSheetPill(
                     sheetController: _sheetController,
-                    label: !hasRso
+                    label: !showBoilers
                         ? 'Дома'
                         : ((_selectedBoilerHouse?.address.trim().isNotEmpty ??
                                 false)
@@ -4528,7 +4546,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                             : 'Объекты'),
                     // В режиме УК число инцидентов уже есть на кнопке
                     // «Инциденты». Рядом с «Дома» оно выглядит числом домов.
-                    incidentCount: !hasRso ? 0 : _selectedBoilerHouse != null
+                    incidentCount: !showBoilers ? 0 : _selectedBoilerHouse != null
                         ? _activeIncidentsForBoilerHouse(
                             mapData,
                             _selectedBoilerHouse!.id,
@@ -5254,7 +5272,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                         ),
 
                         // 3. Header when viewing a selected boiler house
-                        if (_selectedBoilerHouse != null)
+                        if (_selectedBoilerHouse != null && ref.watch(_mapUsesBoilerListProvider))
                           _buildFilterHeader(
                             mapData,
                             hPad: hPad,
@@ -5353,7 +5371,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   Widget _buildSearchBar(List<String> sections, double sheetWidth) {
     final filter = ref.watch(mapFilterProvider);
     final rawMapData = ref.watch(mapDataProvider);
-    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final hasRso = ref.watch(_mapUsesBoilerListProvider);
     final showBoilerFilters = hasRso && _selectedBoilerHouse == null;
     final showInlineToggle = showBoilerFilters && sheetWidth >= 560;
     final problemCount = showBoilerFilters
@@ -6219,9 +6237,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                             runSpacing: 6,
                             children: [
                               _build2GISButton(loc.latitude, loc.longitude),
-                              if (ref
-                                  .read(permissionStateProvider)
-                                  .hasPermission(PermissionKey.savedLocationUpdate))
+                              if (_houseActions.edit)
                                 InkWell(
                                   key: const ValueKey('house_mini_card_edit_3d_btn'),
                                   borderRadius: BorderRadius.circular(10),
@@ -6763,10 +6779,12 @@ class MapScreenState extends ConsumerState<MapScreen>
     bool compactEmpty = false,
     bool ultraCompactEmpty = false,
   }) {
-    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final rights = ref.watch(permissionStateProvider);
+    final hasRso = ref.watch(_mapUsesBoilerListProvider);
     if (!hasRso || _selectedBoilerHouse != null) {
-      // В режиме «Только УК» показываем сразу все дома организации; в режиме РСО
-      // при выбранной котельной — дома этой котельной.
+      // В том числе в УК + РСО без доступа к котельным показываем дома
+      // организации напрямую. Пока права неизвестны, не открываем каталог.
+      if (!rights.hasPermission(PermissionKey.savedLocationRead)) return const [];
       final rawData = ref.watch(mapDataProvider);
       final mapFilter = ref.watch(mapFilterProvider);
       final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
@@ -7476,6 +7494,8 @@ class MapScreenState extends ConsumerState<MapScreen>
         houseIncidents, _activeIncidentsForHouse(ref.read(mapDataProvider), merge.otherId),
       );
     }
+    final actions = _houseActions;
+    final canReadIncidents = ref.watch(canReadIncidentsProvider);
     final shown = merge?.display(loc) ?? loc;
     final hasIncident = houseIncidents.isNotEmpty;
     final statusColor = hasIncident
@@ -7589,7 +7609,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                                   color: AppTheme.accent(ctx),
                                 ),
                                 const SizedBox(width: 10),
-                                const Text('Открыть карточку'),
+                                const Flexible(child: Text('Открыть карточку')),
                               ],
                             ),
                           ),
@@ -7603,11 +7623,11 @@ class MapScreenState extends ConsumerState<MapScreen>
                                   color: AppTheme.green(ctx),
                                 ),
                                 const SizedBox(width: 10),
-                                const Text('Показать на карте'),
+                                const Flexible(child: Text('Показать на карте')),
                               ],
                             ),
                           ),
-                          PopupMenuItem(
+                          if (actions.edit) PopupMenuItem(
                             value: 'edit',
                             child: Row(
                               children: [
@@ -7617,11 +7637,11 @@ class MapScreenState extends ConsumerState<MapScreen>
                                   color: AppTheme.orange(ctx),
                                 ),
                                 const SizedBox(width: 10),
-                                const Text('Редактировать'),
+                                const Flexible(child: Text('Редактировать')),
                               ],
                             ),
                           ),
-                          if (ref.read(canReadIncidentsProvider)) PopupMenuItem(
+                          if (canReadIncidents) PopupMenuItem(
                             value: 'incidents',
                             child: Row(
                               children: [
@@ -7633,11 +7653,11 @@ class MapScreenState extends ConsumerState<MapScreen>
                                       : AppTheme.accent(ctx),
                                 ),
                                 const SizedBox(width: 10),
-                                const Text('Инциденты'),
+                                const Flexible(child: Text('Инциденты')),
                               ],
                             ),
                           ),
-                          PopupMenuItem(
+                          if (actions.delete) PopupMenuItem(
                             value: 'delete',
                             child: Row(
                               children: [
@@ -7647,10 +7667,10 @@ class MapScreenState extends ConsumerState<MapScreen>
                                   color: AppTheme.red(ctx),
                                 ),
                                 const SizedBox(width: 10),
-                                Text(
+                                Flexible(child: Text(
                                   'Удалить',
                                   style: TextStyle(color: AppTheme.red(ctx)),
-                                ),
+                                )),
                               ],
                             ),
                           ),
@@ -7740,15 +7760,16 @@ class MapScreenState extends ConsumerState<MapScreen>
       ),
     );
 
-    if (isWide) return card;
+    final count = (actions.delete ? 1 : 0) + (actions.edit ? 1 : 0) + (canReadIncidents ? 1 : 0);
+    if (isWide || count == 0) return card;
 
     return Slidable(
       key: ValueKey('loc_${loc.id}'),
       endActionPane: ActionPane(
         motion: const ScrollMotion(),
-        extentRatio: 0.65,
+        extentRatio: switch (count) { 1 => .3, 2 => .5, _ => .65 },
         children: [
-          CustomSlidableAction(
+          if (actions.delete) CustomSlidableAction(
             onPressed: (_) => _deleteLocation(loc),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -7779,7 +7800,7 @@ class MapScreenState extends ConsumerState<MapScreen>
               ],
             ),
           ),
-          CustomSlidableAction(
+          if (actions.edit) CustomSlidableAction(
             onPressed: (_) => _editLocation(loc),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -7810,7 +7831,7 @@ class MapScreenState extends ConsumerState<MapScreen>
               ],
             ),
           ),
-          if (ref.read(canReadIncidentsProvider)) CustomSlidableAction(
+          if (canReadIncidents) CustomSlidableAction(
             onPressed: (_) => _showLocationIncidents(loc),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -8267,11 +8288,20 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _deleteLocation(SavedLocationResponse loc) async {
-    // 1. Проверяем, привязан ли дом к инцидентам
-    final syncRepo = ref.read(syncRepositoryProvider);
-    final linkedIncidents = await syncRepo.getIncidentsForLocation(loc.id);
-
-    if (linkedIncidents.isNotEmpty) {
+    if (!_houseActions.delete) return;
+    List<IncidentResponse> linkedIncidents = const [];
+    if (ref.read(canReadIncidentsProvider)) {
+      try {
+        linkedIncidents = await ref.read(syncRepositoryProvider).getIncidentsForLocation(loc.id);
+      } catch (error) {
+        if (mounted && _sameHouseSession) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(houseActionError(error))));
+        }
+        return;
+      }
+    }
+    if (!mounted || !_houseActions.delete) return;
+    if (linkedIncidents.isNotEmpty && ref.read(canReadIncidentsProvider)) {
       // Показываем предупреждение с информацией об инцидентах
       if (!mounted) return;
       final action = await showDialog<String>(
@@ -8353,68 +8383,17 @@ class MapScreenState extends ConsumerState<MapScreen>
       if (!confirm) return;
     }
 
-    // 2. Выполняем удаление
-    final canWrite = ref.read(writeAccessProvider);
-    if (!canWrite) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: const Text(offlineNotPermittedMessage), backgroundColor: AppTheme.red(context)),
-        );
-      }
-      return;
-    }
-    // OFFLINE: сервер может отказать (у дома счета и тарифы) и спросить
-    // подтверждение — без связи этот диалог невозможен.
-    if (ref.read(isOfflineProvider)) {
-      _showOnlineOnly('Удаление дома');
-      return;
-    }
+    if (!mounted || !_houseActions.delete) return;
     try {
-      await ref.read(locationServiceProvider).deleteSavedLocation(loc.id);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Дом удален')));
-      }
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 409 && mounted) {
-        // Дом с привязанными данными — показываем предупреждение.
-        final data = e.response?.data;
-        final blockers = data is Map ? data['blockers'] as Map? : null;
-        final accounts = blockers?['accounts'] ?? 0;
-        final tariffs = blockers?['tariffs'] ?? 0;
-
-        final forceConfirm = await showIosConfirmDialog(
-          context,
-          title: 'Дом с данными',
-          message: 'У дома ${loc.name} привязаны:\n'
-              '• Лицевых счетов: $accounts\n'
-              '• Тарифов: $tariffs\n\n'
-              'Удаление уничтожит все связанные данные безвозвратно.',
-          confirmLabel: 'Удалить всё',
-          isDestructive: true,
-          icon: Icons.warning_amber_rounded,
-        );
-        if (forceConfirm) {
-          try {
-            await ref.read(locationServiceProvider).deleteSavedLocation(loc.id, force: true);
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Дом и все данные удалены')),
-              );
-            }
-          } catch (e2) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Ошибка удаления: $e2')),
-              );
-            }
-          }
-        }
-      } else if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка удаления: $e')));
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка удаления: $e')));
+      final deleted = await deleteConfirmedHouse(
+        context, ref.read(locationServiceProvider), loc,
+        canDelete: () => _houseActions.delete,
+      );
+      if (!mounted || !_sameHouseSession || !deleted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Дом удалён')));
+    } catch (error) {
+      if (mounted && _sameHouseSession) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(houseActionError(error))));
       }
     }
   }
@@ -8430,6 +8409,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _editLocation(SavedLocationResponse loc) async {
+    if (!_houseActions.edit) return;
     final result = await showDialog<SavedLocationResponse>(
       context: context,
       builder: (context) => HouseFormDialog(

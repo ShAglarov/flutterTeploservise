@@ -6,6 +6,7 @@ import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/widgets/house_detail/house_media_docs.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart';
 
 void main() {
   testWidgets('Похожие документы на 320 различимы до скачивания', (
@@ -41,7 +42,13 @@ void main() {
     addTearDown(dio.close);
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [dioProvider.overrideWithValue(dio)],
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          permissionStateProvider.overrideWith(() => ActionRights({
+            PermissionKey.savedLocationRead,
+            PermissionKey.savedLocationDelete,
+          })),
+        ],
         child: MaterialApp(
           home: Scaffold(
             body: Builder(

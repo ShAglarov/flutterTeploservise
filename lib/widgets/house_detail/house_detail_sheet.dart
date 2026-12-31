@@ -11,6 +11,7 @@ import '../../models/boiler_house_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../models/permission_key.dart';
+import '../house_action_access.dart';
 import '../../providers/map_providers.dart';
 import '../../screens/accounts_list_screen.dart';
 import '../../screens/announcement_editor_screen.dart';
@@ -147,7 +148,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
     BuildContext sheetCtx,
     SavedLocationResponse loc,
   ) async {
-    if (_togglingOffBalance) return;
+    if (_togglingOffBalance || !canUseRecord || loc.id != initialLocation.id ||
+        !ref.read(houseActionsProvider).manage) {
+      return;
+    }
     final currentlyOff = loc.isOffBalance == true;
     final targetOff = !currentlyOff;
     final reasonCtrl = TextEditingController();
@@ -251,7 +255,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
     final reason = reasonCtrl.text.trim();
     reasonCtrl.dispose();
 
-    if (!mounted || confirmed != true || !canUseRecord || loc.id != initialLocation.id) return;
+    if (!mounted || confirmed != true || !canUseRecord || loc.id != initialLocation.id ||
+        !ref.read(houseActionsProvider).manage) {
+      return;
+    }
 
     setState(() => _togglingOffBalance = true);
     final session = TenantService.sessionGeneration;
@@ -479,7 +486,8 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
 
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     BoilerHouseResponse? linkedBH;
-    if (hasRso && loc.boilerHouseId != null) {
+    if (hasRso && loc.boilerHouseId != null &&
+        ref.watch(permissionStateProvider).hasPermission(PermissionKey.boilerHouseRead)) {
       for (final bh in data.boilerHouses) {
         if (bh.id == loc.boilerHouseId) {
           linkedBH = bh;
@@ -523,8 +531,9 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
     final perms = ref.watch(permissionStateProvider);
     final canCreateAnnouncement =
         perms.hasPermission(PermissionKey.announcementCreate);
-    final canUpdateLocation =
-        perms.hasPermission(PermissionKey.savedLocationUpdate);
+    final actions = ref.watch(houseActionsProvider);
+    final canUpdateLocation = actions.edit;
+    bool currentHouse() => canUseRecord && loc.id == initialLocation.id;
     final canMerge = !widget.sourceOnly && canUpdateLocation &&
         registry != null && !registry.cached &&
         (pair?.localOnly == true || registry.confirmedPairIds.contains(loc.id)) &&
@@ -553,7 +562,8 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
           location: shown,
           commissioningYear: pair?.values['gis_commissioning_year'] as int?,
           showThermalServices: hasRso,
-          onEdit: () {
+          onEdit: !canUpdateLocation ? null : () {
+            if (!currentHouse() || !ref.read(houseActionsProvider).edit) return;
             Navigator.pop(sheetCtx);
             onEditLocation(loc);
           },
@@ -579,6 +589,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
           canReadIncidents: canRead,
           canCreateAnnouncement: canCreateAnnouncement,
           canUpdateLocation: canUpdateLocation,
+          canManage: actions.manage,
         );
 
         final boilerCard = linkedBH != null
@@ -646,6 +657,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
                     onSelected: (value) {
                       switch (value) {
                         case 'edit':
+                          if (!currentHouse() || !ref.read(houseActionsProvider).edit) return;
                           Navigator.pop(sheetCtx);
                           onEditLocation(loc);
                           break;
@@ -671,19 +683,20 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
                           _confirmAndToggleOffBalance(sheetCtx, loc);
                           break;
                         case 'delete':
+                          if (!currentHouse() || !ref.read(houseActionsProvider).delete) return;
                           Navigator.pop(sheetCtx);
                           onDeleteLocation(loc);
                           break;
                       }
                     },
                     itemBuilder: (menuCtx) => [
-                      const PopupMenuItem(
+                      if (canUpdateLocation) const PopupMenuItem(
                         value: 'edit',
                         child: Row(
                           children: [
                             Icon(Icons.edit_rounded, size: 19),
                             SizedBox(width: 10),
-                            Text('Редактировать дом'),
+                            Flexible(child: Text('Редактировать дом')),
                           ],
                         ),
                       ),
@@ -693,7 +706,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
                           children: [
                             Icon(Icons.copy_rounded, size: 19),
                             SizedBox(width: 10),
-                            Text('Скопировать адрес'),
+                            Flexible(child: Text('Скопировать адрес')),
                           ],
                         ),
                       ),
@@ -703,7 +716,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
                           children: [
                             Icon(Icons.warning_amber_rounded, size: 19),
                             SizedBox(width: 10),
-                            Text('Инциденты по дому'),
+                            Flexible(child: Text('Инциденты по дому')),
                           ],
                         ),
                       ),
@@ -714,12 +727,12 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
                             children: [
                               Icon(Icons.picture_as_pdf_rounded, size: 19),
                               SizedBox(width: 10),
-                              Text('Экспорт инцидентов в PDF'),
+                              Flexible(child: Text('Экспорт инцидентов в PDF')),
                             ],
                           ),
                         ),
-                      const PopupMenuDivider(),
-                      if (canUpdateLocation)
+                      if (actions.manage || actions.delete) const PopupMenuDivider(),
+                      if (actions.manage)
                         PopupMenuItem(
                           value: 'toggle_off_balance',
                           child: Builder(
@@ -744,18 +757,18 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
                                     color: itemColor,
                                   ),
                                   const SizedBox(width: 10),
-                                  Text(
+                                  Flexible(child: Text(
                                     isOffBalance
                                         ? 'Вернуть на баланс'
                                         : 'Снять с баланса',
                                     style: TextStyle(color: itemColor),
-                                  ),
+                                  )),
                                 ],
                               );
                             },
                           ),
                         ),
-                      PopupMenuItem(
+                      if (actions.delete) PopupMenuItem(
                         value: 'delete',
                         child: Row(
                           children: [
@@ -765,10 +778,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
                               color: AppTheme.red(menuCtx),
                             ),
                             const SizedBox(width: 10),
-                            Text(
+                            Flexible(child: Text(
                               'Удалить дом',
                               style: TextStyle(color: AppTheme.red(menuCtx)),
-                            ),
+                            )),
                           ],
                         ),
                       ),
@@ -873,6 +886,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
     required bool canReadIncidents,
     required bool canCreateAnnouncement,
     required bool canUpdateLocation,
+    required bool canManage,
   }) {
     final accent = AppTheme.accent(sheetCtx);
     final green = AppTheme.green(sheetCtx);
@@ -1001,11 +1015,15 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
             title: 'Изменить 3D-контур',
             subtitle: 'Стены, высота и этажность на карте',
             onTap: () {
+              if (!canUseRecord || loc.id != initialLocation.id ||
+                  !ref.read(houseActionsProvider).edit) {
+                return;
+              }
               Navigator.pop(sheetCtx);
               widget.onDraw3DBuilding!(loc);
             },
           ),
-        if (canUpdateLocation)
+        if (canManage)
           IosNavTile(
             icon: isOffBalance
                 ? Icons.unarchive_outlined

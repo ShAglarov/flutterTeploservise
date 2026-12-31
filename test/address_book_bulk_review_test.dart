@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,9 +6,12 @@ import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/address_book_screen.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
-import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart';
 
 class _LocalHouses extends Fake implements SyncRepository {
   final removed = <int>[];
@@ -17,14 +21,37 @@ class _LocalHouses extends Fake implements SyncRepository {
       removed.add(backendId);
 }
 
-class _Permissions extends PermissionStateNotifier {
-  @override
-  PermissionSnapshot build() =>
-      const PermissionSnapshot(isLoaded: true, permissions: {});
-}
+const _delete = {PermissionKey.savedLocationRead, PermissionKey.savedLocationDelete};
+const _read = {PermissionKey.savedLocationRead};
+const _linked =
+    'Дом «Мира, 2» нельзя удалить: с ним связаны лицевых счетов: 7, '
+    'участков теплосети: 1. Удаление уничтожит эти данные без возможности восстановления.';
 
 class _Locations extends Fake implements LocationService {
   final calls = <(List<int>, bool)>[];
+  final single = <(int, bool)>[];
+  (int, String)? failure;
+
+  @override
+  Future<void> deleteSavedLocation(
+    int id, {
+    bool force = false,
+    String? idempotencyKey,
+  }) async {
+    single.add((id, force));
+    if (failure != null && !force) {
+      final request = RequestOptions(path: '/locations/$id');
+      throw DioException.badResponse(
+        statusCode: failure!.$1,
+        requestOptions: request,
+        response: Response(
+          requestOptions: request,
+          statusCode: failure!.$1,
+          data: {'detail': failure!.$2},
+        ),
+      );
+    }
+  }
   bool failFirst = false;
   bool failSecond = false;
   bool secondSucceeded = false;
@@ -91,7 +118,11 @@ class _Locations extends Fake implements LocationService {
   }
 }
 
-Future<_Locations> _open(WidgetTester t) async {
+Future<_Locations> _directory(
+  WidgetTester t, {
+  ActionRights? rights,
+  bool offline = false,
+}) async {
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = const Size(390, 844);
   addTearDown(t.view.reset);
@@ -100,12 +131,19 @@ Future<_Locations> _open(WidgetTester t) async {
     ProviderScope(
       overrides: [
         locationServiceProvider.overrideWithValue(svc),
-        permissionStateProvider.overrideWith(_Permissions.new),
+        permissionStateProvider.overrideWith(() => rights ?? ActionRights(_delete)),
+        isOfflineProvider.overrideWithValue(offline),
+        canEditOfflineProvider.overrideWithValue(true),
       ],
       child: const MaterialApp(home: AddressBookScreen()),
     ),
   );
   await t.pumpAndSettle();
+  return svc;
+}
+
+Future<_Locations> _open(WidgetTester t, {ActionRights? rights}) async {
+  final svc = await _directory(t, rights: rights);
   await t.longPress(find.text('Мира, 1'));
   await t.pumpAndSettle();
   for (final id in [2, 3]) {
@@ -123,7 +161,134 @@ Future<void> _press(WidgetTester t, String label) async {
   expect(t.takeException(), isNull);
 }
 
+Future<void> _menu(WidgetTester t) async {
+  await t.tap(find.byTooltip('Действия с домом').at(1));
+  await t.pumpAndSettle();
+}
+
 void main() {
+  testWidgets('Адреса. Нет обхода по роли, право правки не разрешает удалять', (t) async {
+    final rights = ActionRights(_read, admin: true);
+    final svc = await _directory(t, rights: rights);
+    expect(find.byTooltip('Добавить адрес'), findsNothing);
+    await t.longPress(find.text('Мира, 2'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Выбрано:'), findsNothing);
+    if (find.byType(BottomSheet).evaluate().isNotEmpty) {
+      expect(find.text('Изменить'), findsNothing);
+      await t.tap(find.byTooltip('Закрыть'));
+      await t.pumpAndSettle();
+    }
+    await _menu(t);
+    expect(find.text('Скопировать адрес'), findsOneWidget);
+    for (final option in ['Изменить', 'Снять с баланса', 'Выбрать', 'Удалить']) {
+      expect(find.text(option), findsNothing);
+    }
+    await t.tapAt(const Offset(20, 20));
+    await t.pumpAndSettle();
+    rights.change({..._read, PermissionKey.savedLocationUpdate});
+    await t.pumpAndSettle();
+    await _menu(t);
+    expect(find.text('Изменить'), findsOneWidget);
+    expect(find.text('Удалить'), findsNothing);
+    await _press(t, 'Выбрать');
+    expect(find.byTooltip('Заполнить поля'), findsOneWidget);
+    expect(find.byTooltip('Удалить выбранные'), findsNothing);
+    expect(svc.single, isEmpty);
+  });
+
+  testWidgets('Отзыв правки скрывает кнопку на открытой карточке адреса', (t) async {
+    final rights = ActionRights({..._read, PermissionKey.savedLocationUpdate});
+    final svc = await _directory(t, rights: rights);
+    await _press(t, 'Мира, 2');
+    expect(find.text('Изменить'), findsOneWidget);
+    rights.change(_read);
+    await t.pumpAndSettle();
+    expect(find.text('Изменить'), findsNothing);
+    expect(svc.single, isEmpty);
+  });
+
+  testWidgets('Правка без сети допустима, удаление и массовая правка требуют сервера', (t) async {
+    await _directory(t, rights: ActionRights({..._delete, PermissionKey.savedLocationUpdate}), offline: true);
+    await _menu(t);
+    expect(find.text('Изменить'), findsOneWidget);
+    expect(find.text('Удалить'), findsNothing);
+    expect(find.text('Выбрать'), findsNothing);
+    expect(find.text('Снять с баланса'), findsNothing);
+  });
+
+  for (final change in ['права', 'загрузка прав', 'организация']) {
+    testWidgets('После подтверждения снова проверяются $change', (t) async {
+      final rights = ActionRights(_delete);
+      final svc = await _directory(t, rights: rights);
+      await _menu(t);
+      expect(find.text('Изменить'), findsNothing);
+      await _press(t, 'Удалить');
+      if (change == 'организация') {
+        final container = ProviderScope.containerOf(t.element(find.byType(AddressBookScreen)), listen: false);
+        container.read(currentOrganizationProvider.notifier).set(35);
+      } else {
+        rights.change(change == 'права' ? _read : _delete, admin: true, loaded: change == 'права');
+      }
+      await t.pumpAndSettle();
+      await _press(t, 'Удалить');
+      expect(svc.single, isEmpty);
+    });
+  }
+
+  for (final code in [403, 409]) {
+    testWidgets('$code без подтверждения связей не позволяет удалить принудительно', (t) async {
+      final svc = await _directory(t);
+      svc.failure = (code, code == 403 ? 'permission_denied' : 'Версия устарела');
+      await _menu(t);
+      await _press(t, 'Удалить');
+      await _press(t, 'Удалить');
+      expect(svc.single, [(2, false)]);
+      expect(find.text('Удалить всё'), findsNothing);
+      expect(find.textContaining('DioException'), findsNothing);
+      expect(find.textContaining(code == 403 ? 'Недостаточно прав' : 'Версия устарела'), findsOneWidget);
+    });
+  }
+
+  for (final revoke in [true, false]) {
+    testWidgets('Связи подтверждает сервер, повтор с force, отзыв права = $revoke', (t) async {
+      final rights = ActionRights(_delete);
+      final svc = await _directory(t, rights: rights);
+      svc.failure = (409, _linked);
+      await _menu(t);
+      await _press(t, 'Удалить');
+      await _press(t, 'Удалить');
+      expect(svc.single, [(2, false)]);
+      expect(find.textContaining('участков теплосети: 1'), findsOneWidget);
+      if (revoke) rights.change(_read);
+      await _press(t, 'Удалить всё');
+      expect(svc.single, [(2, false), if (!revoke) (2, true)]);
+    });
+  }
+
+  testWidgets('После отзыва права массовое удаление не переходит ко второму шагу', (t) async {
+    final rights = ActionRights(_delete);
+    final svc = await _open(t, rights: rights);
+    await _press(t, 'Удалить без связей');
+    rights.change(_read);
+    await _press(t, 'Удалить 1');
+    expect(svc.calls, hasLength(1));
+    expect(svc.calls.single.$2, isFalse);
+  });
+
+  testWidgets('Пропуск по иной причине исключает принудительное удаление', (t) async {
+    final svc = await _open(t);
+    svc.first = {
+      'deleted': 2,
+      'skipped': [{'id': 2, 'reason': 'Версия изменилась'}],
+      'errors': [],
+    };
+    await _press(t, 'Удалить без связей');
+    expect(find.text('Удалить 1'), findsNothing);
+    expect(find.text('Итог удаления'), findsOneWidget);
+    expect(svc.calls, hasLength(1));
+  });
+
   test('Кэш удаляет лишь однозначно подтверждённые сервером дома', () async {
     final api = FakeAdapter();
     final dio = fakeDio(api);

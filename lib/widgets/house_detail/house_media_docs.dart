@@ -1,4 +1,6 @@
 import '../offline_photo_image.dart';
+import '../house_action_access.dart';
+import '../../utils/billing_read_scope.dart';
 import 'dart:async';
 import 'package:universal_io/universal_io.dart';
 import 'dart:ui';
@@ -190,7 +192,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Ошибка удаления фото: $e'),
+            content: Text('Ошибка удаления фото: ${houseActionError(e)}'),
             backgroundColor: AppTheme.red(context),
           ),
         );
@@ -613,6 +615,11 @@ class _HouseDocumentsSheet extends ConsumerStatefulWidget {
 }
 
 class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
+  late final _entryScope = ref.read(billingReadScopeProvider);
+  bool get _sameSession => mounted && _entryScope == ref.read(billingReadScopeProvider);
+  bool get _canUpload => _sameSession && ref.read(houseActionsProvider).edit;
+  bool get _canDelete => _sameSession && ref.read(canDeleteHouseDocumentProvider);
+
   List<Map<String, dynamic>> _documents = const [];
   bool _loading = true;
   bool _uploading = false;
@@ -673,7 +680,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Не удалось загрузить список документов: $e'),
+            content: Text('Не удалось загрузить список документов: ${houseActionError(e)}'),
             backgroundColor: AppTheme.red(context),
           ),
         );
@@ -682,7 +689,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
   }
 
   Future<void> _uploadDocument() async {
-    if (_uploading) return;
+    if (_uploading || !_canUpload) return;
 
     final result = await FilePicker.pickFiles(
       type: FileType.custom,
@@ -698,7 +705,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
         'xlsx',
       ],
     );
-    if (result == null || result.files.isEmpty) return;
+    if (result == null || result.files.isEmpty || !_canUpload) return;
 
     final file = result.files.first;
     if ((kIsWeb ? file.bytes == null : file.path == null) || !mounted) return;
@@ -709,7 +716,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
       dio,
       initialTitle: file.name,
     );
-    if (meta == null || !mounted) return;
+    if (meta == null || !_canUpload) return;
 
     setState(() => _uploading = true);
     try {
@@ -725,6 +732,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
         formMap['description'] = meta['description'];
       }
       final formData = FormData.fromMap(formMap);
+      if (!_canUpload) return;
       final saved = await dio.post('/house-documents/upload', data: formData);
       await _loadDocuments();
 
@@ -742,7 +750,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Ошибка загрузки документа: $e'),
+            content: Text('Ошибка загрузки документа: ${houseActionError(e)}'),
             backgroundColor: AppTheme.red(context),
           ),
         );
@@ -827,7 +835,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Ошибка скачивания: $e'),
+            content: Text('Ошибка скачивания: ${houseActionError(e)}'),
             backgroundColor: AppTheme.red(context),
           ),
         );
@@ -839,7 +847,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
 
   Future<void> _deleteDocument(Map<String, dynamic> doc) async {
     final docId = (doc['id'] as num?)?.toInt();
-    if (docId == null || _deletingIds.contains(docId)) return;
+    if (docId == null || _deletingIds.contains(docId) || !_canDelete) return;
 
     final title =
         doc['title'] as String? ?? doc['filename'] as String? ?? 'документ';
@@ -852,7 +860,10 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!confirm || !mounted) return;
+    if (!confirm || !_canDelete || _deletingIds.contains(docId) ||
+        !_documents.any((row) => row['id'] == docId)) {
+      return;
+    }
 
     setState(() => _deletingIds.add(docId));
     try {
@@ -873,7 +884,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Ошибка удаления: $e'),
+            content: Text('Ошибка удаления: ${houseActionError(e)}'),
             backgroundColor: AppTheme.red(context),
           ),
         );
@@ -925,6 +936,9 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
         isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
     final headerIconBg =
         isDark ? const Color(0xFF4F46E5) : const Color(0xFF4338CA);
+    final sameSession = _entryScope == ref.watch(billingReadScopeProvider);
+    final canUpload = sameSession && ref.watch(houseActionsProvider).edit;
+    final canDelete = sameSession && ref.watch(canDeleteHouseDocumentProvider);
     final uploadBg =
         isDark ? const Color(0xFF2B2A5A) : const Color(0xFFEEF2FF);
     final uploadBorder =
@@ -1019,7 +1033,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                                 ),
                               ),
                             )
-                          else
+                          else if (canUpload)
                             IconButton(
                               tooltip: 'Загрузить документ',
                               onPressed: _uploadDocument,
@@ -1077,9 +1091,9 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                               icon: Icons.folder_open_rounded,
                               iconColor: headerIconBg,
                               title: 'Нет документов',
-                              subtitle:
+                              subtitle: !canUpload ? 'К дому пока не добавлены файлы' :
                                   'Загрузите техпаспорт, акты, договоры или другие файлы по дому',
-                              action: FilledButton.tonalIcon(
+                              action: !canUpload ? null : FilledButton.tonalIcon(
                                 onPressed: _uploading ? null : _uploadDocument,
                                 style: FilledButton.styleFrom(
                                   backgroundColor: uploadBg,
@@ -1128,7 +1142,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                                           for (int i = 0;
                                               i < _documents.length;
                                               i++) ...[
-                                            _buildDocumentRow(
+                                            _buildDocumentRow(canDelete,
                                               ctx,
                                               _documents[i],
                                             ),
@@ -1157,7 +1171,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
     );
   }
 
-  Widget _buildDocumentRow(BuildContext context, Map<String, dynamic> doc) {
+  Widget _buildDocumentRow(bool canDelete, BuildContext context, Map<String, dynamic> doc) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final isNarrow = MediaQuery.sizeOf(context).width < 380;
@@ -1288,7 +1302,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                         ),
                       ),
                     )
-                  else
+                  else if (canDelete)
                     IconButton(
                       tooltip: 'Удалить ${filename.isEmpty ? title : filename}',
                       onPressed: isBusy ? null : () => _deleteDocument(doc),

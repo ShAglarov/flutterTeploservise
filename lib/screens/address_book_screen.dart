@@ -5,10 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import '../models/location_models.dart';
-import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/location_service.dart';
-import '../services/permission_service.dart';
+import '../widgets/house_action_access.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../utils/gis_dictionaries.dart';
@@ -51,6 +50,11 @@ class AddressBookScreen extends ConsumerStatefulWidget {
 
 class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     with RealtimeScreenMixin<AddressBookScreen> {
+  late final _entryScope = ref.read(houseSessionProvider);
+  bool get _sameSession => mounted && _entryScope == ref.read(houseSessionProvider);
+  HouseActions get _actions => _sameSession ? ref.read(houseActionsProvider) : noHouseActions;
+  bool get _canDelete => _actions.delete;
+
   List<SavedLocationResponse> _locations = [];
   bool _isLoading = true;
   String? _error;
@@ -307,64 +311,25 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   // ── Удаление ──
 
   Future<void> _deleteSingle(SavedLocationResponse loc) async {
-    final canDelete = loc.canDelete ?? true;
-    if (!canDelete) {
-      // Предупреждение: данные есть.
-      await _confirmForceDelete(loc);
-      return;
-    }
-
+    if (!_canDelete) return;
     final confirmed = await _showSimpleConfirm(
       'Удалить «${loc.name}»?',
       'Адрес будет удалён из справочника.',
     );
-    if (confirmed != true || !mounted) return;
-
+    if (!mounted || confirmed != true || !_canDelete) return;
     try {
-      final svc = ref.read(locationServiceProvider);
-      await svc.deleteSavedLocation(loc.id);
+      final deleted = await deleteConfirmedHouse(
+        context, ref.read(locationServiceProvider), loc,
+        canDelete: () => _canDelete,
+      );
+      if (!mounted || !deleted || !_sameSession) return;
       _refreshDirectory();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('🗑️ ${loc.name} удалён'), backgroundColor: AppTheme.green(context)),
-        );
-      }
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 409) {
-        if (mounted) await _confirmForceDelete(loc);
-      } else {
-        _showError(e);
-      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('${loc.name} удалён'),
+        backgroundColor: AppTheme.green(context),
+      ));
     } catch (e) {
-      _showError(e);
-    }
-  }
-
-  Future<void> _confirmForceDelete(SavedLocationResponse loc) async {
-    final detail = _buildBlockerText(loc);
-    final confirmed = await showIosConfirmDialog(
-      context,
-      title: 'Удалить «${loc.name}»?',
-      message: '$detail\n\n'
-          'Лицевые счета, начисления и оплаты будут удалены БЕЗВОЗВРАТНО. '
-          'Если дом действительно лишний — перенесите счета в нужный дом или подтвердите удаление.',
-      confirmLabel: 'ВСЁ РАВНО УДАЛИТЬ',
-      isDestructive: true,
-      icon: Icons.warning_amber_rounded,
-    );
-    if (!confirmed || !mounted) return;
-
-    try {
-      final svc = ref.read(locationServiceProvider);
-      await svc.deleteSavedLocation(loc.id, force: true);
-      _refreshDirectory();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('🗑️ ${loc.name} удалён (force)'), backgroundColor: AppTheme.orange(context)),
-        );
-      }
-    } catch (e) {
-      _showError(e);
+      if (_sameSession) _showError(e);
     }
   }
 
@@ -386,7 +351,9 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   /// уйдёт и сколько останется из-за данных: без этого числа кнопка
   /// «удалить всё» — лотерея.
   Future<void> _deleteUnlinked() async {
-    if (_hasFilters) return;
+    bool allowed() => _canDelete && !_hasFilters &&
+        !ref.read(currentOrganizationFunctionProvider).hasRso;
+    if (!allowed()) return;
     final svc = ref.read(locationServiceProvider);
 
     Map<String, dynamic> preview;
@@ -395,7 +362,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Не удалось посчитать: $e'),
+        content: Text('Не удалось посчитать. ${houseActionError(e)}'),
         backgroundColor: AppTheme.red(context),
       ));
       return;
@@ -405,7 +372,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     final willDelete = (preview['will_delete'] as num?)?.toInt() ?? 0;
     final withData = (preview['with_data'] as num?)?.toInt() ?? 0;
 
-    if (!mounted || _hasFilters) return;
+    if (!mounted || !allowed()) return;
     if (total == 0) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('Все адреса привязаны к котельным — удалять нечего'),
@@ -429,14 +396,14 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       isDestructive: true,
       icon: Icons.cleaning_services_rounded,
     );
-    if (!confirmed || !mounted || _hasFilters) return;
+    if (!confirmed || !mounted || !allowed()) return;
 
     setState(() => _isLoading = true);
     try {
       final result = await svc.deleteUnlinkedLocations();
       final deleted = (result['deleted'] as num?)?.toInt() ?? 0;
       final skipped = (result['skipped_with_data'] as num?)?.toInt() ?? 0;
-      if (!mounted) return;
+      if (!mounted || !_sameSession) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(
           'Удалено адресов: $deleted'
@@ -449,7 +416,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       if (!mounted) return;
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Удаление не прошло: $e'),
+        content: Text('Удаление не прошло. ${houseActionError(e)}'),
         backgroundColor: AppTheme.red(context),
       ));
     }
@@ -486,7 +453,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   }
 
   Future<void> _bulkDelete() async {
-    if (_selectedIds.isEmpty || _deletingSelected) return;
+    if (!_canDelete || _selectedIds.isEmpty || _deletingSelected) return;
     // Подтверждение относится к конкретным адресам, даже при обновлении списка.
     final selected = {
       for (final house in _locations)
@@ -513,7 +480,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       if (other.isNotEmpty) ...['\nВ списке связи не указаны (${other.length})', ...other],
       if (linked.isNotEmpty) ...['\nИзвестны связи (${linked.length})', ...linked],
     ], action: 'Удалить без связей');
-    if (!confirmed || !mounted || _deletingSelected) return;
+    if (!confirmed || !mounted || !_canDelete || _deletingSelected) return;
     if (_selectedIds.length != selected.length ||
         !_selectedIds.containsAll(selected.keys) ||
         _locations.any((h) => selected.containsKey(h.id) && selected[h.id]!.name != h.name)) {
@@ -542,10 +509,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
             throw const FormatException('Проверьте список адресов после обновления.');
           }
           final name = row['name'] ?? selected[id]!.name;
-          if (key == 'errors') {
-            errors.add('№ $id · $name — ${row['error'] ?? 'ошибка удаления'}');
+          if (key == 'errors' || !hasLinkedHouseRecords(row['reason'])) {
+            errors.add('№ $id · $name — ${houseActionError(row['error'] ?? 'связанные данные не подтверждены')}');
           } else {
-            skipped[id] = '№ $id · $name — ${row['reason'] ?? _buildBlockerText(selected[id]!)}';
+            skipped[id] = '№ $id · $name — ${row['reason']}';
           }
         }
       }
@@ -561,7 +528,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     try {
       await run(selected.keys.toList());
       firstConfirmed = true;
-      if (!mounted) return;
+      if (!mounted || !_canDelete) return;
       if (skipped.isNotEmpty) {
         final force = await _deleteReview(
           'Дома со связанными данными',
@@ -574,7 +541,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
           cancel: 'Оставить',
           action: 'Удалить ${skipped.length}',
         );
-        if (!mounted) return;
+        if (!mounted || !_canDelete) return;
         if (force) {
           final retry = skipped.keys.toList();
           skipped.clear();
@@ -582,6 +549,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         }
       }
     } catch (e) {
+      if (e is DioException && e.response?.statusCode == 403 && !firstConfirmed) {
+        if (_sameSession) _showError(e);
+        return;
+      }
       failure = e is FormatException ? e.message : _dioMessage(e);
     } finally {
       if (mounted) {
@@ -590,11 +561,11 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
           if (firstConfirmed) _selectedIds.removeAll(selected.keys);
           _selectionMode = _selectedIds.isNotEmpty;
         });
-        if (firstConfirmed) _refreshDirectory();
+        if (firstConfirmed && _sameSession) _refreshDirectory();
       }
     }
 
-    if (!mounted) return;
+    if (!mounted || !_sameSession) return;
     if (!firstConfirmed) {
       // После разрыва связи сервер мог успеть завершить операцию. Не
       // повторяем запись и не снимаем выбор до сверки с актуальным списком.
@@ -645,6 +616,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   }
 
   Future<void> _openAddDialog() async {
+    if (!_actions.create) return;
     final result = await showDialog<SavedLocationResponse>(
       context: context,
       builder: (_) => HouseFormDialog(
@@ -653,7 +625,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         initialLocation: null,
       ),
     );
-    if (!mounted || result == null) return;
+    if (!mounted || !_sameSession || result == null) return;
     final isRsoOnly = ref.read(currentOrganizationFunctionProvider).isRsoOnly;
     if (result.isOffBalanceFor(isRsoOnly: isRsoOnly)) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -665,6 +637,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   }
 
   Future<void> _openEditDialog(SavedLocationResponse loc, {bool pickKind = false}) async {
+    if (!_actions.edit) return;
     final result = await showDialog<SavedLocationResponse>(
       context: context,
       builder: (_) => HouseFormDialog(
@@ -674,7 +647,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         pickHouseKindOnOpen: pickKind,
       ),
     );
-    if (result != null) _refreshDirectory();
+    if (result != null && _sameSession) _refreshDirectory();
   }
 
   // ── Helpers ──
@@ -690,14 +663,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     );
   }
 
-  String _dioMessage(Object e) {
-    if (e is DioException) {
-      final data = e.response?.data;
-      if (data is Map && data['detail'] != null) return data['detail'].toString();
-      return e.message ?? e.toString();
-    }
-    return e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
-  }
+  String _dioMessage(Object e) => houseActionError(e);
 
   void _showError(Object e) {
     if (!mounted) return;
@@ -714,6 +680,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   /// Только ОБЩИЕ для группы поля: название, координаты, ФИАС и
   /// кадастровый номер у каждого дома свои — пачкой их писать нельзя.
   Future<void> _bulkFill() async {
+    if (!_actions.manage || _selectedIds.isEmpty) return;
+    final ids = _selectedIds.toList();
     const yesNo = ['Да', 'Нет'];
     final fields = <BulkField>[
       BulkField('gis_house_kind', 'Тип дома', options: [
@@ -756,29 +724,36 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     final applied = await showBulkFieldsSheet(
       context: context,
       title: 'Заполнить поля у домов',
-      count: _selectedIds.length,
+      count: ids.length,
       fields: fields,
       onSubmit: (payload, {required overwrite, required dryRun}) async {
+        if (!_actions.manage || ids.length != _selectedIds.length || !_selectedIds.containsAll(ids)) {
+          throw 'Условия изменились. Проверьте права, подключение и выбор домов.';
+        }
         final kindLabel = payload['gis_house_kind'];
         if (kindLabel != null) {
           payload = {...payload, 'gis_house_kind': HouseBuildingKind.values
               .firstWhere((kind) => kind.label == kindLabel).gisCode};
         }
-        final response = await ref.read(dioProvider).post(
+        try {
+          final response = await ref.read(dioProvider).post(
               '/locations/bulk-update',
               data: {
-                'location_ids': _selectedIds.toList(),
+                'location_ids': ids,
                 'fields': payload,
                 'overwrite': overwrite,
                 'dry_run': dryRun,
               },
               options: Options(receiveTimeout: const Duration(minutes: 5)),
             );
-        return (response.data as Map).cast<String, dynamic>();
+          return (response.data as Map).cast<String, dynamic>();
+        } catch (error) {
+          throw houseActionError(error);
+        }
       },
     );
 
-    if (mounted && applied) {
+    if (mounted && _sameSession && applied) {
       setState(() {
         _selectionMode = false;
         _selectedIds.clear();
@@ -808,7 +783,16 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     final rows = registry?.directoryRows(_locations) ?? _locations;
     final total = _total();
     final partial = _hasMore && (total == null || total < _locations.length || registry?.mergedHouses.isNotEmpty == true);
-    final canUpdate = ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationUpdate);
+    final actions = _entryScope == ref.watch(houseSessionProvider)
+        ? ref.watch(houseActionsProvider) : noHouseActions;
+    ref.listen(houseActionsProvider, (_, next) {
+      if (!next.manage && !next.delete && _selectionMode) {
+        setState(() {
+          _selectedIds.clear();
+          _selectionMode = false;
+        });
+      }
+    });
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     ref.listen(currentOrganizationFunctionProvider, (_, _) => _loadLocations(silent: true));
     return Scaffold(
@@ -842,13 +826,13 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
             // Массовая правка сведений ГИС: состояние, стадия, часовая
             // зона и признаки собственности у домов одной организации
             // совпадают, а заполнялись по карточке на дом.
-            IosCircleIconButton(
+            if (actions.manage) IosCircleIconButton(
               icon: Icons.edit_note_rounded,
               tooltip: 'Заполнить поля',
               onPressed: _bulkFill,
             ),
             const SizedBox(width: 6),
-            IosCircleIconButton(
+            if (actions.delete) IosCircleIconButton(
               icon: Icons.delete_outline_rounded,
               iconColor: AppTheme.red(context),
               tooltip: 'Удалить выбранные',
@@ -863,14 +847,14 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                 tooltip: 'Снятые с баланса',
                 onPressed: _openOffBalance,
               )
-            else if (!_hasFilters)
+            else if (actions.delete && !_hasFilters)
               IosCircleIconButton(
                 icon: Icons.cleaning_services_outlined,
                 tooltip: 'Удалить все адреса без котельной',
                 onPressed: _deleteUnlinked,
               ),
             const SizedBox(width: 6),
-            IosCircleIconButton(
+            if (actions.create) IosCircleIconButton(
               icon: Icons.add_rounded,
               tooltip: 'Добавить адрес',
               onPressed: _openAddDialog,
@@ -898,7 +882,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                   builder: (context, constraints) => _directory(
                     constraints,
                     theme,
-                    canUpdate,
+                    actions,
                     registry: registry,
                     rows: rows,
                     count: _hasMore && !partial ? total : rows.isEmpty ? null : rows.length,
@@ -916,7 +900,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   Widget _directory(
     BoxConstraints constraints,
     ThemeData theme,
-    bool canUpdate, {
+    HouseActions actions, {
     required RegistryMapSnapshot? registry,
     required List<SavedLocationResponse> rows,
     required int? count,
@@ -1004,7 +988,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                           fit: isCompactList ? FlexFit.loose : FlexFit.tight,
                           child: _buildBody(
                             columns,
-                            canUpdate,
+                            actions,
                             registry: registry,
                             rows: rows,
                             shrinkWrap: isCompactList,
@@ -1024,7 +1008,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
 
   Widget _buildBody(
     AddressColumns columns,
-    bool canUpdate, {
+    HouseActions actions, {
     required RegistryMapSnapshot? registry,
     required List<SavedLocationResponse> rows,
     required bool shrinkWrap,
@@ -1075,10 +1059,17 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
               query: _searchQuery,
               selected: _selectedIds.contains(loc.id),
               selecting: _selectionMode,
-              onSelect: merge == null ? () => _toggleSelection(loc.id) : showSources,
+              onSelect: merge != null ? showSources
+                  : actions.manage || actions.delete ? () => _toggleSelection(loc.id) : null,
               onOpen: () async {
                 _focus.unfocus();
-                final edit = await showAddressDetails(context, shown, registry: snapshot);
+                final edit = await showAddressDetails(
+                  context,
+                  shown,
+                  registry: snapshot,
+                  canEdit: (sheet) => _entryScope == sheet.watch(houseSessionProvider) &&
+                      sheet.watch(houseActionsProvider).edit,
+                );
                 if (!mounted || !edit) return;
                 if (merge == null) {
                   await _openEditDialog(loc);
@@ -1087,7 +1078,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                 }
               },
               menu: merge == null
-                  ? _houseMenu(loc, canUpdate)
+                  ? _houseMenu(loc, actions)
                   : IconButton(
                       icon: const Icon(Icons.unfold_more_rounded),
                       tooltip: 'Показать исходные записи ГИС',
@@ -1147,6 +1138,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   }
 
   Future<void> _moveToOffBalance(SavedLocationResponse loc) async {
+    if (!_actions.manage) return;
     final reasonCtrl = TextEditingController();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1190,7 +1182,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     );
     final reason = reasonCtrl.text.trim();
     reasonCtrl.dispose();
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || !_actions.manage) return;
 
     try {
       await ref.read(locationServiceProvider).setOffBalance(
@@ -1198,7 +1190,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
             isOffBalance: true,
             reason: reason.isNotEmpty ? reason : null,
           );
-      if (!mounted) return;
+      if (!mounted || !_sameSession) return;
       _invalidateCounts();
       setState(() {
         _locations.removeWhere((l) => l.id == loc.id);
@@ -1214,14 +1206,14 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Ошибка: $e'),
+          content: Text(houseActionError(e)),
           backgroundColor: AppTheme.red(context),
         ),
       );
     }
   }
 
-  Widget _houseMenu(SavedLocationResponse loc, bool canUpdate) {
+  Widget _houseMenu(SavedLocationResponse loc, HouseActions actions) {
     return PopupMenuButton<String>(
       tooltip: 'Действия с домом',
       icon: Icon(Icons.more_horiz_rounded, color: Theme.of(context).colorScheme.onSurfaceVariant),
@@ -1245,18 +1237,18 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         }
       },
       itemBuilder: (_) => [
-        if (canUpdate && resolveHouseBuildingKind(loc) == HouseBuildingKind.unknown)
+        if (actions.edit && resolveHouseBuildingKind(loc) == HouseBuildingKind.unknown)
           const PopupMenuItem(value: 'kind', child: Text('Указать тип')),
-        const PopupMenuItem(value: 'edit', child: Text('Изменить')),
+        if (actions.edit) const PopupMenuItem(value: 'edit', child: Text('Изменить')),
         const PopupMenuItem(value: 'copy', child: Text('Скопировать адрес')),
-        const PopupMenuItem(value: 'select', child: Text('Выбрать')),
-        const PopupMenuDivider(),
-        if (canUpdate)
+        if (actions.manage || actions.delete) const PopupMenuItem(value: 'select', child: Text('Выбрать')),
+        if (actions.manage || actions.delete) const PopupMenuDivider(),
+        if (actions.manage)
           PopupMenuItem(
             value: 'off_balance',
             child: Text('Снять с баланса', style: TextStyle(color: AppTheme.orange(context))),
           ),
-        PopupMenuItem(
+        if (actions.delete) PopupMenuItem(
           value: 'delete',
           child: Text('Удалить', style: TextStyle(color: AppTheme.red(context))),
         ),
@@ -1265,6 +1257,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   }
 
   void _toggleSelection(int id) {
+    if (!_actions.manage && !_actions.delete) return;
     setState(() {
       if (!_selectedIds.remove(id)) _selectedIds.add(id);
       _selectionMode = _selectedIds.isNotEmpty;

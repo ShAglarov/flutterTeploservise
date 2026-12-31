@@ -34,6 +34,8 @@ import 'package:teploservice_flutter/widgets/house_kind_filter.dart';
 import 'package:teploservice_flutter/widgets/house_type_illustration.dart';
 import 'package:teploservice_flutter/widgets/ios_ui.dart';
 
+import 'support/action_rights.dart' show ActionRights;
+
 class _Map extends MapData {
   _Map(this.houses);
   final List<SavedLocationResponse> houses;
@@ -57,7 +59,7 @@ class _Unread extends UnreadCountsNotifier {
 class _Permissions extends PermissionStateNotifier {
   @override
   PermissionSnapshot build() => const PermissionSnapshot(
-    isLoaded: true, permissions: {PermissionKey.incidentRead: true},
+    isLoaded: true, permissions: {PermissionKey.incidentRead: true, PermissionKey.savedLocationRead: true},
   );
 }
 
@@ -126,9 +128,12 @@ Future<void> _openPanel(
   _Footprints? footprints,
   List<SavedLocationResponse>? houses,
   Stream<List<IncidentResponse>>? incidents,
+  ActionRights? rights,
+  bool combined = false,
+  bool wide = false,
 }) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(393, 808);
+  tester.view.physicalSize = wide ? const Size(1280, 900) : const Size(393, 808);
   addTearDown(tester.view.reset);
   final dio = Dio()
     ..interceptors.add(
@@ -161,7 +166,7 @@ Future<void> _openPanel(
         serverReachabilityProvider.overrideWithBuild(
           (_, _) => ServerReachability.unreachable,
         ),
-        isOfflineProvider.overrideWithValue(footprints == null),
+        isOfflineProvider.overrideWithValue(footprints == null && rights == null),
         if (footprints != null)
           boilerHouseServiceProvider.overrideWithValue(footprints),
         if (footprints != null)
@@ -171,13 +176,18 @@ Future<void> _openPanel(
             urlTemplate: 'https://example.invalid/{z}/{x}/{y}.png',
           ),
         ),
-        currentOrganizationFunctionProvider.overrideWith(_UK.new),
+        if (combined)
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => OrganizationFunction.both)
+        else
+          currentOrganizationFunctionProvider.overrideWith(_UK.new),
         mapDataProvider.overrideWith(
           () => _Map(houses ?? (multiple ? _houses : [_houses.first])),
         ),
         appUpdateVersionProvider.overrideWithValue(null),
         unreadCountsProvider.overrideWith(_Unread.new),
-        if (footprints == null)
+        if (rights != null)
+          permissionStateProvider.overrideWith(() => rights)
+        else if (footprints == null)
           permissionStateProvider.overrideWith(_Permissions.new)
         else
           permissionStateProvider.overrideWithBuild(
@@ -232,6 +242,107 @@ Finder _summary(String value) => find.descendant(
 );
 
 void main() {
+  const read = {PermissionKey.savedLocationRead};
+  const edit = {...read, PermissionKey.savedLocationUpdate};
+  const delete = {...read, PermissionKey.savedLocationDelete};
+
+  testWidgets('iPhone. Свайп дома 111 у читателя открывает только инциденты', (tester) async {
+    final house = SavedLocationResponse(
+      id: 111,
+      name: 'Мира, 111',
+      latitude: 42.9849,
+      longitude: 47.5047,
+      createdAt: '2026-01-01',
+    );
+    final rights = ActionRights({...read, PermissionKey.incidentRead});
+    await _openPanel(tester, multiple: false, rights: rights, houses: [house], combined: true);
+    final listRow = find.byKey(const ValueKey('loc_111'));
+    await tester.drag(_summary(house.name), const Offset(-190, 0));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: listRow, matching: find.text('Инциденты')), findsOneWidget);
+    expect(find.text('Удалить'), findsNothing);
+    expect(find.text('Редакт.'), findsNothing);
+  });
+
+  testWidgets('В УК + РСО без котельных видны дома, свайп следует за правами', (tester) async {
+    final rights = ActionRights(read, admin: true);
+    await _openPanel(tester, multiple: false, rights: rights, combined: true);
+    final row = _summary(_houses.first.name);
+    expect(row, findsOneWidget);
+    expect(find.byKey(const ValueKey('loc_1')), findsNothing);
+    rights.change(delete);
+    await tester.pumpAndSettle();
+    await tester.drag(row, const Offset(-190, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить'), findsOneWidget);
+    expect(find.text('Редакт.'), findsNothing);
+    await tester.tap(find.text('Удалить'));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить дом?'), findsOneWidget);
+    rights.change(edit);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Удалить').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Дом удалён'), findsNothing);
+    await tester.drag(row, const Offset(-190, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить'), findsNothing);
+    expect(find.text('Редакт.'), findsOneWidget);
+    rights.change(delete, loaded: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Редакт.'), findsNothing);
+    expect(find.text('Удалить'), findsNothing);
+  });
+
+  testWidgets('Карточка дома проверяет право заново после открытия меню', (tester) async {
+    final rights = ActionRights(read);
+    await _openPanel(tester, multiple: false, rights: rights);
+    await tester.tap(_summary(_houses.first.name));
+    await tester.pumpAndSettle();
+    final card = find.byType(HouseInfoCard);
+    expect(tester.widget<HouseInfoCard>(card).onEdit, isNull);
+    final menu = find.byTooltip('Действия');
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить дом'), findsNothing);
+    expect(find.text('Редактировать дом'), findsNothing);
+    expect(find.text('Скопировать адрес'), findsOneWidget);
+    await tester.tapAt(const Offset(8, 8));
+    await tester.pumpAndSettle();
+    rights.change(delete);
+    await tester.pumpAndSettle();
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    expect(find.text('Редактировать дом'), findsNothing);
+    expect(find.text('Удалить дом'), findsOneWidget);
+    rights.change(edit);
+    await tester.tap(find.text('Удалить дом'));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить дом?'), findsNothing);
+    expect(tester.widget<HouseInfoCard>(card).onEdit, isNotNull);
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить дом'), findsNothing);
+    expect(find.widgetWithText(PopupMenuItem<String>, 'Редактировать дом'), findsOneWidget);
+  });
+
+  testWidgets('Широкая карта отдельно проверяет удаление и правку', (tester) async {
+    final rights = ActionRights(delete);
+    await _openPanel(tester, multiple: false, rights: rights, wide: true);
+    await tester.tap(find.byTooltip('Действия'));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить'), findsOneWidget);
+    expect(find.text('Редактировать'), findsNothing);
+    rights.change(edit);
+    await tester.tap(find.text('Удалить'));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить дом?'), findsNothing);
+    await tester.tap(find.byTooltip('Действия'));
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить'), findsNothing);
+    expect(find.text('Редактировать'), findsOneWidget);
+  });
+
   testWidgets('В меню карты сначала профиль и поиск, без 3D-контуров', (
     tester,
   ) async {

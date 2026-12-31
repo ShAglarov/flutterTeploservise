@@ -438,9 +438,8 @@ void main() {
     (tester) async {
       final ui = _Balance();
       await ui.show(tester, offline: true);
-      await tester.tap(find.text('Назначить котельную'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('нужно подключение'), findsOneWidget);
+      expect(find.text('Назначить котельную'), findsNothing);
+      expect(find.text('Вернуть на баланс'), findsNothing);
       expect(ui.requests, hasLength(1));
     },
   );

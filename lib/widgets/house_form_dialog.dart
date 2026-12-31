@@ -11,6 +11,7 @@ import '../models/gis_details_models.dart';
 import '../models/location_models.dart';
 import '../models/management_company_models.dart';
 import '../models/permission_key.dart';
+import 'house_action_access.dart';
 import '../models/user_role.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
@@ -163,6 +164,23 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       widget.initialLocation == null && _copySource == null
           ? PermissionKey.savedLocationCreate
           : PermissionKey.savedLocationUpdate;
+
+  bool _canCopy(HouseActions actions, PermissionSnapshot rights) =>
+      actions.manage && rights.allowsAction(PermissionKey.savedLocationRead) &&
+      (widget.initialLocation == null || actions.delete);
+
+  bool _canSave(HouseActions actions, PermissionSnapshot rights) {
+    if (_copySource != null) return _canCopy(actions, rights);
+    return widget.initialLocation == null ? actions.create : actions.edit;
+  }
+
+  bool get _maySave => _documentAccess &&
+      _canSave(ref.read(houseActionsProvider), ref.read(permissionStateProvider));
+  bool get _mayCopy => _documentAccess &&
+      _canCopy(ref.read(houseActionsProvider), ref.read(permissionStateProvider));
+
+  bool get _mayUploadDocument => _documentAccess && ref.read(houseActionsProvider).edit;
+  bool get _mayDeleteDocument => _documentAccess && ref.read(canDeleteHouseDocumentProvider);
 
   static String _notesOf(Map<String, dynamic>? data) {
     final notes = data?['notes'];
@@ -977,7 +995,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   }
 
   Future<void> _uploadDocument() async {
-    if (!_documentAccess || _isUploadingDoc) return;
+    if (!_mayUploadDocument || _isUploadingDoc) return;
     final locationId = widget.initialLocation?.id;
     if (locationId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -990,7 +1008,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     }
 
     final file = await ref.read(houseDocumentPickerProvider)();
-    if (file == null || !mounted || !_documentAccess || locationId != widget.initialLocation?.id) return;
+    if (file == null || !mounted || !_mayUploadDocument || locationId != widget.initialLocation?.id) return;
     if (file.bytes == null && (kIsWeb || file.path == null)) return;
 
     final dio = ref.read(dioProvider);
@@ -999,7 +1017,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       dio,
       initialTitle: file.name,
     );
-    if (meta == null || !_documentAccess || locationId != widget.initialLocation?.id) return;
+    if (meta == null || !_mayUploadDocument || locationId != widget.initialLocation?.id) return;
 
     setState(() => _isUploadingDoc = true);
 
@@ -1015,7 +1033,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       if ((meta['description'] ?? '').isNotEmpty) {
         formMap['description'] = meta['description'];
       }
-      if (!_documentAccess || locationId != widget.initialLocation?.id) return;
+      if (!_mayUploadDocument || locationId != widget.initialLocation?.id) return;
       final formData = FormData.fromMap(formMap);
       final saved = await dio.post('/house-documents/upload', data: formData);
       if (mounted && _documentAccess && locationId == widget.initialLocation?.id) {
@@ -1046,7 +1064,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
   Future<void> _confirmAndDeleteDocument(Map<String, dynamic> doc) async {
     final docId = doc['id'];
-    if (docId is! int || !_documentAccess || _deletingDocument != null) return;
+    if (docId is! int || !_mayDeleteDocument || _deletingDocument != null) return;
     final docName = (doc['title'] ?? doc['filename'] ?? 'Документ').toString();
     final confirmed = await showIosConfirmDialog(
       context,
@@ -1057,7 +1075,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!confirmed || !_documentAccess || _deletingDocument != null ||
+    if (!confirmed || !_mayDeleteDocument || _deletingDocument != null ||
         !_documents.any((row) => row['id'] == docId)) {
       return;
     }
@@ -1066,7 +1084,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
   Future<void> _deleteDocument(int docId) async {
     final locId = widget.initialLocation?.id;
-    if (locId == null || !_documentAccess) return;
+    if (locId == null || !_mayDeleteDocument) return;
     setState(() => _deletingDocument = docId);
     try {
       final result = await _documentScope.dio.delete('/house-documents/$docId');
@@ -1150,6 +1168,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   }
 
   Future<SavedLocationResponse?> _createHouse(SavedLocationCreate location) async {
+    if (!_maySave) return null;
     final service = ref.read(locationServiceProvider);
     try {
       return await service.createSavedLocation(location);
@@ -1161,7 +1180,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           detail['code'] != 'location_unassigned') {
         rethrow;
       }
-      if (!mounted) return null;
+      if (!mounted || !_maySave) return null;
       final offBalance = ref.read(currentOrganizationFunctionProvider).isRsoOnly &&
           location.boilerHouseId == null;
       final reason = ErrorMessageMapper.map(error);
@@ -1176,7 +1195,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         confirmLabel: 'Сохранить без привязки',
         barrierDismissible: false,
       );
-      if (!mounted) return null;
+      if (!mounted || !_maySave) return null;
       if (!confirmed) {
         _showField(0, _addressKey.currentContext!);
         return null;
@@ -1188,8 +1207,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   }
 
   Future<void> _save() async {
-    if (_isSaving) return;
-    if (!ref.read(permissionStateProvider).hasPermission(_writePermission)) {
+    if (!mounted || _isSaving) return;
+    if (!_maySave) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Нет прав на сохранение дома')),
       );
@@ -1209,35 +1228,24 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       return;
     }
 
-    final canWrite = ref.read(writeAccessProvider);
-    if (!canWrite) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Нет интернета и у вас нет прав на редактирование без сети'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
-      }
-      return;
+    final source = widget.initialLocation;
+    final target = _copySource;
+    bool current() => _maySave && source?.id == widget.initialLocation?.id &&
+        target?.id == _copySourceId;
+    if (source != null && target != null) {
+      // Подтверждение объединения относится к конкретной паре записей.
+      final confirmed = await showIosConfirmDialog(
+        context,
+        title: 'Объединить дома?',
+        message: 'Счета и тарифы дома «${source.name}» (№ ${source.id}) '
+            'перейдут в «${target.name}» (№ ${target.id}). '
+            'Исходный дом № ${source.id} будет удалён.',
+        confirmLabel: 'Объединить',
+        isDestructive: true,
+        icon: Icons.warning_amber_rounded,
+      );
+      if (!confirmed || !current()) return;
     }
-
-    // OFFLINE: без сети доступна только правка карточки дома. Создание,
-    // «Копировать из» и объединение домов меняют связи на сервере (счета,
-    // тарифы, котельная) — их по локальной копии не решить.
-    final isPlainEdit = widget.initialLocation != null && _copySourceId == null;
-    if (ref.read(isOfflineProvider) && !isPlainEdit) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Создание и объединение домов доступно только при связи с сервером'),
-            backgroundColor: AppTheme.orange(context),
-          ),
-        );
-      }
-      return;
-    }
-
     setState(() => _isSaving = true);
 
     try {
@@ -1252,7 +1260,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       final mergedAdditionalData = _buildMergedAdditionalData();
       dynamic result;
 
-      if (isEditing && _copySourceId != null) {
+      if (source != null && target != null) {
         // EDIT + «Копировать из»: MERGE.
         // source = текущий дом (будет удалён)
         // target = дом из справочника (останется)
@@ -1301,17 +1309,26 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         );
         // Обновляем target (дом справочника) данными из формы.
         await ref.read(locationServiceProvider).updateSavedLocation(
-          _copySourceId!, update,
+          target.id, update,
           ifUnmodifiedSince: _copySourceVersion,
         );
+        if (!current()) {
+          if (mounted && _documentAccess) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Адрес обновлён. Объединение отменено, проверьте доступ и подключение.'),
+            ));
+          }
+          return;
+        }
         // Merge: переносим ЛС/тарифы из source в target, удаляем source.
         final mergeResult = await ref.read(locationServiceProvider).mergeLocations(
-          sourceId: widget.initialLocation!.id,
-          targetId: _copySourceId!,
+          sourceId: source.id,
+          targetId: target.id,
           deviceId: 'merge-${DateTime.now().millisecondsSinceEpoch}',
         );
+        if (!current()) return;
         // Возвращаем target как результат — карта покажет его.
-        result = await ref.read(locationServiceProvider).getSavedLocation(_copySourceId!);
+        result = await ref.read(locationServiceProvider).getSavedLocation(target.id);
 
         if (mounted) {
           final moved = mergeResult['accounts_moved'] ?? 0;
@@ -1381,7 +1398,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                 update,
                 ifUnmodifiedSince: _conflictCtrl?.baseVersion,
               ),
-          offline: () async => result = await _saveEditOffline(update),
+          offline: () async {
+            if (!_maySave) throw const OfflineWriteNotPermitted();
+            result = await _saveEditOffline(update);
+          },
         );
         if (outcome == WriteOutcome.queued && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -1483,10 +1503,11 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         if (result == null) return;
       }
 
-      if (mounted) {
+      if (mounted && _documentAccess) {
         Navigator.of(context).pop(result);
       }
     } catch (e) {
+      if (!_documentAccess) return;
       if (_conflictCtrl?.handleHttpConflict(e) == true) {
         return;
       }
@@ -1498,7 +1519,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           builder: (ctx) => AlertDialog(
             scrollable: true,
             title: const Text('Не удалось сохранить дом'),
-            content: Text(ErrorMessageMapper.map(e)),
+            content: Text(houseActionError(e)),
             actions: [
               FilledButton(
                 onPressed: () => Navigator.pop(ctx),
@@ -1561,6 +1582,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   }
 
   Future<void> _selectFromDatabase() async {
+    if (_isSaving || !_mayCopy) return;
     // Показываем только справочник (дома без котельной).
     // «Копировать из» = «из справочника в объект котельной».
     final result = await showDialog<SavedLocationResponse>(
@@ -1568,7 +1590,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       builder: (context) => const HouseSelectionDialog(unassignedOnly: true),
     );
 
-    if (result == null || !mounted) return;
+    if (result == null || !_mayCopy || _isSaving || result.id == widget.initialLocation?.id) return;
 
     setState(() {
       // Привязываем существующий адрес, сохраняя его ID и лицевые счета.
@@ -1846,12 +1868,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     final hasRso = mode.hasRso;
     final needsBoiler = mode.isRsoOnly && widget.boilerHouseId == 0 && widget.initialLocation == null;
     final perms = ref.watch(permissionStateProvider);
-    final canChooseHouse = !hasRso || (widget.boilerHouseId != 0 &&
-        perms.hasPermission(PermissionKey.savedLocationRead) &&
-        perms.hasPermission(PermissionKey.savedLocationUpdate));
+    final sameSession = ref.watch(billingReadScopeProvider) == _documentScope;
+    final actions = sameSession ? ref.watch(houseActionsProvider) : noHouseActions;
+    final canChooseHouse = (!hasRso || widget.boilerHouseId != 0) && _canCopy(actions, perms);
     final assigning = hasRso && _copySourceId != null;
-    final sameSession = widget.initialLocation == null ||
-        ref.watch(billingReadScopeProvider) == _documentScope;
 
     return IosDialogShell(
       maxWidth: 740,
@@ -1861,7 +1881,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       ),
       child: Column(
         children: [
-          _buildHeader(isCompact: isCompact, isNarrow: isNarrow320),
+          _buildHeader(isCompact: isCompact, isNarrow: isNarrow320, canSave: _canSave(actions, perms)),
           Padding(
             padding: EdgeInsets.fromLTRB(
               isNarrow320 ? 10 : (isCompact ? 12 : 16),
@@ -2417,7 +2437,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                               : null,
                         ),
                         _buildSection([
-                          Padding(
+                          if (actions.edit) Padding(
                             padding: const EdgeInsets.all(12),
                             child: SizedBox(
                               width: double.infinity,
@@ -2604,7 +2624,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     );
   }
 
-  Widget _buildHeader({required bool isCompact, required bool isNarrow}) {
+  Widget _buildHeader({required bool isCompact, required bool isNarrow, required bool canSave}) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
@@ -2714,6 +2734,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
               ),
             ),
           )
+        : !canSave ? const SizedBox.shrink()
         : (_conflictCtrl == null
             ? FilledButton(
                 onPressed: _save,
@@ -3865,7 +3886,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
             ),
           ),
           const SizedBox(width: 8),
-          IosCircleIconButton(
+          if (ref.watch(canDeleteHouseDocumentProvider)) IosCircleIconButton(
             icon: Icons.delete_outline_rounded,
             iconColor: red,
             size: 32,

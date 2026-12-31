@@ -1,6 +1,7 @@
 import '../management_registry/map_registry.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/location_models.dart';
 import '../utils/compact_house_address.dart';
@@ -574,7 +575,8 @@ class AddressDirectoryRow extends StatelessWidget {
   final AddressColumns columns;
   final String query;
   final bool selected, selecting;
-  final VoidCallback onOpen, onSelect;
+  final VoidCallback onOpen;
+  final VoidCallback? onSelect;
   final Widget menu;
 
   @override
@@ -616,7 +618,7 @@ class AddressDirectoryRow extends StatelessWidget {
                     child: selecting
                         ? Checkbox(
                             value: selected,
-                            onChanged: (_) => onSelect(),
+                            onChanged: onSelect == null ? null : (_) => onSelect!(),
                           )
                         : HouseTypeIllustration(kind: kind, size: side),
                   ),
@@ -654,6 +656,7 @@ Future<bool> showAddressDetails(
   BuildContext context,
   SavedLocationResponse house, {
   RegistryMapSnapshot? registry,
+  bool Function(WidgetRef)? canEdit,
 }) async {
   final kind = resolveHouseBuildingKind(house);
   final assignment = registry?.displayAssignment(house.id, card: house);
@@ -774,11 +777,21 @@ Future<bool> showAddressDetails(
                       ),
                     ),
                   const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: () => Navigator.pop(context, true),
-                    icon: Icon(merge == null ? Icons.edit_outlined : Icons.unfold_more_rounded, size: 18),
-                    label: Text(merge == null ? 'Изменить' : 'Показать исходные записи ГИС'),
-                  ),
+                  if (merge != null)
+                    FilledButton.icon(
+                      onPressed: () => Navigator.pop(context, true),
+                      icon: const Icon(Icons.unfold_more_rounded, size: 18),
+                      label: const Text('Показать исходные записи ГИС'),
+                    )
+                  else if (canEdit != null)
+                    Consumer(builder: (_, ref, _) {
+                      if (!canEdit(ref)) return const SizedBox.shrink();
+                      return FilledButton.icon(
+                        onPressed: () => Navigator.pop(context, true),
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        label: const Text('Изменить'),
+                      );
+                    }),
                 ],
               ),
             ),
