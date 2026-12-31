@@ -140,6 +140,7 @@ void main() {
         isUncertain: () => uncertain));
     final initial = Completer<void>();
     var incidentChanges = 0;
+    var directoryChanges = 0;
     transport.bind((scopes, {required recovery, required entityIds, required actionHead}) async {
       await sync.applyCommittedScopes(
         scopes,
@@ -151,6 +152,7 @@ void main() {
         initial.complete();
       }
       if (scopes.contains('incident')) incidentChanges++;
+      if (scopes.contains('saved_location')) directoryChanges++;
     });
 
     try {
@@ -163,7 +165,7 @@ void main() {
       if (env['TEPLO_TEST_DIRECTORY'] == '1') {
         expect(grants!['permissions']['saved_location.read'], isTrue);
         expect(grants['permissions']['saved_location.delete'], isFalse);
-        await _officeDirectory(tester, container, writer, () => uncertain = true);
+        await _officeDirectory(tester, container, writer, () => uncertain = true, service, () => directoryChanges);
         return;
       }
       final account = env['TEPLO_TEST_ACCOUNT']!;
@@ -231,6 +233,7 @@ void main() {
 
       if (office) {
         final beforeCreate = incidentChanges;
+        final createTimer = Stopwatch()..start();
         final created = await writer.post(
           '/incidents/',
           data: {
@@ -243,6 +246,7 @@ void main() {
         expect(created.data['is_scheduled'], isFalse);
         final id = created.data['id'] as int;
         await waitFor(beforeCreate + 1, 'Обычный инцидент');
+        stdout.writeln('Office journal created in ${createTimer.elapsedMilliseconds} ms');
         expect(container.read(filteredIncidentsProvider).requireValue.single.id, id);
         final beforeClose = incidentChanges;
         final elapsed = Stopwatch()..start();
@@ -397,6 +401,7 @@ void main() {
 
 Future<void> _officeDirectory(
   WidgetTester tester, ProviderContainer container, Dio writer, VoidCallback deferProbe,
+  RealtimeService service, int Function() changes,
 ) async {
   final locations = container.read(locationServiceProvider);
   await locations.refreshMapLocations();
@@ -441,6 +446,8 @@ Future<void> _officeDirectory(
   await open('111');
   await waitFor('Архивный дом 111', exact: true);
   expect(find.text('111'), findsNothing);
+  expect(service.isConnected, isTrue);
+  final beforeCreate = changes();
   final elapsed = Stopwatch()..start();
   final result = await writer.post(
     '/locations/',
@@ -450,6 +457,7 @@ Future<void> _officeDirectory(
   final id = result.data['id'] as int;
   await waitFor('111', exact: true);
   expect(find.text('111'), findsOneWidget);
+  expect(changes(), greaterThan(beforeCreate));
   stdout.writeln('Office directory updated in ${elapsed.elapsedMilliseconds} ms');
   expect((await locations.directoryCounts())?.activeCount, 5002);
   expect((await locations.getSavedLocation(id, requireServer: true)).name, '111');
@@ -462,6 +470,46 @@ Future<void> _officeDirectory(
       throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'status', 403)));
   expect(deletes, 0);
   expect((await locations.getSavedLocation(id, requireServer: true)).name, '111');
+
+  Future<void> rename(String name) async {
+    await writer.put('/locations/$id', data: {'name': name, 'latitude': 42.976, 'longitude': 47.487});
+  }
+  final beforeRename = changes();
+  elapsed.reset();
+  await rename('111 корпус 1');
+  await waitFor('111 корпус 1', exact: true);
+  expect(changes(), greaterThan(beforeRename));
+  expect(find.text('111'), findsNothing);
+  stdout.writeln('Office directory renamed in ${elapsed.elapsedMilliseconds} ms');
+
+  // The reader misses intermediate edits. Without leaving the search it must
+  // recover the current address exactly once, with the older results intact.
+  service.disconnect();
+  final beforeReconnect = changes();
+  await rename('111 корпус 2');
+  await rename('111 корпус 3');
+  expect(service.isConnected, isFalse);
+  expect(find.text('111 корпус 3'), findsNothing);
+  elapsed.reset();
+  await service.nudgedReconnect(reason: 'short_mobile_resume');
+  await waitFor('111 корпус 3', exact: true);
+  expect(changes(), greaterThan(beforeReconnect));
+  expect(find.text('111 корпус 1'), findsNothing);
+  expect(find.text('111 корпус 2'), findsNothing);
+  expect(find.text('111 корпус 3'), findsOneWidget);
+  stdout.writeln('Office directory caught up in ${elapsed.elapsedMilliseconds} ms');
+
+  final beforeDelete = changes();
+  elapsed.reset();
+  await writer.delete('/locations/$id');
+  while (changes() == beforeDelete || find.text('111 корпус 3').evaluate().isNotEmpty ||
+      find.text('Архивный дом 111').evaluate().isEmpty) {
+    if (elapsed.elapsed > const Duration(seconds: 6)) fail('Удаление дома не дошло до открытого поиска');
+    await tester.pump(const Duration(milliseconds: 25));
+  }
+  stdout.writeln('Office directory deleted in ${elapsed.elapsedMilliseconds} ms');
+  expect((await locations.directoryCounts())?.activeCount, 5001);
+  expect(find.text('Архивный дом 111'), findsOneWidget);
   await open('');
   await waitFor('Архивный дом');
   await tester.pumpWidget(const SizedBox.shrink());
