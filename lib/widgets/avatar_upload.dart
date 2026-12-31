@@ -21,7 +21,11 @@ final _pendingAvatarsProvider = Provider<Set<int>>((ref) {
 });
 
 /// Результат можно применить на экране только в исходном сеансе.
-Future<bool> pickAndUploadAvatar(WidgetRef ref, APIUserResponse user) async {
+Future<bool> pickAndUploadAvatar(
+  WidgetRef ref,
+  APIUserResponse user, {
+  bool Function()? stillAllowed,
+}) async {
   final context = ref.context;
   bool online() {
     if (!ref.read(isOfflineProvider)) return true;
@@ -31,12 +35,13 @@ Future<bool> pickAndUploadAvatar(WidgetRef ref, APIUserResponse user) async {
     return false;
   }
 
-  if (!online()) return false;
+  if (stillAllowed?.call() == false || !online()) return false;
   final pending = ref.read(_pendingAvatarsProvider);
   final service = ref.read(userServiceProvider);
   if (!pending.add(user.id)) return false;
   bool current() =>
       context.mounted &&
+      stillAllowed?.call() != false &&
       identical(pending, ref.read(_pendingAvatarsProvider)) &&
       identical(service, ref.read(userServiceProvider));
 

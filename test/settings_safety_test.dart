@@ -468,9 +468,9 @@ void main() {
       await tester.tap(find.text('Сбросить'));
       await tester.pumpAndSettle();
       (scope.read(permissionStateProvider.notifier) as access.ActionRights).change({});
-      await tester.pump();
-      await tester.tap(find.text('Сбросить права'));
       await tester.pumpAndSettle();
+      expect(find.text('Сбросить права'), findsNothing);
+      expect(find.text('Анна Иванова'), findsNothing);
       expect(server.calls, isNot(contains('POST $reset')));
     });
 

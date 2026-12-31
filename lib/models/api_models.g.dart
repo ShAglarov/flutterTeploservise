@@ -29,6 +29,8 @@ APIUserResponse _$APIUserResponseFromJson(Map<String, dynamic> json) =>
       lastLongitude: (json['last_longitude'] as num?)?.toDouble(),
       notes: json['notes'] as String?,
       canEditOffline: json['can_edit_offline'] as bool? ?? false,
+      requiresManagePermissions:
+          json['requires_manage_permissions'] as bool? ?? false,
       avatarUrl: json['avatar_url'] as String?,
       organizationId: (json['organization_id'] as num?)?.toInt(),
       organizationName: json['organization_name'] as String?,
@@ -58,6 +60,7 @@ Map<String, dynamic> _$APIUserResponseToJson(APIUserResponse instance) =>
       'last_longitude': instance.lastLongitude,
       'notes': instance.notes,
       'can_edit_offline': instance.canEditOffline,
+      'requires_manage_permissions': instance.requiresManagePermissions,
       'avatar_url': instance.avatarUrl,
       'organization_id': instance.organizationId,
       'organization_name': instance.organizationName,

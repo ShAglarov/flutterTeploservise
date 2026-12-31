@@ -44,6 +44,8 @@ class APIUserResponse {
   final String? notes;
   @JsonKey(name: 'can_edit_offline')
   final bool canEditOffline;
+  @JsonKey(name: 'requires_manage_permissions')
+  final bool requiresManagePermissions;
   @JsonKey(name: 'avatar_url')
   final String? avatarUrl;
   @JsonKey(name: 'organization_id')
@@ -75,6 +77,7 @@ class APIUserResponse {
     this.lastLongitude,
     this.notes,
     this.canEditOffline = false,
+    this.requiresManagePermissions = false,
     this.avatarUrl,
     this.organizationId,
     this.organizationName,

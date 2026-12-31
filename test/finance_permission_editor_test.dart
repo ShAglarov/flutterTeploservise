@@ -117,8 +117,8 @@ void main() {
     );
     (scope.read(access.permissionStateProvider.notifier) as access.ActionRights).change({});
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Применить права'));
-    await tester.pumpAndSettle();
+    expect(find.text('Применить права'), findsNothing);
+    expect(find.text('Основание'), findsNothing);
     expect(server.requests.where((r) => r.method == 'PUT'), isEmpty);
     expect(find.text('Нет доступа к управлению правами'), findsOneWidget);
   });

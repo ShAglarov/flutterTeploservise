@@ -337,6 +337,24 @@ void main() {
       });
     }
 
+    testWidgets('Пункт с реквизитами пропадает из поиска после отзыва account.read', (tester) async {
+      await tester.pumpWidget(buildSettingsApp(
+        perms: const PermissionSnapshot(
+          isLoaded: true,
+          permissions: {PermissionKey.accountRead: true},
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'реквизиты');
+      await tester.pumpAndSettle();
+      final result = find.text('Реквизиты организаций', findRichText: true);
+      expect(result, findsOneWidget);
+      final scope = ProviderScope.containerOf(tester.element(result), listen: false);
+      (scope.read(permissionStateProvider.notifier) as _FixedPermissionNotifier).revoke();
+      await tester.pumpAndSettle();
+      expect(result, findsNothing);
+    });
+
     testWidgets('Поиск показывает кассиру смены и скрывает годовую отчётность', (tester) async {
       await tester.pumpWidget(buildSettingsApp(
         mode: OrganizationFunction.uk,

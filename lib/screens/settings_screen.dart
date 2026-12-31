@@ -63,6 +63,7 @@ import 'incident_ai_settings_screen.dart';
 import 'ios_push_settings_screen.dart';
 import 'work_location_settings.dart';
 import 'action_log_list_screen.dart';
+import 'employee_access.dart';
 import 'permission_editor_screen.dart';
 import 'profile_screen.dart';
 import 'vpn_help_screen.dart';
@@ -794,13 +795,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             : null;
     final currentTheme = r.watch(themeControllerProvider);
 
-    final canAccountRead = perms.hasPermission(PermissionKey.accountRead);
+    final canAccountRead = perms.allowsAction(PermissionKey.accountRead);
     final canAccountCreate = perms.hasPermission(PermissionKey.accountCreate);
     final canAccountUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canAccountImport = perms.hasPermission(PermissionKey.accountImport);
     final canDataExport = perms.hasPermission(PermissionKey.dataExport);
     final canDataImport = perms.hasPermission(PermissionKey.dataImport);
-    final canUserRead = perms.hasPermission(PermissionKey.userRead);
+    final canUserRead = perms.allowsAction(PermissionKey.userRead);
     final canResidentRead = perms.hasPermission(PermissionKey.residentRead);
     final pendingResidentRegistrationsCount = canResidentRead
         ? (r.watch(pendingResidentRegistrationsCountProvider).value ?? 0)
@@ -930,22 +931,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ],
           ),
-          SettingsSubgroup(
-            title: 'Реквизиты',
-            entries: [
-              SettingsEntry(
-                id: 'org_requisites',
-                title: 'Реквизиты организаций',
-                subtitle: 'БИК, расчётный счёт, ИНН, КПП и банковские данные',
-                icon: Icons.account_balance_outlined,
-                iconColor: Colors.indigo,
-                keywords: const [
-                  'реквизиты', 'инн', 'кпп', 'бик', 'банк', 'расчетный счет', 'организация',
-                ],
-                page: const OrgRequisitesScreen(),
-              ),
-            ],
-          ),
+          if (canAccountRead)
+            SettingsSubgroup(
+              title: 'Реквизиты',
+              entries: [
+                SettingsEntry(
+                  id: 'org_requisites',
+                  title: 'Реквизиты организаций',
+                  subtitle: 'БИК, расчётный счёт, ИНН, КПП и банковские данные',
+                  icon: Icons.account_balance_outlined,
+                  iconColor: Colors.indigo,
+                  keywords: const [
+                    'реквизиты', 'инн', 'кпп', 'бик', 'банк', 'расчетный счет', 'организация',
+                  ],
+                  page: const OrgRequisitesScreen(),
+                ),
+              ],
+            ),
           SettingsSubgroup(
             title: 'Инструкции',
             entries: [
@@ -1633,7 +1635,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     SettingsEntry(
                       id: 'users_management',
                       title: 'Управление пользователями',
-                      subtitle: 'Сотрудники, роли, права доступа, пароли и GPS',
+                      subtitle: perms.allowsAction(PermissionKey.userManagePermissions)
+                          ? 'Сотрудники и права доступа'
+                          : perms.allowsAction(PermissionKey.userUpdate)
+                              ? 'Сотрудники и редактирование карточек'
+                              : 'Список и карточки сотрудников',
                       icon: Icons.people_outline_rounded,
                       iconColor: AppTheme.accent(hostContext),
                       keywords: const [
@@ -3559,22 +3565,41 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 // User Management Screen
 // ═══════════════════════════════════════════════════
 
-class UserManagementScreen extends ConsumerStatefulWidget {
+class UserManagementScreen extends StatelessWidget {
   const UserManagementScreen({super.key});
 
   @override
-  ConsumerState<UserManagementScreen> createState() => _UserManagementScreenState();
+  Widget build(BuildContext context) => const EmployeeGuard(child: _EmployeeList());
 }
 
-class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
+class _EmployeeList extends ConsumerStatefulWidget {
+  const _EmployeeList();
+
+  @override
+  ConsumerState<_EmployeeList> createState() => _UserManagementScreenState();
+}
+
+class _UserManagementScreenState extends ConsumerState<_EmployeeList>
     with WidgetsBindingObserver {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  late final Object _session = ref.read(employeeSessionProvider);
+
+  bool get _active => mounted && identical(_session, ref.read(employeeSessionProvider)) &&
+      ref.read(permissionStateProvider).allowsAction(PermissionKey.userRead);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Уже открывавшийся список мог остаться в провайдере после смены прав.
+    if (!ref.read(usersWithPresenceProvider).isLoading) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_active && !ref.read(isOfflineProvider)) {
+          ref.read(usersWithPresenceProvider.notifier).refresh();
+        }
+      });
+    }
     _searchController.addListener(() {
       setState(() => _searchQuery = _searchController.text.toLowerCase());
     });
@@ -3591,7 +3616,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   /// чтобы получить актуальные онлайн-статусы из API
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed && _active) {
       ref.read(usersWithPresenceProvider.notifier).refresh();
     }
   }
@@ -3654,7 +3679,8 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
           // Создавать пользователей — только с правом user.create.
           // Кнопка была видна всем, кто попал на экран (user.read), и
           // заполненная форма упиралась в 403 на отправке.
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.userCreate)) ...[
+          if (ref.watch(permissionStateProvider).allowsAction(PermissionKey.userCreate) &&
+              !ref.watch(isOfflineProvider)) ...[
             IosCircleIconButton(
               icon: Icons.person_add_alt_1_outlined,
               iconColor: AppTheme.accent(context),
@@ -3692,7 +3718,10 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
 
   Widget _buildUserList(UsersState usersState) {
     final secondaryColor = AppTheme.secondaryText(context);
-    final filtered = _applySearch(usersState.users);
+    final org = ref.watch(employeeOrganizationProvider);
+    final filtered = _applySearch(usersState.users.where(
+      (user) => user.isDeleted != true && (user.organizationId == null || user.organizationId == org),
+    ).toList());
     final activeUsers = filtered.where((u) => u.isActive && u.isBlocked != true).toList();
     final deactivatedUsers = filtered.where((u) => !u.isActive && u.isBlocked != true).toList();
     final blockedUsers = filtered.where((u) => u.isBlocked == true).toList();
@@ -3909,48 +3938,53 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
       ],
     ];
 
-    // Активация/деактивация — право user.update. Без него тумблер
-    // показывался, но сервер отвечал 403, и единственным признаком
-    // отказа была строчка «Проверьте права доступа» уже ПОСЛЕ
-    // подтверждения деактивации.
+    final rights = ref.watch(permissionStateProvider);
+    final actor = ref.watch(employeeActorProvider);
+    bool canToggle() {
+      if (!_active || ref.read(isOfflineProvider)) return false;
+      final target = ref.read(usersWithPresenceProvider).users.where((u) => u.id == user.id).firstOrNull;
+      return target != null && (target.organizationId == null ||
+          target.organizationId == ref.read(employeeOrganizationProvider)) &&
+          target.isBlocked != true && target.isActive == user.isActive &&
+          mayChangeEmployeeAccount(target, ref.read(employeeActorProvider), ref.read(permissionStateProvider));
+    }
+
     final activeSwitch = Switch.adaptive(
       value: user.isActive && !isBlocked,
-      onChanged: (isBlocked ||
-              !ref.watch(permissionStateProvider)
-                  .hasPermission(PermissionKey.userUpdate))
+      onChanged: isBlocked || ref.watch(isOfflineProvider) || !mayChangeEmployeeAccount(user, actor, rights)
           ? null
           : (newValue) async {
-        final me = ref.read(currentUserProvider).asData?.value;
-        if (me == null || me.id == user.id) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(me == null
-                  ? 'Дождитесь загрузки своего профиля'
-                  : 'Невозможно деактивировать самого себя'),
+        if (!canToggle()) return;
+        if (!newValue) {
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => EmployeeGuard(
+              target: user,
+              online: true,
+              account: true,
+              child: AlertDialog(
+                scrollable: true,
+                title: const Text('Деактивация'),
+                content: Text('Деактивировать пользователя $fullName?\n\nОн больше не сможет войти в систему.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+                  FilledButton(
+                    style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Деактивировать'),
+                  ),
+                ],
+              ),
             ),
           );
-          return;
-        }
-
-        if (!newValue) {
-          // Confirm deactivation
-          final confirmed = await showIosConfirmDialog(
-            context,
-            title: 'Деактивация',
-            message:
-                'Деактивировать пользователя ${_getFullName(user)}?\n\nПользователь будет отключён от системы и не сможет войти.',
-            confirmLabel: 'Деактивировать',
-            isDestructive: true,
-            icon: Icons.person_off_rounded,
-          );
-          if (!confirmed || !mounted) return;
+          if (confirmed != true || !canToggle()) return;
         }
 
         final success = await ref
             .read(usersWithPresenceProvider.notifier)
             .toggleUserActive(user.id, newValue);
 
-        if (mounted) {
+        if (mounted && _active && ref.read(permissionStateProvider).allowsAction(PermissionKey.userUpdate)) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
@@ -3967,6 +4001,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
 
     return InkWell(
       onTap: () {
+        if (!_active) return;
         Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => UserProfileScreen(user: user)),
@@ -4057,12 +4092,16 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   // ═══════════════════════════════════════════════════
 
   Future<void> _showCreateUserDialog(BuildContext context) async {
+    if (!_active || !ref.read(permissionStateProvider).allowsAction(PermissionKey.userCreate)) return;
     int? createdUserId;
     final session = TenantService.sessionGeneration;
     final createdUsername = await showCreateUserSheet(
       context, onRegistered: (id) => createdUserId = id,
     );
-    if (!mounted || session != TenantService.sessionGeneration) return;
+    if (!_active || session != TenantService.sessionGeneration ||
+        !ref.read(permissionStateProvider).allowsAction(PermissionKey.userCreate)) {
+      return;
+    }
     if (createdUsername != null && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -4073,7 +4112,9 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
               ? SnackBarAction(
                   label: 'Настроить оплату',
                   onPressed: () {
-                    if (context.mounted && session == TenantService.sessionGeneration) {
+                    if (context.mounted && _active && session == TenantService.sessionGeneration &&
+                        ref.read(currentOrganizationFunctionProvider).hasUk &&
+                        ref.read(permissionStateProvider).allowsAction(PermissionKey.payrollManage)) {
                       Navigator.pushNamed(context, '/finance/employee', arguments: createdUserId);
                     }
                   },
@@ -4090,10 +4131,19 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
 // User Profile Screen (detailed profile view)
 // ═══════════════════════════════════════════════════
 
-class UserProfileScreen extends ConsumerWidget {
+class UserProfileScreen extends StatelessWidget {
   final APIUserResponse user;
 
   const UserProfileScreen({super.key, required this.user});
+
+  @override
+  Widget build(BuildContext context) => EmployeeGuard(target: user, child: _EmployeeCard(user));
+}
+
+class _EmployeeCard extends ConsumerWidget {
+  const _EmployeeCard(this.user);
+
+  final APIUserResponse user;
 
   String _getFullName([APIUserResponse? target]) {
     final u = target ?? user;
@@ -4125,7 +4175,10 @@ class UserProfileScreen extends ConsumerWidget {
     APIUserResponse target,
   ) async {
     try {
-      final uploaded = await pickAndUploadAvatar(ref, target);
+      final uploaded = await pickAndUploadAvatar(ref, target, stillAllowed: () =>
+          (ref.read(employeeActorProvider) == target.id ||
+              (ref.read(permissionStateProvider).allowsAction(PermissionKey.userRead) &&
+                  ref.read(permissionStateProvider).allowsAction(PermissionKey.userUpdate))));
       if (uploaded && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Аватар обновлён')),
@@ -4150,7 +4203,7 @@ class UserProfileScreen extends ConsumerWidget {
         barrierDismissible: true,
         barrierColor: Colors.black87,
         pageBuilder: (context, animation, secondaryAnimation) {
-          return FadeTransition(
+          return EmployeeGuard(target: u, child: FadeTransition(
             opacity: animation,
             child: Scaffold(
               backgroundColor: Colors.transparent,
@@ -4176,7 +4229,7 @@ class UserProfileScreen extends ConsumerWidget {
               ),
               floatingActionButtonLocation: FloatingActionButtonLocation.endTop,
             ),
-          );
+          ));
         },
       ),
     );
@@ -4190,6 +4243,13 @@ class UserProfileScreen extends ConsumerWidget {
     watchUserRemoval(context, ref, user.id);
     final currentUser =
         usersState.users.where((u) => u.id == user.id).firstOrNull ?? user;
+    if (currentUser.isDeleted == true ||
+        (currentUser.organizationId != null && currentUser.organizationId != ref.watch(employeeOrganizationProvider))) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Профиль')),
+        body: const Center(child: Text('Сотрудник недоступен.')),
+      );
+    }
     final isOnline = usersState.isUserOnline(currentUser.id);
     final lastSeen = usersState.lastSeenFor(currentUser.id);
     final viewer = ref.watch(workLocationViewerProvider);
@@ -4221,6 +4281,9 @@ class UserProfileScreen extends ConsumerWidget {
     );
 
     final perms = ref.watch(permissionStateProvider);
+    final actor = ref.watch(employeeActorProvider);
+    final canEdit = perms.allowsAction(PermissionKey.userUpdate);
+    final online = !ref.watch(isOfflineProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -4286,7 +4349,7 @@ class UserProfileScreen extends ConsumerWidget {
                         ),
                       ),
                     ),
-                    Positioned(
+                    if (online && (canEdit || actor == currentUser.id)) Positioned(
                       bottom: 0,
                       right: 0,
                       child: GestureDetector(
@@ -4391,7 +4454,7 @@ class UserProfileScreen extends ConsumerWidget {
                 LayoutBuilder(
                   builder: (ctx, constraints) {
                     final actions = <Widget>[
-                      if (perms.hasPermission(PermissionKey.userUpdate))
+                      if (canEdit)
                         _buildActionButton(
                           ctx,
                           Icons.edit_rounded,
@@ -4409,7 +4472,7 @@ class UserProfileScreen extends ConsumerWidget {
                           openLocation,
                           tooltip: locationTitle,
                         ),
-                      if (perms.hasPermission(PermissionKey.userUpdate))
+                      if (online && mayChangeEmployeeAccount(currentUser, actor, perms))
                         _buildActionButton(
                           ctx,
                           Icons.vpn_key_rounded,
@@ -4436,7 +4499,7 @@ class UserProfileScreen extends ConsumerWidget {
                           },
                           tooltip: 'Журнал действий',
                         ),
-                      if (perms.hasPermission(PermissionKey.userUpdate))
+                      if (canEdit && currentUser.role == UserRole.manager)
                         _buildActionButton(
                           ctx,
                           Icons.swap_horiz_rounded,
@@ -4452,8 +4515,10 @@ class UserProfileScreen extends ConsumerWidget {
                           Icons.tune_rounded,
                           'Права\nдоступа',
                           AppTheme.accent(ctx),
-                          () {
-                            Navigator.push(
+                          () async {
+                            if (!ref.read(permissionStateProvider).allowsAction(PermissionKey.userManagePermissions)) return;
+                            final session = ref.read(employeeSessionProvider);
+                            await Navigator.push(
                               ctx,
                               MaterialPageRoute(
                                 builder: (_) => PermissionEditorScreen(
@@ -4462,6 +4527,11 @@ class UserProfileScreen extends ConsumerWidget {
                                 ),
                               ),
                             );
+                            if (!context.mounted || !identical(session, ref.read(employeeSessionProvider)) ||
+                                !ref.read(permissionStateProvider).allowsAction(PermissionKey.userRead)) {
+                              return;
+                            }
+                            await ref.read(usersWithPresenceProvider.notifier).refresh();
                           },
                           tooltip: 'Права доступа',
                         ),
@@ -4705,7 +4775,10 @@ class UserProfileScreen extends ConsumerWidget {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
+      builder: (ctx) => EmployeeGuard(
+        target: user,
+        permission: PermissionKey.actionLogRead,
+        child: Container(
         height: MediaQuery.of(ctx).size.height * 0.78,
         decoration: BoxDecoration(
           color: Theme.of(ctx).scaffoldBackgroundColor,
@@ -4740,7 +4813,7 @@ class UserProfileScreen extends ConsumerWidget {
             ),
           ],
         ),
-      ),
+      )),
     );
   }
 
@@ -4861,7 +4934,7 @@ class UserProfileScreen extends ConsumerWidget {
               children: [
                 Text(label, style: labelStyle),
                 const SizedBox(width: gap),
-                Text(value, textAlign: TextAlign.right, style: valueStyle),
+                Expanded(child: Text(value, textAlign: TextAlign.right, style: valueStyle)),
               ],
             );
           }
@@ -4952,17 +5025,32 @@ class UserProfileScreen extends ConsumerWidget {
     WidgetRef ref,
     APIUserResponse user,
   ) async {
+    final session = ref.read(employeeSessionProvider);
+    bool allowed() {
+      if (!context.mounted || !identical(session, ref.read(employeeSessionProvider)) ||
+          !ref.read(permissionStateProvider).allowsAction(PermissionKey.userRead) ||
+          ref.read(isOfflineProvider)) {
+        return false;
+      }
+      final target = ref.read(usersWithPresenceProvider).users.where((u) => u.id == user.id).firstOrNull;
+      return target != null && (target.organizationId == null ||
+          target.organizationId == ref.read(employeeOrganizationProvider)) &&
+          mayChangeEmployeeAccount(target, ref.read(employeeActorProvider), ref.read(permissionStateProvider));
+    }
+    if (!allowed()) return;
     final changed = await showAdminChangePasswordSheet(
       context,
+      employee: user,
       subtitle: '@${user.username}',
       onSave: (newPassword) async {
+        if (!allowed()) throw StateError('Управление паролем недоступно.');
         await ref.read(userServiceProvider).changeUserPasswordByAdmin(
               userId: user.id,
               newPassword: newPassword,
             );
       },
     );
-    if (changed && context.mounted) {
+    if (changed && context.mounted && allowed()) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Пароль ${user.username} изменён'),
@@ -4998,9 +5086,13 @@ class UserProfileScreen extends ConsumerWidget {
 
         showDialog(
           context: context,
-          builder: (ctx) => StatefulBuilder(
+          builder: (ctx) => EmployeeGuard(
+            target: user,
+            permission: PermissionKey.userUpdate,
+            child: StatefulBuilder(
             builder: (ctx, setDialogState) {
               return AlertDialog(
+                scrollable: true,
                 backgroundColor: Theme.of(context).colorScheme.surface,
                 title: Text(
                   'Передать участки от\n${_getFullName()}',
@@ -5054,6 +5146,7 @@ class UserProfileScreen extends ConsumerWidget {
                     onPressed: selectedManager == null || isLoading
                         ? null
                         : () async {
+                            if (!context.mounted || !ref.read(permissionStateProvider).allowsAction(PermissionKey.userUpdate)) return;
                             setDialogState(() => isLoading = true);
                             try {
                               final result = await ref.read(boilerHouseServiceProvider).reassignManager(
@@ -5079,6 +5172,7 @@ class UserProfileScreen extends ConsumerWidget {
                               final detail = e.response?.data is Map
                                   ? (e.response?.data['detail'] ?? e.message)
                                   : e.message;
+                              if (!ctx.mounted) return;
                               setDialogState(() => isLoading = false);
                               if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
@@ -5089,6 +5183,7 @@ class UserProfileScreen extends ConsumerWidget {
                                 );
                               }
                             } catch (e) {
+                              if (!ctx.mounted) return;
                               setDialogState(() => isLoading = false);
                               if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
@@ -5105,7 +5200,7 @@ class UserProfileScreen extends ConsumerWidget {
                 ],
               );
             },
-          ),
+          )),
         );
       },
       loading: () => ScaffoldMessenger.of(context).showSnackBar(

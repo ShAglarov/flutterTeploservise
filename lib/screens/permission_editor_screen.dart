@@ -6,32 +6,49 @@ import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
+import '../services/offline_cache_interceptor.dart';
+import '../services/realtime_transport.dart' show httpOnlyExtraKey;
+import '../services/retry_interceptor.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
-import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/session_action_guard.dart';
+import 'employee_access.dart';
 
-/// Текст ошибки от сервера, а не `DioException.message`.
-///
-/// Предохранитель от блокировки системы возвращает объяснение в `detail`
-/// («нельзя снять право у последнего владельца»). Без разбора тела клиент
-/// показывал обобщённое «invalid status code 400», и причина отказа
-/// до пользователя не доходила.
-String _serverError(Object e) {
-  if (e is DioException) {
-    final data = e.response?.data;
-    if (data is Map && data['detail'] != null) return data['detail'].toString();
-    return e.message ?? e.toString();
+// Матрицу и журнал нельзя получать из локального кэша. Команда с уже
+// использованной версией при повторной отправке станет конфликтом.
+Options _permissionsOptions({bool write = false}) => Options(
+  headers: const {'Cache-Control': 'no-store'},
+  extra: {
+    httpOnlyExtraKey: true,
+    offlineBypassExtraKey: true,
+    offlineNoStoreExtraKey: true,
+    offlineSkipFallbackExtraKey: true,
+    if (write) retrySkipExtraKey: true,
+  },
+);
+
+dynamic _fresh(Response<dynamic> response) {
+  if (response.statusCode != 200 || response.extra[offlineCacheExtraKey] == true) {
+    throw const FormatException();
   }
-  return e.toString();
+  return response.data;
 }
 
-/// Экран редактирования прав доступа пользователя (только admin).
-///
-/// Путь: Список пользователей → Карточка пользователя → «Управление правами»
+bool _denied(Object error) =>
+    error is DioException && const {401, 403, 404}.contains(error.response?.statusCode);
+
+String _serverError(Object error) {
+  if (error is DioException) {
+    final data = error.response?.data;
+    if (data is Map && data['detail'] is String) return data['detail'] as String;
+  }
+  return 'Не удалось проверить ответ сервера. Попробуйте ещё раз.';
+}
+
+/// Изменение матрицы требует user.manage_permissions независимо от роли.
 ///
 /// API:
 ///   GET  /permissions/registry     — каталог ключей
@@ -42,11 +59,7 @@ class PermissionEditorScreen extends ConsumerStatefulWidget {
   final int userId;
   final String userName;
 
-  const PermissionEditorScreen({
-    super.key,
-    required this.userId,
-    required this.userName,
-  });
+  const PermissionEditorScreen({super.key, required this.userId, required this.userName});
 
   @override
   ConsumerState<PermissionEditorScreen> createState() => _PermissionEditorScreenState();
@@ -54,7 +67,91 @@ class PermissionEditorScreen extends ConsumerStatefulWidget {
 
 class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     with RealtimeScreenMixin<PermissionEditorScreen>, SessionActionGuard<PermissionEditorScreen> {
-  bool get _canManage => mayAct(PermissionKey.userManagePermissions);
+  late final Object _session = ref.read(employeeSessionProvider);
+  bool _deleted = false;
+  bool _refreshPending = false;
+  bool _searching = false;
+  String _query = '';
+  String _reason = '';
+  bool _expired = false;
+  bool _unavailable = false;
+  String? _notice;
+  int? _version;
+  Route<dynamic>? _overlay;
+
+  bool get _sameSession =>
+      mounted && !_expired && identical(_session, ref.read(employeeSessionProvider));
+  bool get _canManage => _sameSession && !_deleted && mayAct(PermissionKey.userManagePermissions);
+  bool get _online => _canManage && !ref.read(isOfflineProvider);
+  bool get _ready => _online && !_isLoading && !_isSaving && _error == null;
+
+  bool _current(int request, Dio dio) =>
+      _online && request == _request && identical(dio, ref.read(dioProvider));
+
+  WidgetBuilder _track(WidgetBuilder builder) {
+    final target = widget.userId;
+    return (ctx) {
+      final route = ModalRoute.of(ctx);
+      if (!_online || target != widget.userId) {
+        _closeRoute(route);
+        return const SizedBox.shrink();
+      }
+      _overlay = route;
+      return builder(ctx);
+    };
+  }
+
+  void _hideOverlay() {
+    final route = _overlay;
+    _overlay = null;
+    _closeRoute(route);
+  }
+
+  static void _closeRoute(Route<dynamic>? route) {
+    if (route == null || !route.isActive) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (route.isActive && !route.isFirst) route.navigator?.removeRoute(route);
+    });
+  }
+
+  void _clear() {
+    ++_request;
+    _hideOverlay();
+    _isSaving = false;
+    _isLoading = false;
+    _refreshPending = false;
+    _version = null;
+    _values = {};
+    _originalValues = {};
+    _sections = [];
+    _registry = null;
+    _roleName = null;
+    _roleKey = null;
+    _isAdmin = false;
+    _query = '';
+    _reason = '';
+    _unavailable = false;
+    _searching = false;
+    _error = null;
+    _notice = null;
+  }
+
+  @override
+  void didUpdateWidget(PermissionEditorScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.userId != widget.userId) {
+      _clear();
+      _deleted = false;
+      _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    _hideOverlay();
+    super.dispose();
+  }
+
   bool _isLoading = true;
   int _request = 0;
   List<_RegistryItem>? _registry;
@@ -62,12 +159,13 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   String? _error;
   String? _roleName;
   String? _roleKey;
+
   /// Цель — пользователь с ролью «Администратор».
   bool _isAdmin = false;
 
   /// Редактируем свои собственные права — предупреждаем отдельно: снятое
   /// подействует на редактирующего немедленно.
-  bool get _isSelf => ref.read(currentUserIdProvider) == widget.userId;
+  bool get _isSelf => ref.read(employeeActorProvider) == widget.userId;
 
   /// Все ключи из registry, группированные по категории.
   List<_PermissionSection> _sections = [];
@@ -88,9 +186,15 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       {'user_permission', 'user'},
       readsFromServer: true,
       onEvents: (events) {
-        if (events.any((e) => e.entityType == 'user' && e.action == RealtimeAction.delete &&
-            e.affectsId(widget.userId))) {
-          ++_request;
+        if (!_canManage) return;
+        if (events.any(
+          (e) =>
+              e.entityType == 'user' &&
+              e.action == RealtimeAction.delete &&
+              e.affectsId(widget.userId),
+        )) {
+          _clear();
+          _deleted = true;
           final route = ModalRoute.of(context);
           if (route != null && !route.isFirst && route.isActive) {
             Navigator.of(context).removeRoute(route);
@@ -98,231 +202,285 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
             setState(() {
               _isLoading = false;
               _error = 'Пользователь удалён';
-              _values = {};
-              _originalValues = {};
             });
           }
           return;
         }
-        if (events.any((e) => e.isSystemReload)) _registry = null;
-        _load(silent: true, mergeDirty: true);
+        if (_isSaving) {
+          _refreshPending = true;
+        } else {
+          if (events.any((e) => e.isSystemReload)) _registry = null;
+          _load(silent: true, mergeDirty: true);
+        }
       },
       where: (e) {
         if (e.isBulkReload) return true;
         if (e.entityType == 'user') {
           return !const {'login', 'logout'}.contains(e.rawAction) && e.affectsId(widget.userId);
         }
-        final user = e.entityData?['target_user_id'] ?? e.changes?['target_user_id'] ??
+        final user =
+            e.entityData?['target_user_id'] ??
+            e.changes?['target_user_id'] ??
             (e.parentType == 'user' ? e.parentId : null);
-        return user != null ? user.toString() == widget.userId.toString() : e.affectsId(widget.userId);
+        return user != null
+            ? user.toString() == widget.userId.toString()
+            : e.affectsId(widget.userId);
       },
     );
   }
 
   // ─── Load ───
 
-  Future<void> _load({bool silent = false, bool mergeDirty = false}) async {
-    if (!_canManage || ref.read(isOfflineProvider)) return;
+  Future<void> _load({bool silent = false, bool mergeDirty = false, bool conflict = false}) async {
+    if (!_online) return;
     final request = ++_request;
+    final dio = ref.read(dioProvider);
     if (!silent) {
-      setState(() { _isLoading = true; _error = null; });
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
     }
 
     try {
-      final dio = ref.read(dioProvider);
-
-      // 1. Registry
-      final registryItems = _registry ?? ((await dio.get('/permissions/registry')).data['items'] as List? ?? [])
-          .map((e) => _RegistryItem(
-                key: e['key'] as String,
-                description: e['description'] as String,
-                category: e['category'] as String,
-              ))
-          .toList();
-
-      // 2. User permissions
-      if (!_canManage || request != _request) return;
+      final registryItems =
+          _registry ??
+          ((_fresh(await dio.get('/permissions/registry', options: _permissionsOptions()))['items'])
+                  as List)
+              .map(
+                (e) => _RegistryItem(
+                  key: e['key'] as String,
+                  description: e['description'] as String,
+                  category: e['category'] as String,
+                ),
+              )
+              .toList();
+      if (!_current(request, dio)) return;
+      if (registryItems.isEmpty ||
+          registryItems.map((e) => e.key).toSet().length != registryItems.length) {
+        throw const FormatException();
+      }
       _registry = registryItems;
-      final permResp = await dio.get('/permissions/${widget.userId}');
-      final permData = permResp.data as Map<String, dynamic>;
-      final rawPerms = (permData['permissions'] as Map<String, dynamic>? ?? {})
-          .map((k, v) => MapEntry(k, v == true));
-      // Сервер отдаёт `role` (ключ вроде ADMIN), а не `role_display_name` —
-      // из-за несовпадения имени поля шапка с ролью не показывалась вовсе.
-      final roleName = (permData['role_display_name'] ?? permData['role']) as String?;
-      final isAdmin = permData['is_admin'] == true;
-
-      // Build sections
-      final grouped = <String, List<_RegistryItem>>{};
-      for (final item in registryItems) {
-        // У старых матриц новые тумблеры отсутствуют до первой выдачи.
-        if (PermissionKey.financeKeys.contains(item.key) ||
-            item.key == PermissionKey.qrPaymentsReconcile) {
-          rawPerms.putIfAbsent(item.key, () => false);
-        }
-        grouped.putIfAbsent(item.category, () => []).add(item);
-      }
-
-      final sections = grouped.entries.map((e) {
-        final items = e.value
-            .map((r) => _PermissionItem(
-                  key: r.key,
-                  title: _localizedAction(r.key),
-                  description: r.description,
-                ))
-            .toList()
-          ..sort((a, b) => a.title.compareTo(b.title));
-
-        return _PermissionSection(
-          category: e.key,
-          title: _localizedCategory(e.key),
-          icon: _categoryIcon(e.key),
-          items: items,
-        );
-      }).toList()
-        ..sort((a, b) => a.title.compareTo(b.title));
-
-      if (!_canManage || request != _request) return;
-      bool preservedDirty = false;
-      final nextValues = Map<String, bool>.from(rawPerms);
-      if (mergeDirty && _hasChanges) {
-        for (final entry in _values.entries) {
-          if ((rawPerms.containsKey(entry.key) || PermissionKey.advanceKeys.contains(entry.key)) &&
-              rawPerms[entry.key] != entry.value &&
-              _originalValues[entry.key] != entry.value) {
-            // Сохраняем несохранённый пользовательский выбор для изменённых ключей,
-            // одновременно тихо обновляя незатронутые (clean) тумблеры с сервера.
-            nextValues[entry.key] = entry.value;
-            preservedDirty = true;
-          }
-        }
-      }
-
-      setState(() {
-        _sections = sections;
-        _values = nextValues;
-        _originalValues = Map.from(rawPerms);
-        _roleName = roleName;
-        _roleKey = permData['role'] as String?;
-        _isAdmin = isAdmin;
-        _error = null;
-        _isLoading = false;
-      });
-      if (preservedDirty && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Права обновлены. Ваши правки ещё не отправлены. Нажмите «Сохранить».'),
-            backgroundColor: AppTheme.orange(context),
-          ),
+      final data = _fresh(
+        await dio.get('/permissions/${widget.userId}', options: _permissionsOptions()),
+      );
+      if (!_current(request, dio)) return;
+      _accept(data, registryItems, mergeDirty: mergeDirty);
+      if (conflict) {
+        setState(
+          () => _notice = _hasChanges
+              ? 'Права уже изменены. Ваши правки не отправлены. Сверьте их и сохраните ещё раз.'
+              : 'Права уже изменены. Проверьте актуальные значения.',
         );
       }
     } catch (e) {
-      if (!mounted || request != _request) return;
-      if (!silent || _sections.isEmpty) {
-        setState(() {
-          _error = 'Не удалось загрузить: ${_serverError(e)}';
-          _isLoading = false;
-        });
+      if (!_current(request, dio)) return;
+      _failure(e, loading: !silent || _sections.isEmpty);
+    }
+  }
+
+  void _failure(Object error, {bool loading = false}) {
+    if (_denied(error)) {
+      setState(() {
+        _clear();
+        _unavailable = true;
+        _error = 'Нет доступа или сотрудник больше не найден.';
+      });
+      return;
+    }
+    setState(() {
+      _isLoading = false;
+      if (loading) {
+        _error = _serverError(error);
+      } else {
+        _notice = _serverError(error);
       }
+    });
+  }
+
+  void _accept(dynamic data, List<_RegistryItem> registryItems, {bool mergeDirty = false}) {
+    final permData = data as Map<String, dynamic>;
+    final version = permData['version'] as int?;
+    final org = ref.read(employeeOrganizationProvider);
+    if ((permData.containsKey('user_id') && permData['user_id'] != widget.userId) ||
+        (permData.containsKey('organization_id') && permData['organization_id'] != org) ||
+        (version != null && version < 1) ||
+        (_version != null && (version == null || version < _version!))) {
+      throw const FormatException();
+    }
+    final rawPerms = Map<String, bool>.from(permData['permissions'] as Map);
+    final roleName = (permData['role_display_name'] ?? permData['role']) as String?;
+    final isAdmin = permData['is_admin'] == true;
+    final grouped = <String, List<_RegistryItem>>{};
+    for (final item in registryItems) {
+      // Отсутствие advance.* означает наследование, явный false его отключает.
+      if (!PermissionKey.advanceKeys.contains(item.key)) {
+        rawPerms.putIfAbsent(item.key, () => false);
+      }
+      grouped.putIfAbsent(item.category, () => []).add(item);
+    }
+
+    final sections = grouped.entries.map((e) {
+      final items =
+          e.value
+              .map(
+                (r) => _PermissionItem(
+                  key: r.key,
+                  title: _localizedAction(r.key),
+                  description: r.description,
+                ),
+              )
+              .toList()
+            ..sort((a, b) => a.title.compareTo(b.title));
+
+      return _PermissionSection(
+        category: e.key,
+        title: _localizedCategory(e.key),
+        icon: _categoryIcon(e.key),
+        items: items,
+      );
+    }).toList()..sort((a, b) => a.title.compareTo(b.title));
+
+    final nextValues = Map<String, bool>.from(rawPerms);
+    final known = registryItems.map((e) => e.key).toSet();
+    if (mergeDirty && _hasChanges) {
+      for (final entry in _delta.entries) {
+        if (known.contains(entry.key)) nextValues[entry.key] = entry.value;
+      }
+    }
+
+    setState(() {
+      _unavailable = false;
+      _version = version;
+      _sections = sections;
+      _values = nextValues;
+      _originalValues = rawPerms;
+      _roleName = roleName ?? _roleName;
+      _roleKey = permData['role'] as String? ?? _roleKey;
+      _isAdmin = isAdmin;
+      _error = null;
+      _isLoading = false;
+      if (!_hasChanges) _reason = '';
+      _notice = mergeDirty && _hasChanges
+          ? 'Права обновлены. Ваши правки ещё не отправлены. Проверьте их перед сохранением.'
+          : null;
+    });
+  }
+
+  Map<String, bool> get _delta => {
+    for (final item in _values.entries)
+      if (_originalValues[item.key] != item.value &&
+          (ref.read(currentOrganizationFunctionProvider).hasUk ||
+              !PermissionKey.financeKeys.contains(item.key)))
+        item.key: item.value,
+  };
+
+  Future<void> _writeFailed(Object error, int request, Dio dio) async {
+    if (!_current(request, dio)) return;
+    if (error is DioException && error.response?.statusCode == 409) {
+      _refreshPending = false;
+      _registry = null;
+      setState(() => _isSaving = false);
+      await _load(mergeDirty: true, conflict: true);
+    } else {
+      _failure(error);
+    }
+  }
+
+  void _finish(int request, Dio dio) {
+    if (!_current(request, dio)) return;
+    setState(() => _isSaving = false);
+    if (_refreshPending) {
+      _refreshPending = false;
+      _registry = null;
+      _load(silent: true, mergeDirty: true);
     }
   }
 
   // ─── Save ───
 
   Future<void> _save() async {
-    if (_isSaving || !_canManage || ref.read(isOfflineProvider)) return;
-    final delta = <String, bool>{};
-    for (final entry in _values.entries) {
-      if (_originalValues[entry.key] != entry.value) {
-        delta[entry.key] = entry.value;
-      }
-    }
-    if (delta.isEmpty) return;
-
-    String? reason;
-    if (delta.keys.any(PermissionKey.financialAssignments.contains)) {
-      final original = _originalValues;
-      final request = _request;
-      final dio = ref.read(dioProvider);
-      String draft = '';
-      reason = await showDialog<String>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, refresh) => AlertDialog(
-            title: const Text('Изменение финансовых прав'),
-            content: SingleChildScrollView(
-              child: TextField(
-                autofocus: true,
-                minLines: 2,
-                maxLines: 5,
-                maxLength: 500,
-                decoration: const InputDecoration(labelText: 'Основание изменения'),
-                onChanged: (value) => refresh(() => draft = value.trim()),
+    if (!_ready) return;
+    final delta = _delta;
+    if (delta.isEmpty || (_isSelf && delta[PermissionKey.userManagePermissions] == false)) return;
+    final request = ++_request;
+    final dio = ref.read(dioProvider);
+    setState(() => _isSaving = true);
+    try {
+      String? reason;
+      if (delta.keys.any(PermissionKey.financialAssignments.contains)) {
+        String draft = _reason;
+        reason = await showDialog<String>(
+          context: context,
+          builder: _track(
+            (ctx) => StatefulBuilder(
+              builder: (ctx, refresh) => AlertDialog(
+                title: const Text('Изменение финансовых прав'),
+                content: SingleChildScrollView(
+                  child: TextFormField(
+                    initialValue: draft,
+                    autofocus: true,
+                    minLines: 2,
+                    maxLines: 5,
+                    maxLength: 500,
+                    decoration: const InputDecoration(labelText: 'Основание изменения'),
+                    onChanged: (value) => refresh(() => draft = value.trim()),
+                  ),
+                ),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+                  FilledButton(
+                    onPressed: draft.length >= 3 ? () => Navigator.pop(ctx, draft) : null,
+                    child: const Text('Применить права'),
+                  ),
+                ],
               ),
             ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-              FilledButton(
-                onPressed: draft.length >= 3 ? () => Navigator.pop(ctx, draft) : null,
-                child: const Text('Применить права'),
-              ),
-            ],
           ),
-        ),
-      );
-      if (!mounted || reason == null || request != _request ||
-          !identical(original, _originalValues) || !identical(dio, ref.read(dioProvider)) ||
-          ref.read(isOfflineProvider) || _isSaving) {
-        return;
+        );
+        if (!_current(request, dio)) return;
+        _reason = reason ?? '';
+        if (reason == null || _refreshPending) return;
       }
-    }
-    if (!_canManage || ref.read(isOfflineProvider)) return;
-    setState(() => _isSaving = true);
 
-    try {
-      final dio = ref.read(dioProvider);
-      final resp = await dio.put(
-        '/permissions/${widget.userId}',
-        data: {'permissions': delta, 'reason': ?reason},
-      );
-
-      // Ответ PUT содержит матрицу КАК В БАЗЕ — ею и обновляем экран, чтобы
-      // показанное совпадало с сохранённым.
-      final newPerms = (resp.data['permissions'] as Map<String, dynamic>? ?? {})
-          .map((k, v) => MapEntry(k, v == true));
-
-      if (!mounted) return;
-      setState(() {
-        _values = Map.from(newPerms);
-        _originalValues = Map.from(newPerms);
-        _isAdmin = resp.data['is_admin'] == true;
-        _isSaving = false;
-      });
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('✅ Права обновлены'),
-          backgroundColor: AppTheme.green(context),
+      final data = _fresh(
+        await dio.put(
+          '/permissions/${widget.userId}',
+          data: {'permissions': delta, 'reason': ?reason, 'expected_version': ?_version},
+          options: _permissionsOptions(write: true),
         ),
       );
-      Navigator.of(context).pop();
+      if (!_current(request, dio)) return;
+      if (data is! Map ||
+          data['permissions'] is! Map ||
+          delta.entries.any((entry) => data['permissions'][entry.key] != entry.value)) {
+        throw const FormatException();
+      }
+      _accept(data, _registry!);
+      if (_isSelf) {
+        await ref.read(permissionStateProvider.notifier).verifyAfterChange();
+        if (!_current(request, dio)) return;
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: const Text('Права обновлены'), backgroundColor: AppTheme.green(context)),
+      );
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isFirst && route.isCurrent) {
+        Navigator.of(context).pop();
+      }
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _isSaving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('❌ Ошибка: ${_serverError(e)}'),
-          backgroundColor: AppTheme.red(context),
-        ),
-      );
+      await _writeFailed(e, request, dio);
+    } finally {
+      _finish(request, dio);
     }
   }
 
   // ─── Reset ───
 
   Future<void> _resetToPreset() async {
-    if (_isSaving || !_canManage || ref.read(isOfflineProvider)) return;
-    final request = _request;
+    if (!_ready) return;
+    final request = ++_request;
     final original = _originalValues;
     final dio = ref.read(dioProvider);
     // Соответствует LEGACY_ROLE_MAPPING сервера при сбросе без role_key.
@@ -331,126 +489,145 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       'GUEST' => 'OPERATOR',
       _ => _roleKey,
     };
-    bool stillCurrent() {
-      if (!_canManage) return false;
-      if (_request == request && identical(original, _originalValues) &&
-          identical(dio, ref.read(dioProvider)) && !ref.read(isOfflineProvider)) {
-        return true;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Данные изменились. Проверьте права ещё раз.'),
-      ));
-      return false;
-    }
-
     setState(() => _isSaving = true);
     try {
-      final response = await dio.get('/permissions/presets');
-      if (!mounted || !stillCurrent()) return;
-      final preset = (response.data as List).whereType<Map>()
+      final response = await dio.get('/permissions/presets', options: _permissionsOptions());
+      if (!mounted || !_current(request, dio) || _refreshPending) return;
+      final preset = (_fresh(response) as List)
+          .whereType<Map>()
           .where((p) => presetKey != null && p['role_key'] == presetKey)
           .firstOrNull;
       final permissions = preset?['permissions'];
-      if (permissions is! Map || permissions.isEmpty ||
-          permissions.values.any((v) => v is! bool)) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Не удалось проверить пресет роли. Права не изменены.'),
-        ));
+      if (permissions is! Map || permissions.isEmpty || permissions.values.any((v) => v is! bool)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Не удалось проверить пресет роли. Права не изменены.')),
+        );
         return;
       }
       final target = Map<String, bool>.from(permissions);
       for (final key in PermissionKey.financialAssignments) {
-        target[key] = original[key] ?? false;
+        if (original.containsKey(key)) {
+          target[key] = original[key]!;
+        } else {
+          target.remove(key);
+        }
       }
       final keys = {...original.keys, ...target.keys}.toList()..sort();
       final changes = keys.where((k) => (original[k] ?? false) != (target[k] ?? false));
       final role = preset?['display_name'] ?? presetKey;
-      setState(() => _isSaving = false);
+      final selfLock = _isSelf && target[PermissionKey.userManagePermissions] != true;
       final confirmed = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          scrollable: true,
-          title: const Text('Сбросить права доступа?'),
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(widget.userName, style: const TextStyle(fontWeight: FontWeight.w700)),
-              Text('Роль: $_roleName'),
-              Text('Пресет: $role'),
-              if (ref.read(currentOrganizationFunctionProvider).hasUk)
-                const Text('Сохранённые права на финансы, закупки и выплаты останутся прежними.'),
-              const Text('Назначения по подотчёту сохранятся.'),
-              const SizedBox(height: 12),
-              if (changes.isEmpty)
-                const Text('Сохранённые права уже соответствуют пресету.')
-              else ...[
-                const Text('Изменения вступят в силу сразу.'),
-                for (final enabled in [false, true])
-                  if (changes.any((k) => (target[k] ?? false) == enabled)) ...[
-                    const SizedBox(height: 12),
-                    Text(enabled ? 'Будет разрешено' : 'Будет запрещено',
-                        style: const TextStyle(fontWeight: FontWeight.w600)),
-                    for (final key in changes)
-                      if ((target[key] ?? false) == enabled)
-                        Text('• ${_localizedCategory(key.split('.').first)} — ${_localizedAction(key)}'),
-                  ],
-              ],
-              if (_hasChanges) ...[
+        builder: _track(
+          (ctx) => AlertDialog(
+            scrollable: true,
+            title: const Text('Сбросить права доступа?'),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(widget.userName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                Text('Роль: $_roleName'),
+                Text('Пресет: $role'),
+                if (ref.read(currentOrganizationFunctionProvider).hasUk)
+                  const Text('Сохранённые права на финансы, закупки и выплаты останутся прежними.'),
+                const Text('Назначения по подотчёту сохранятся.'),
                 const SizedBox(height: 12),
-                const Text('Несохранённые правки будут потеряны.'),
+                if (changes.isEmpty)
+                  const Text('Сохранённые права уже соответствуют пресету.')
+                else ...[
+                  const Text('Изменения вступят в силу сразу.'),
+                  for (final enabled in [false, true])
+                    if (changes.any((k) => (target[k] ?? false) == enabled)) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        enabled ? 'Будет разрешено' : 'Будет запрещено',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      for (final key in changes)
+                        if ((target[key] ?? false) == enabled)
+                          Text(
+                            '• ${_localizedCategory(key.split('.').first)} — ${_localizedAction(key)}',
+                          ),
+                    ],
+                ],
+                if (selfLock)
+                  const Text(
+                    'Этот сброс снимет у вас право управления доступом. Выберите права вручную.',
+                  ),
+                if (_hasChanges) ...[
+                  const SizedBox(height: 12),
+                  const Text('Несохранённые правки будут потеряны.'),
+                ],
               ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+              if (!selfLock && (changes.isNotEmpty || _hasChanges))
+                FilledButton(
+                  style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: Text(changes.isEmpty ? 'Отменить правки' : 'Сбросить права'),
+                ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена'),
-            ),
-            if (changes.isNotEmpty || _hasChanges)
-              FilledButton(
-                style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-                onPressed: () => Navigator.pop(ctx, true),
-                child: Text(changes.isEmpty ? 'Отменить правки' : 'Сбросить права'),
-              ),
-          ],
         ),
       );
-      if (confirmed != true || !stillCurrent()) return;
+      if (confirmed != true || !_current(request, dio) || _refreshPending) return;
       if (changes.isEmpty) {
-        setState(() => _values = Map.of(original));
+        setState(() {
+          _values = Map.of(original);
+          _reason = '';
+          _notice = null;
+        });
         return;
       }
-      setState(() => _isSaving = true);
-      await dio.post('/permissions/${widget.userId}/reset');
-      if (!mounted) return;
-      await _load();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Ошибка сброса: ${_serverError(e)}'),
-          backgroundColor: AppTheme.red(context),
+      final data = _fresh(
+        await dio.post(
+          '/permissions/${widget.userId}/reset',
+          data: {'expected_version': ?_version},
+          options: _permissionsOptions(write: true),
         ),
       );
+      if (!_current(request, dio)) return;
+      if (data is Map && data.containsKey('permissions')) {
+        _accept(data, _registry!);
+      } else {
+        // Старые серверы подтверждали сброс без матрицы.
+        setState(() => _isSaving = false);
+        await _load();
+        if (!_current(request + 1, dio)) return;
+      }
+      if (_online && _isSelf) {
+        await ref.read(permissionStateProvider.notifier).verifyAfterChange();
+      }
+    } catch (e) {
+      await _writeFailed(e, request, dio);
     } finally {
-      if (mounted) setState(() => _isSaving = false);
+      _finish(request, dio);
     }
   }
 
   // ─── Audit log (GET /permissions/audit) ───
 
   Future<void> _showAuditLog() async {
-    showModalBottomSheet<void>(
+    if (!_ready) return;
+    final target = widget.userId;
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
-      builder: (ctx) => _PermissionAuditSheet(
-        userId: widget.userId,
-        userName: widget.userName,
-        localizeAction: _localizedAction,
+      builder: _track(
+        (ctx) => _PermissionAuditSheet(
+          userId: widget.userId,
+          userName: widget.userName,
+          localizeAction: _localizedAction,
+          onDenied: (error) {
+            if (_online && target == widget.userId) _failure(error);
+          },
+        ),
       ),
     );
   }
@@ -458,31 +635,47 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   // ─── Role presets (GET /permissions/presets) ───
 
   Future<void> _showPresetsSheet() async {
+    if (!_ready) return;
+    final request = _request;
+    final dio = ref.read(dioProvider);
+    Future<dynamic> loadPresets() async {
+      try {
+        return _fresh(await dio.get('/permissions/presets', options: _permissionsOptions()));
+      } catch (error) {
+        if (_current(request, dio) && _denied(error)) _failure(error);
+        rethrow;
+      }
+    }
+
+    late final future = loadPresets();
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
-      builder: (ctx) => SizedBox(
-        height: MediaQuery.of(ctx).size.height * 0.7,
-        child: FutureBuilder<Response>(
-          future: ref.read(dioProvider).get('/permissions/presets'),
-          builder: (ctx, snap) {
-            return Column(
-              children: [
-                const IosSheetHeader(
-                  title: 'Применить пресет роли',
-                  icon: Icons.layers_rounded,
-                  iconColor: AppTheme.systemIndigo,
-                ),
-                Expanded(
-                  child: snap.connectionState == ConnectionState.waiting
-                      ? const Center(child: CircularProgressIndicator())
-                      : snap.hasError
-                          ? Center(child: Text('Ошибка: ${_serverError(snap.error!)}'))
-                          : Builder(builder: (_) {
-                              final presets = (snap.data?.data as List? ?? [])
+      builder: _track(
+        (ctx) => SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.7,
+          child: FutureBuilder<dynamic>(
+            future: future,
+            builder: (ctx, snap) {
+              return Column(
+                children: [
+                  const IosSheetHeader(
+                    title: 'Применить пресет роли',
+                    icon: Icons.layers_rounded,
+                    iconColor: AppTheme.systemIndigo,
+                  ),
+                  Expanded(
+                    child: snap.connectionState == ConnectionState.waiting
+                        ? const Center(child: CircularProgressIndicator())
+                        : snap.hasError
+                        ? Center(child: Text('Ошибка: ${_serverError(snap.error!)}'))
+                        : Builder(
+                            builder: (_) {
+                              final presets = (snap.data is List ? snap.data as List : const [])
                                   .whereType<Map>()
                                   .map((e) => Map<String, dynamic>.from(e))
                                   .toList();
@@ -495,19 +688,36 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                 separatorBuilder: (_, _) => const Divider(height: 1),
                                 itemBuilder: (_, i) {
                                   final p = presets[i];
-                                  final perms = (p['permissions'] as Map?)
-                                          ?.map((k, v) => MapEntry(k.toString(), v == true)) ??
+                                  final perms =
+                                      (p['permissions'] as Map?)?.map(
+                                        (k, v) => MapEntry(k.toString(), v == true),
+                                      ) ??
                                       <String, bool>{};
-                                  perms.removeWhere((key, _) => PermissionKey.financialAssignments.contains(key));
+                                  perms.removeWhere(
+                                    (key, _) =>
+                                        PermissionKey.financialAssignments.contains(key) ||
+                                        !_values.containsKey(key) ||
+                                        (_isSelf && key == PermissionKey.userManagePermissions),
+                                  );
                                   final enabledCount = perms.values.where((v) => v).length;
-                                  final displayName = p['display_name']?.toString() ?? p['role_key']?.toString() ?? '';
+                                  final displayName =
+                                      p['display_name']?.toString() ??
+                                      p['role_key']?.toString() ??
+                                      '';
                                   final desc = p['description']?.toString() ?? '';
                                   return ListTile(
                                     leading: CircleAvatar(
                                       backgroundColor: AppTheme.systemIndigo.withAlpha(25),
-                                      child: const Icon(Icons.shield_outlined, color: AppTheme.systemIndigo, size: 20),
+                                      child: const Icon(
+                                        Icons.shield_outlined,
+                                        color: AppTheme.systemIndigo,
+                                        size: 20,
+                                      ),
                                     ),
-                                    title: Text(displayName, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                    title: Text(
+                                      displayName,
+                                      style: const TextStyle(fontWeight: FontWeight.w600),
+                                    ),
                                     subtitle: Text(
                                       '${desc.isNotEmpty ? '$desc · ' : ''}Включено $enabledCount из ${perms.length}',
                                       style: const TextStyle(fontSize: 12),
@@ -515,6 +725,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                     trailing: const Icon(Icons.chevron_right),
                                     onTap: () {
                                       Navigator.pop(ctx);
+                                      if (!_current(request, dio) || !_ready) return;
                                       setState(() {
                                         for (final entry in perms.entries) {
                                           if (_values.containsKey(entry.key)) {
@@ -524,7 +735,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                       });
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         SnackBar(
-                                          content: Text('Применён пресет «$displayName». Нажмите «Сохранить».'),
+                                          content: Text(
+                                            'Применён пресет «$displayName». Нажмите «Сохранить».',
+                                          ),
                                           backgroundColor: AppTheme.systemIndigo,
                                         ),
                                       );
@@ -532,11 +745,13 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                   );
                                 },
                               );
-                            }),
-                ),
-              ],
-            );
-          },
+                            },
+                          ),
+                  ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -546,50 +761,76 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   // Закрепляем имя, чтобы после прокрутки было видно, чьи права меняются.
   Widget _withIdentity(Widget child) {
-    return Column(
-      children: [
-        ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .24),
-          child: SingleChildScrollView(
-            primary: false,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(
-              'Сотрудник: ${widget.userName}',
-              key: const ValueKey('permission_employee'),
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+    final offline = ref.watch(isOfflineProvider);
+    final searching = _searching && !offline;
+    final hasNotice = _notice != null && !offline;
+    return LayoutBuilder(
+      builder: (context, constraints) => Column(
+        children: [
+          // При открытой клавиатуре оставляем место для переключателей.
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: constraints.maxHeight * (searching || hasNotice ? .65 : .3),
+            ),
+            child: SingleChildScrollView(
+              primary: false,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      'Сотрудник: ${widget.userName}',
+                      key: const ValueKey('permission_employee'),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  if (searching)
+                    TextFormField(
+                      key: ValueKey('rights-query-${widget.userId}'),
+                      initialValue: _query,
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Название, описание или ключ',
+                        prefixIcon: Icon(Icons.search),
+                      ),
+                      onChanged: (value) => setState(() => _query = value),
+                    ),
+                  if (hasNotice) Text(_notice!, style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ),
             ),
           ),
-        ),
-        Expanded(child: child),
-      ],
+          Expanded(child: child),
+        ],
+      ),
     );
   }
 
   Widget _savedPermissions() {
-    final own = ref.watch(currentUserIdProvider) == widget.userId;
+    final own = ref.watch(employeeActorProvider) == widget.userId;
     final snapshot = watchActionRights();
     // Не подставляем права вошедшего сотрудника для чужой карточки.
     // Для другого сотрудника можно показать лишь уже открытую матрицу.
     final rawSaved = own && snapshot.isLoaded
         ? snapshot.permissions
         : _canManage
-            ? _originalValues
-            : const <String, bool>{};
+        ? _originalValues
+        : const <String, bool>{};
     final mode = ref.watch(currentOrganizationFunctionProvider);
     final hasUk = mode.hasUk;
     final saved = {
       ...rawSaved,
-      for (final key in PermissionKey.effectiveAdvanceRights(rawSaved, mode.apiValue))
-        key: true,
+      for (final key in PermissionKey.effectiveAdvanceRights(rawSaved, mode.apiValue)) key: true,
     };
-    final keys = saved.keys
-        .where((key) => hasUk || !PermissionKey.financeKeys.contains(key))
-        .toList()..sort();
+    final keys =
+        saved.keys.where((key) => hasUk || !PermissionKey.financeKeys.contains(key)).toList()
+          ..sort();
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final secondaryColor = isDark
-        ? const Color(0xFFD1D1D6)
-        : const Color(0xFF44444C);
+    final secondaryColor = isDark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
     final onSurface = Theme.of(context).colorScheme.onSurface;
     return Scaffold(
       appBar: AppBar(title: const Text('Права доступа')),
@@ -600,15 +841,12 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                 ? LayoutBuilder(
                     builder: (context, constraints) => SingleChildScrollView(
                       child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: constraints.maxHeight,
-                        ),
+                        constraints: BoxConstraints(minHeight: constraints.maxHeight),
                         child: IosEmptyState(
                           icon: Icons.cloud_off_rounded,
                           iconColor: AppTheme.orange(context),
                           title: 'Права сотрудника',
-                          subtitle:
-                              'Права сотрудника появятся после подключения к серверу.',
+                          subtitle: 'Права сотрудника появятся после подключения к серверу.',
                           subtitleColor: secondaryColor,
                         ),
                       ),
@@ -630,21 +868,13 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                 size: 18,
                                 color: isDark
                                     ? AppTheme.accent(context)
-                                    : Color.lerp(
-                                        AppTheme.accent(context),
-                                        Colors.black,
-                                        0.35,
-                                      )!,
+                                    : Color.lerp(AppTheme.accent(context), Colors.black, 0.35)!,
                               ),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
                                   'Сохранённые права доступны только для чтения. Изменить их можно после подключения.',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    height: 1.38,
-                                    color: onSurface,
-                                  ),
+                                  style: TextStyle(fontSize: 13, height: 1.38, color: onSurface),
                                 ),
                               ),
                             ],
@@ -655,31 +885,19 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                       final allowed = saved[key] == true;
                       final allowedColor = isDark
                           ? AppTheme.green(context)
-                          : Color.lerp(
-                              AppTheme.green(context),
-                              Colors.black,
-                              0.42,
-                            )!;
+                          : Color.lerp(AppTheme.green(context), Colors.black, 0.42)!;
                       return ListTile(
-                        leading: Icon(
-                          _categoryIcon(key.split('.').first),
-                          color: secondaryColor,
-                        ),
+                        leading: Icon(_categoryIcon(key.split('.').first), color: secondaryColor),
                         title: Text(
                           _localizedAction(key),
-                          style: TextStyle(
-                            color: onSurface,
-                            fontWeight: FontWeight.w600,
-                          ),
+                          style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
                         ),
                         subtitle: Text(
                           _localizedCategory(key.split('.').first),
                           style: TextStyle(color: secondaryColor),
                         ),
                         trailing: Icon(
-                          allowed
-                              ? Icons.check_circle_outline
-                              : Icons.remove_circle_outline,
+                          allowed ? Icons.check_circle_outline : Icons.remove_circle_outline,
                           color: allowed ? allowedColor : secondaryColor,
                           semanticLabel: allowed ? 'Разрешено' : 'Запрещено',
                         ),
@@ -695,51 +913,91 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   @override
   Widget build(BuildContext context) {
     final canManage = watchActionRights().allowsAction(PermissionKey.userManagePermissions);
-    ref.listen(permissionStateProvider.select(
-      (value) => value.allowsAction(PermissionKey.userManagePermissions),
-    ), (_, allowed) {
-      if (!allowed) {
-        ++_request;
-      } else {
-        _load(mergeDirty: true);
+    final same = identical(_session, ref.watch(employeeSessionProvider));
+    final offline = ref.watch(isOfflineProvider);
+    ref.watch(employeeActorProvider);
+    ref.listen(employeeSessionProvider, (_, _) => setState(_clear));
+    ref.listen(employeeActorProvider, (previous, next) {
+      if (previous != null && previous != next) {
+        _expired = true;
+        setState(_clear);
       }
     });
+    ref.listen(dioProvider, (previous, next) {
+      if (!identical(previous, next)) {
+        _expired = true;
+        setState(_clear);
+      }
+    });
+    ref.listen(
+      permissionStateProvider.select(
+        (value) => value.allowsAction(PermissionKey.userManagePermissions),
+      ),
+      (_, allowed) {
+        if (!allowed) {
+          setState(_clear);
+        } else {
+          _load();
+        }
+      },
+    );
     ref.listen(currentOrganizationFunctionProvider, (_, org) {
-      if (!org.hasUk && _hasChanges) {
-        setState(() {
+      setState(() {
+        _hideOverlay();
+        ++_request;
+        _isSaving = false;
+        _refreshPending = false;
+        _reason = '';
+        if (!org.hasUk) {
           for (final key in PermissionKey.financeKeys) {
             if (_originalValues.containsKey(key)) _values[key] = _originalValues[key]!;
           }
-        });
-      }
+        }
+      });
+      _load(mergeDirty: true);
     });
     ref.listen(isOfflineProvider, (previous, offline) {
       if (offline) {
+        _reason = '';
+        _hideOverlay();
         ++_request;
+        _isSaving = false;
+        _refreshPending = false;
       } else if (previous == true) {
         _registry = null;
         _load(mergeDirty: true);
       }
     });
-    if (!canManage && !ref.watch(isOfflineProvider)) {
+    if (_unavailable && !offline && same && !_expired && canManage) {
       return Scaffold(
         appBar: AppBar(title: const Text('Права')),
-        body: const Center(child: Text('Нет доступа к управлению правами')),
+        body: _isLoading ? const Center(child: CircularProgressIndicator()) : _buildError(),
+      );
+    }
+    if (!same || _expired || _deleted || (!canManage && (!offline || !_isSelf))) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Права')),
+        body: Center(
+          child: Text(_deleted ? 'Пользователь удалён' : 'Нет доступа к управлению правами'),
+        ),
       );
     }
     return PopScope(
       canPop: !_isSaving && !_hasChanges,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop || _isSaving || !_hasChanges) return;
+        final request = _request;
         final discard = await showIosConfirmDialog(
           context,
           title: 'Выйти без сохранения?',
-          message: 'Изменения прав сотрудника ${widget.userName} будут потеряны.',
+          message: 'Несохранённые изменения прав будут потеряны.',
           cancelLabel: 'Продолжить правку',
           confirmLabel: 'Выйти',
           isDestructive: true,
         );
-        if (discard && context.mounted && !_isSaving) Navigator.of(context).pop();
+        if (discard && context.mounted && !_isSaving && request == _request && _canManage) {
+          Navigator.of(context).pop();
+        }
       },
       child: ref.watch(isOfflineProvider) ? _savedPermissions() : _editor(Theme.of(context)),
     );
@@ -753,55 +1011,72 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         title: const FittedBox(fit: BoxFit.scaleDown, child: Text('Права')),
         actions: [
           IosCircleIconButton(
+            icon: _searching ? Icons.close_rounded : Icons.search_rounded,
+            tooltip: _searching ? 'Закрыть поиск' : 'Найти право',
+            onPressed: !_ready
+                ? null
+                : () => setState(() {
+                    _searching = !_searching;
+                    _query = '';
+                  }),
+          ),
+          const SizedBox(width: 6),
+          IosCircleIconButton(
             icon: Icons.layers_outlined,
             tooltip: 'Пресеты ролей',
-            onPressed: _isSaving ? null : _showPresetsSheet,
+            onPressed: _ready ? _showPresetsSheet : null,
           ),
           const SizedBox(width: 6),
           IosCircleIconButton(
             icon: Icons.history_rounded,
             tooltip: 'Журнал изменений прав',
-            onPressed: _isSaving ? null : _showAuditLog,
+            onPressed: _ready ? _showAuditLog : null,
           ),
           if (_hasChanges) ...[
             const SizedBox(width: 6),
-            _isSaving
-                ? const Padding(
-                    padding: EdgeInsets.only(right: 16, left: 6),
-                    child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-                  )
-                : Padding(
-                    padding: const EdgeInsets.only(right: 12),
-                    child: FilledButton(
-                      onPressed: _save,
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                      ),
-                      child: const Text('Сохранить'),
-                    ),
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 105),
+                child: FilledButton(
+                  onPressed: _ready ? _save : null,
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                   ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(_isSaving ? 'Подождите…' : 'Сохранить'),
+                  ),
+                ),
+              ),
+            ),
           ] else
             const SizedBox(width: 12),
         ],
       ),
-      body: _withIdentity(_isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? _buildError()
-              : _buildContent(theme)),
+      body: _withIdentity(
+        _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+            ? _buildError()
+            : _buildContent(theme),
+      ),
     );
   }
 
   Widget _buildError() {
-    return IosEmptyState(
-      icon: Icons.warning_amber_rounded,
-      iconColor: AppTheme.orange(context),
-      title: 'Не удалось загрузить права',
-      subtitle: _error,
-      action: FilledButton(onPressed: () => _load(mergeDirty: true), child: const Text('Повторить')),
+    return SingleChildScrollView(
+      child: IosEmptyState(
+        icon: Icons.warning_amber_rounded,
+        iconColor: AppTheme.orange(context),
+        title: 'Не удалось загрузить права',
+        subtitle: _error,
+        action: FilledButton(
+          onPressed: () => _load(mergeDirty: true),
+          child: const Text('Повторить'),
+        ),
+      ),
     );
   }
 
@@ -811,8 +1086,19 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     final mode = ref.watch(currentOrganizationFunctionProvider);
     final hasUk = mode.hasUk;
     final advances = PermissionKey.effectiveAdvanceRights(_values, mode.apiValue);
-    final sections = _sections.where((section) =>
-        hasUk || !section.items.any((item) => PermissionKey.financeKeys.contains(item.key)));
+    final words = _query.toLowerCase().replaceAll('ё', 'е').split(RegExp(r'\s+'));
+    final sections = <_PermissionSection, List<_PermissionItem>>{};
+    for (final section in _sections) {
+      for (final item in section.items) {
+        if (!hasUk && PermissionKey.financeKeys.contains(item.key)) continue;
+        final label = '${section.title} ${item.title} ${item.key} ${_description(item, hasUk)}'
+            .toLowerCase()
+            .replaceAll('ё', 'е');
+        if (words.every(label.contains)) {
+          (sections[section] ??= []).add(item);
+        }
+      }
+    }
 
     return Align(
       alignment: Alignment.topCenter,
@@ -820,26 +1106,49 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
           children: [
-            // Preset header
-            if (_roleName != null) ...[
+            if (sections.isEmpty) const Text('Подходящих прав нет. Измените запрос.'),
+            if (!_searching && _roleName != null) ...[
               IosGlassCard(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
                 child: Row(
                   children: [
-                    IosSquircleIcon(
-                      icon: Icons.shield_rounded,
-                      color: accent,
-                      size: 38,
+                    IconButton(
+                      tooltip: 'Как устроены права',
+                      icon: Icon(Icons.help_outline_rounded, color: accent),
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: _track(
+                          (ctx) => AlertDialog(
+                            title: const Text('Как устроены права'),
+                            scrollable: true,
+                            content: const Text(
+                              'Просмотр сотрудников, изменение карточки и управление правами назначаются отдельно. '
+                              'Доступ зависит от выбранных прав и режима организации.\n\n'
+                              'Поиск находит название, описание или ключ. Сохранение отправляет только изменённые права. '
+                              'Выбор пресета меняет черновик, а сброс применяет настройки текущей роли после подтверждения. '
+                              'Финансовые права и подотчёт назначаются отдельно.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: const Text('Понятно'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Базовый пресет', style: theme.textTheme.labelSmall),
+                          Text('Роль сотрудника', style: theme.textTheme.labelSmall),
                           Text(
                             _roleName!,
-                            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ],
                       ),
@@ -854,7 +1163,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
               const SizedBox(height: 12),
             ],
 
-            if (_isAdmin || _isSelf) ...[
+            if (!_searching && (_isAdmin || _isSelf)) ...[
               IosGlassCard(
                 tintColor: orange,
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -866,11 +1175,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                     Expanded(
                       child: Text(
                         _isSelf
-                            ? 'Это ваши права. Ограничения подействуют и на вас. '
-                              'Право «Управление матрицей прав» себе снять нельзя — '
-                              'иначе вы потеряете доступ к этому экрану.'
-                            : 'Роль «Администратор» больше не даёт обхода: '
-                              'выключенные тумблеры ограничат и этого пользователя.',
+                            ? 'Это ваши права. Изменения действуют сразу. Право управления доступом себе снять нельзя.'
+                            : 'Для администратора тоже действуют ограничения матрицы.',
                         style: theme.textTheme.bodySmall?.copyWith(height: 1.38),
                       ),
                     ),
@@ -881,53 +1187,65 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
             ],
 
             // Permission sections
-            for (final section in sections) ...[
+            for (final section in sections.keys) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
                 child: Row(
                   children: [
                     Icon(section.icon, size: 16, color: accent),
                     const SizedBox(width: 7),
-                    Expanded(child: Text(
-                      section.title.toUpperCase(),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.6,
-                        color: theme.colorScheme.onSurface.withAlpha(145),
+                    Expanded(
+                      child: Text(
+                        section.title.toUpperCase(),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.6,
+                          color: theme.colorScheme.onSurface.withAlpha(145),
+                        ),
                       ),
-                    )),
+                    ),
                   ],
                 ),
               ),
               IosGroupedSection(
                 dividerIndent: 16,
                 children: [
-                  for (final item in section.items)
+                  for (final item in sections[section]!)
                     SwitchListTile.adaptive(
                       key: ValueKey(item.key),
-                      title: Text(item.title,
-                          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500)),
-                      subtitle: Text(_description(item, hasUk),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: theme.colorScheme.onSurface.withAlpha(135),
-                          )),
+                      title: Text(
+                        item.title,
+                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
+                      ),
+                      subtitle: Text(
+                        _description(item, hasUk),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: theme.colorScheme.onSurface.withAlpha(135),
+                        ),
+                      ),
                       value: _values[item.key] ?? advances.contains(item.key),
                       activeThumbColor: Colors.white,
                       activeTrackColor: AppTheme.green(context),
-                      onChanged: _isSaving
+                      onChanged:
+                          _isSaving || (_isSelf && item.key == PermissionKey.userManagePermissions)
                           ? null
                           : (val) => setState(() {
                               if (PermissionKey.advanceKeys.contains(item.key) &&
                                   !_originalValues.containsKey(item.key)) {
                                 _values.remove(item.key);
                                 final inherited = PermissionKey.effectiveAdvanceRights(
-                                  _values, mode.apiValue,
+                                  _values,
+                                  mode.apiValue,
                                 );
                                 if (inherited.contains(item.key) == val) return;
                               }
                               _values[item.key] = val;
+                              if (!_hasChanges) {
+                                _notice = null;
+                                _reason = '';
+                              }
                             }),
                     ),
                 ],
@@ -943,6 +1261,13 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   // ─── Localization ───
 
   String _description(_PermissionItem item, bool hasUk) {
+    if (item.key == PermissionKey.userUpdate) {
+      return 'Изменять карточки сотрудников. Для изменения роли и записи без интернета нужно также управление правами.';
+    }
+    if (item.key == PermissionKey.userManagePermissions) {
+      return 'Настраивать права и просматривать их историю. Для входа из списка сотрудников нужен просмотр пользователей. '
+          'Изменять реквизиты организаций можно при наличии права «Лицевые счета → Просмотр».';
+    }
     if (item.key == PermissionKey.accountCreate) {
       return '${item.description}. Включает выдачу и просмотр счетов по QR.';
     }
@@ -981,6 +1306,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       'qr_payments' => 'Платежи по QR',
       'meter' => 'Приборы учёта (ИПУ / ОДПУ)',
       'heating_network' => 'Тепловые сети (ГИС-трассы)',
+      'equipment' => 'Оборудование',
       'user' => 'Пользователи',
       'action_log' => 'Журнал действий',
       'analytics' => 'Аналитика',
@@ -1016,6 +1342,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       'qr_payments' => Icons.qr_code_rounded,
       'meter' => Icons.speed_rounded,
       'heating_network' => Icons.route_rounded,
+      'equipment' => Icons.precision_manufacturing_outlined,
       'user' => Icons.people,
       'action_log' => Icons.history,
       'analytics' => Icons.bar_chart,
@@ -1028,6 +1355,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   static String _localizedAction(String key) {
     const financialTitles = {
+      PermissionKey.heatingNetworkWrite: 'Редактирование тепловых сетей',
+      PermissionKey.equipmentWrite: 'Редактирование оборудования',
       PermissionKey.advanceCreate: 'Создание заявок',
       PermissionKey.advanceBuy: 'Покупки и свои отчёты',
       PermissionKey.advanceApprove: 'Согласование и подпись',
@@ -1111,7 +1440,12 @@ class _PermissionSection {
   final String category, title;
   final IconData icon;
   final List<_PermissionItem> items;
-  _PermissionSection({required this.category, required this.title, required this.icon, required this.items});
+  _PermissionSection({
+    required this.category,
+    required this.title,
+    required this.icon,
+    required this.items,
+  });
 }
 
 class _PermissionItem {
@@ -1125,20 +1459,29 @@ class _PermissionAuditSheet extends ConsumerStatefulWidget {
   final int userId;
   final String userName;
   final String Function(String key) localizeAction;
+  final ValueChanged<Object> onDenied;
 
   const _PermissionAuditSheet({
     required this.userId,
     required this.userName,
     required this.localizeAction,
+    required this.onDenied,
   });
 
   @override
-  ConsumerState<_PermissionAuditSheet> createState() =>
-      _PermissionAuditSheetState();
+  ConsumerState<_PermissionAuditSheet> createState() => _PermissionAuditSheetState();
 }
 
 class _PermissionAuditSheetState extends ConsumerState<_PermissionAuditSheet>
     with RealtimeScreenMixin<_PermissionAuditSheet> {
+  late final Object _session = ref.read(employeeSessionProvider);
+
+  bool get _allowed =>
+      mounted &&
+      identical(_session, ref.read(employeeSessionProvider)) &&
+      ref.read(permissionStateProvider).allowsAction(PermissionKey.userManagePermissions) &&
+      !ref.read(isOfflineProvider);
+
   bool _onlyThisUser = true;
   int _request = 0;
   List<Map<String, dynamic>> _rows = const [];
@@ -1157,6 +1500,7 @@ class _PermissionAuditSheetState extends ConsumerState<_PermissionAuditSheet>
   }
 
   Future<void> _load({bool silent = false}) async {
+    if (!_allowed) return;
     final request = ++_request;
     if (!silent) {
       setState(() {
@@ -1165,23 +1509,28 @@ class _PermissionAuditSheetState extends ConsumerState<_PermissionAuditSheet>
       });
     }
     try {
-      final resp = await ref.read(dioProvider).get(
-        '/permissions/audit',
-        queryParameters: {
-          if (_onlyThisUser) 'target_user_id': widget.userId,
-          'limit': 100,
-        },
-      );
-      if (!mounted || request != _request) return;
+      final resp = await ref
+          .read(dioProvider)
+          .get(
+            '/permissions/audit',
+            options: _permissionsOptions(),
+            queryParameters: {if (_onlyThisUser) 'target_user_id': widget.userId, 'limit': 100},
+          );
+      if (!_allowed || request != _request) return;
       setState(() {
-        _rows = (resp.data as List? ?? []).cast<Map<String, dynamic>>();
+        _rows = (_fresh(resp) as List)
+            .cast<Map<String, dynamic>>()
+            .where((entry) => !_onlyThisUser || entry['target_user_id'] == widget.userId)
+            .toList();
         _error = null;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted || request != _request) return;
-      if (!silent || _rows.isEmpty) {
+      if (!_allowed || request != _request) return;
+      if (_denied(e)) widget.onDenied(e);
+      if (!silent || _rows.isEmpty || _denied(e)) {
         setState(() {
+          _rows = const [];
           _error = _serverError(e);
           _loading = false;
         });
@@ -1191,6 +1540,11 @@ class _PermissionAuditSheetState extends ConsumerState<_PermissionAuditSheet>
 
   @override
   Widget build(BuildContext context) {
+    if (!identical(_session, ref.watch(employeeSessionProvider)) ||
+        !ref.watch(permissionStateProvider).allowsAction(PermissionKey.userManagePermissions) ||
+        ref.watch(isOfflineProvider)) {
+      return const SizedBox.shrink();
+    }
     return SizedBox(
       height: MediaQuery.of(context).size.height * 0.78,
       child: Column(
@@ -1203,10 +1557,7 @@ class _PermissionAuditSheetState extends ConsumerState<_PermissionAuditSheet>
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
             child: IosSegmentedControl<bool>(
-              segments: {
-                true: widget.userName,
-                false: 'Все пользователи',
-              },
+              segments: {true: widget.userName, false: 'Все пользователи'},
               selected: _onlyThisUser,
               onChanged: (v) {
                 setState(() => _onlyThisUser = v);
@@ -1218,87 +1569,67 @@ class _PermissionAuditSheetState extends ConsumerState<_PermissionAuditSheet>
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Text('Ошибка: $_error'),
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text('Ошибка: $_error'),
+                    ),
+                  )
+                : _rows.isEmpty
+                ? const Center(
+                    child: Text('Изменений прав не найдено', style: TextStyle(color: Colors.grey)),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: _rows.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, i) {
+                      final e = _rows[i];
+                      final key = e['permission_key']?.toString() ?? '';
+                      final oldVal = e['old_value'] as bool?;
+                      final newVal = e['new_value'] == true;
+                      final admin = e['admin_username']?.toString() ?? '#${e['admin_user_id']}';
+                      final target = e['target_username']?.toString() ?? '#${e['target_user_id']}';
+                      final createdRaw = e['created_at']?.toString() ?? '';
+                      final createdShort = createdRaw.length >= 16
+                          ? createdRaw.substring(0, 16).replaceFirst('T', ' ')
+                          : createdRaw;
+                      final transition =
+                          '${oldVal == null ? "—" : (oldVal ? "Вкл" : "Выкл")} → ${newVal ? "Вкл" : "Выкл"}';
+                      final stateColor = newVal ? AppTheme.green(context) : AppTheme.red(context);
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(
+                          newVal ? Icons.check_circle_outline : Icons.block,
+                          color: stateColor,
+                          size: 20,
                         ),
-                      )
-                    : _rows.isEmpty
-                        ? const Center(
-                            child: Text(
-                              'Изменений прав не найдено',
-                              style: TextStyle(color: Colors.grey),
-                            ),
-                          )
-                        : ListView.separated(
-                            padding: const EdgeInsets.all(12),
-                            itemCount: _rows.length,
-                            separatorBuilder: (_, _) =>
-                                const Divider(height: 1),
-                            itemBuilder: (_, i) {
-                              final e = _rows[i];
-                              final key = e['permission_key']?.toString() ?? '';
-                              final oldVal = e['old_value'] as bool?;
-                              final newVal = e['new_value'] == true;
-                              final admin = e['admin_username']?.toString() ??
-                                  '#${e['admin_user_id']}';
-                              final target =
-                                  e['target_username']?.toString() ??
-                                      '#${e['target_user_id']}';
-                              final createdRaw =
-                                  e['created_at']?.toString() ?? '';
-                              final createdShort = createdRaw.length >= 16
-                                  ? createdRaw
-                                      .substring(0, 16)
-                                      .replaceFirst('T', ' ')
-                                  : createdRaw;
-                              final transition =
-                                  '${oldVal == null ? "—" : (oldVal ? "Вкл" : "Выкл")} → ${newVal ? "Вкл" : "Выкл"}';
-                              final stateColor = newVal
-                                  ? AppTheme.green(context)
-                                  : AppTheme.red(context);
-                              return ListTile(
-                                dense: true,
-                                leading: Icon(
-                                  newVal
-                                      ? Icons.check_circle_outline
-                                      : Icons.block,
-                                  color: stateColor,
-                                  size: 20,
-                                ),
-                                title: Text(
-                                  '${widget.localizeAction(key)} ($key)',
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  '$admin → $target · $createdShort',
-                                  style: const TextStyle(fontSize: 11),
-                                ),
-                                trailing: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: stateColor.withAlpha(25),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    transition,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      color: stateColor,
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
+                        title: Text(
+                          '${widget.localizeAction(key)} ($key)',
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          '$admin → $target · $createdShort',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        trailing: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: stateColor.withAlpha(25),
+                            borderRadius: BorderRadius.circular(6),
                           ),
+                          child: Text(
+                            transition,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: stateColor,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),

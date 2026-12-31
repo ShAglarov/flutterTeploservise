@@ -595,8 +595,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       if (orgFn.hasRso)
                         _buildPermissionRow('Создание котельных',
                             perms.hasPermission(PermissionKey.boilerHouseCreate)),
-                      _buildPermissionRow('Управление пользователями',
-                          perms.hasPermission(PermissionKey.userManagePermissions)),
+                      _buildPermissionRow('Просмотр сотрудников',
+                          perms.allowsAction(PermissionKey.userRead)),
+                      _buildPermissionRow('Создание сотрудников',
+                          perms.allowsAction(PermissionKey.userCreate)),
+                      _buildPermissionRow('Редактирование карточек сотрудников',
+                          perms.allowsAction(PermissionKey.userUpdate)),
+                      _buildPermissionRow('Управление правами доступа',
+                          perms.allowsAction(PermissionKey.userManagePermissions)),
                     ],
                   ],
                 );
