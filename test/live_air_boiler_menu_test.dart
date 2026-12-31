@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,7 +8,9 @@ import 'package:flutter_map_cache/flutter_map_cache.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
+import 'package:teploservice_flutter/models/heating_network_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/location_directory.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/providers/app_update_provider.dart';
@@ -25,14 +29,17 @@ import 'package:teploservice_flutter/services/boiler_house_service.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/services/incident_schedule_manager.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/utils/offline_write.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
 import 'package:teploservice_flutter/widgets/house_form_dialog.dart';
+import 'package:teploservice_flutter/widgets/map_house_rows.dart';
 
 import 'support/action_rights.dart';
 
@@ -153,6 +160,82 @@ class _Repository extends Fake implements SyncRepository {
   Future<void> upsertBoilerHouses(List<BoilerHouseResponse> boilerHouses) async {}
 }
 
+// Пока локальная карта ждёт применения событий, страница домов и итоги
+// уже могут получить ответ сервера. Для последнего дома ключ котельной исчезает.
+class _Directory extends _Repository {
+  final updates = StreamController<LocationDirectory>.broadcast();
+  final boilers = StreamController<List<BoilerHouseResponse>>.broadcast();
+  final points = StreamController<List<SavedLocationResponse>>.broadcast();
+  LocationDirectory cached = const LocationDirectory(6000, {});
+  String? serverName;
+  int version = 0;
+  int countRequests = 0;
+  bool supersedeOnce = false;
+
+  Object response(RequestOptions req) {
+    if (req.path == '/locations/') {
+      return [
+        if (serverName != null) {..._house.toJson(), 'name': serverName},
+      ];
+    }
+    if (req.path == '/locations/count') {
+      if (req.queryParameters['with_boiler_counts'] != true) return {'house_kind_counts': {}};
+      countRequests++;
+      if (supersedeOnce) {
+        version++;
+        supersedeOnce = false;
+      }
+      return {
+        'supports_map_only': true,
+        'count': serverName == null ? 6000 : 6001,
+        'active_count': serverName == null ? 6000 : 6001,
+        'boiler_counts': {if (serverName != null) '42': 1},
+      };
+    }
+    return [];
+  }
+
+  BoilerHouseResponse boiler(String address) => BoilerHouseResponse(
+    id: 42,
+    address: address,
+    latitude: 42.985,
+    longitude: 47.505,
+    createdAt: '2026-01-01',
+  );
+
+  @override
+  Stream<List<BoilerHouseResponse>> watchAllBoilerHouses() async* {
+    yield [boiler(_address)];
+    yield* boilers.stream;
+  }
+
+  @override
+  Stream<List<SavedLocationResponse>> watchAllLocations({bool forMap = false}) => points.stream;
+  @override
+  Stream<List<NetworkNodeModel>> watchActiveNetworkNodes() => const Stream.empty();
+  @override
+  Stream<List<PipeSegmentModel>> watchActivePipeSegments() => const Stream.empty();
+  @override
+  Stream<LocationDirectory?> watchMapDirectory() async* {
+    yield cached;
+    yield* updates.stream;
+  }
+
+  @override
+  Future<void> saveMapDirectory(LocationDirectory? directory) async {
+    updates.add(cached = directory!);
+  }
+
+  @override
+  int snapshotVersion(String scope) => version;
+  @override
+  Future<bool> applySnapshotIfCurrent(String scope, int version, Future<void> Function() apply) async {
+    if (version != this.version) return false;
+    await apply();
+    return true;
+  }
+}
+
 Future<_Boilers> _open(
   WidgetTester tester,
   ActionRights rights, {
@@ -176,8 +259,9 @@ Future<_Boilers> _open(
   final dio = Dio()
     ..interceptors.add(
       InterceptorsWrapper(
-        onRequest: (req, handler) =>
-            handler.resolve(Response(requestOptions: req, data: [], statusCode: 200)),
+        onRequest: (req, handler) => handler.resolve(
+          Response(requestOptions: req, data: repo is _Directory ? repo.response(req) : [], statusCode: 200),
+        ),
       ),
     );
   addTearDown(dio.close);
@@ -187,7 +271,7 @@ Future<_Boilers> _open(
       overrides: [
         dioProvider.overrideWithValue(dio),
         syncRepositoryProvider.overrideWithValue(repo ?? _Repository()),
-        locationServiceProvider.overrideWithValue(locations ?? _Locations()),
+        if (repo is! _Directory) locationServiceProvider.overrideWithValue(locations ?? _Locations()),
         boilerHouseServiceProvider.overrideWithValue(boilers),
         serverReachabilityProvider.overrideWithBuild((_, _) => ServerReachability.unreachable),
         isOfflineProvider.overrideWithValue(offline),
@@ -196,7 +280,10 @@ Future<_Boilers> _open(
           const MapTileConfig(urlTemplate: 'https://example.invalid/{z}/{x}/{y}.png'),
         ),
         currentOrganizationFunctionProvider.overrideWithBuild((_, _) => OrganizationFunction.both),
-        mapDataProvider.overrideWith(_Map.new),
+        if (repo is! _Directory)
+          mapDataProvider.overrideWith(_Map.new)
+        else
+          mapHasGisPairsProvider.overrideWithValue(true),
         appUpdateVersionProvider.overrideWithValue(null),
         unreadCountsProvider.overrideWith(_Unread.new),
         permissionStateProvider.overrideWith(() => rights),
@@ -256,6 +343,84 @@ void main() {
           ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf')))
         .load();
   });
+
+  for (final early in [true, false]) {
+    final mode = early ? 'пока обновляется локальная карта' : 'при смене версии во время запроса';
+    testWidgets('Счётчик последнего дома котельной $mode', (tester) async {
+      final directory = _Directory();
+      addTearDown(directory.updates.close);
+      addTearDown(directory.boilers.close);
+      addTearDown(directory.points.close);
+      final rights = ActionRights({..._read, PermissionKey.savedLocationRead});
+      await _open(tester, rights, wide: false, repo: directory);
+      final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+      final bus = scope.read(realtimeEventBusProvider);
+      final sheet = tester.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+      sheet.controller!.jumpTo(sheet.maxChildSize);
+      await tester.pumpAndSettle();
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      await tester.tap(find.text(_address));
+      await tester.pumpAndSettle();
+
+      RealtimeDomainEvent point() => RealtimeDomainEvent(
+        entityType: 'saved_location',
+        action: RealtimeAction.reload,
+        rawAction: 'reload',
+        changes: const {'point_reload': true},
+        affectedIds: [_house.id],
+        receivedAt: DateTime.now(),
+      );
+      directory.serverName = _house.name;
+      directory.points.add([_house]);
+      for (var i = 0; i < 12; i++) {
+        bus.publish(point());
+      }
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(_house.name, findRichText: true), findsOneWidget);
+      expect(find.text('Карточек: 1'), findsOneWidget);
+      expect(directory.countRequests, 1);
+      directory.serverName = 'Учебная, 8А';
+      bus.publish(point());
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Учебная, 8А', findRichText: true), findsOneWidget);
+      directory.boilers.add([directory.boiler('Новая котельная')]);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Новая котельная'), findsWidgets);
+      final requests = directory.countRequests;
+      expect(requests, 2);
+      directory.serverName = null;
+      directory.supersedeOnce = !early;
+      final deleted = point();
+      if (early) {
+        bus.publishForRemoteReaders(deleted);
+      } else {
+        bus.publish(deleted);
+      }
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Учебная, 8А', findRichText: true), findsNothing);
+      expect(find.text('Карточек: 1'), findsNothing);
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      await tester.tap(find.byTooltip('К списку котельных'));
+      await tester.pumpAndSettle();
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      final map = scope.read(mapDataProvider);
+      expect(map.locations.single.id, _house.id);
+      expect(BoilerHouseMetrics.fromMapData(map.boilerHouses.single, map).housesCount, 0);
+      directory.points.add([]);
+      if (early) bus.publish(deleted, includeRemoteReaders: false);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      expect(directory.countRequests - requests, early ? 1 : 2);
+    });
+  }
 
   testWidgets('Котельная на широкой карте. Читатель не видит правку и удаление', (tester) async {
     await _open(tester, ActionRights(_read));

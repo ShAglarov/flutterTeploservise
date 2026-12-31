@@ -15,6 +15,10 @@ class LocationDirectory {
 
   const LocationDirectory(this.activeCount, this.boilerCounts);
 
+  // После удаления последнего дома группа исчезает из ответа. Точки
+  // на карте могут ещё содержать старую привязку или только часть домов.
+  int countForBoiler(int id) => boilerCounts[id] ?? 0;
+
   factory LocationDirectory.fromApi(Map<dynamic, dynamic> data) {
     final counts = data['boiler_counts'] as Map;
     return LocationDirectory(data['active_count'] as int, {

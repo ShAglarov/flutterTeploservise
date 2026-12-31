@@ -1186,7 +1186,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
 
     if (linkedHouses.isEmpty) {
-      if ((rawData.directory?.boilerCounts[bh.id] ?? 0) > 0) {
+      if ((rawData.directory?.countForBoiler(bh.id) ?? 0) > 0) {
         _expandSheet();
         return;
       }
@@ -7095,7 +7095,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     final activeIncidents = _activeIncidentsForBoilerHouse(data, bh.id);
     final incidentCount = activeIncidents.length;
     final hasIncident = incidentCount > 0;
-    final houseCount = data.directory?.boilerCounts[bh.id] ??
+    final houseCount = data.directory?.countForBoiler(bh.id) ??
         data.locations.where((loc) => loc.boilerHouseId == bh.id).length;
     final statusColor = hasIncident
         ? _statusColorForIncidents(
@@ -7951,7 +7951,7 @@ class MapScreenState extends ConsumerState<MapScreen>
         ? directory
         : ref.watch(matchingHouseCountsProvider((query: query, kind: kind))).asData?.value;
     if (totals == null) return null;
-    return boilerId == null ? totals.activeCount : totals.boilerCounts[boilerId] ?? 0;
+    return boilerId == null ? totals.activeCount : totals.countForBoiler(boilerId);
   }
 
   // The boiler header describes its houses, independent of the address text.
