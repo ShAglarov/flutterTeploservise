@@ -966,17 +966,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       _permissionSub?.cancel();
       _permissionSub = realtimeService.onPermissionUpdate.listen((payload) {
         if (!currentSession()) return;
-        final target = payload['user_id'];
-        if (target != null && int.tryParse('$target') != identity.user) return;
-        Map<String, bool> toBoolMap(dynamic raw) => raw is Map
-            ? raw.map((k, v) => MapEntry(k.toString(), v == true))
-            : <String, bool>{};
-        final full = payload['full_permissions'];
-        ref.read(permissionStateProvider.notifier).applyDelta(
-              toBoolMap(payload['changes']),
-              full is Map ? toBoolMap(full) : null,
-              (payload['version'] as num?)?.toInt() ?? 0,
-            );
+        if (!ref.read(permissionStateProvider.notifier).applyServerUpdate(payload)) return;
         // Флаг offline-доступа живёт в профиле — перечитываем и его.
         ref.invalidate(currentUserProvider);
       });

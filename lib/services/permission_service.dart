@@ -10,7 +10,6 @@ import 'offline_auth_vault_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'retry_interceptor.dart';
 import '../models/permission_key.dart';
-import 'user_cache_service.dart';
 import 'tenant_service.dart';
 import '../database/offline_identity.dart';
 import '../utils/app_logger.dart';
@@ -47,6 +46,8 @@ class PermissionSnapshot {
     this.isAdmin = false,
   });
 
+  static final _knownKeys = PermissionKey.allKeys.toSet();
+
   /// Разрешено ли действие.
   ///
   /// Роль НЕ даёт обхода: матрица прав действует и на администратора — так
@@ -56,10 +57,11 @@ class PermissionSnapshot {
   ///
   /// `isAdmin` остаётся в снэпшоте — он про РОЛЬ (нужен для системных
   /// операций вроде полной очистки данных), но доступ к функциям не даёт.
-  bool hasPermission(String key) => permissions[key] ?? false;
+  bool hasPermission(String key) =>
+      isLoaded && _knownKeys.contains(key) && permissions[key] == true;
 
   /// Изменения требуют загруженной матрицы даже при наличии старых ключей.
-  bool allowsAction(String key) => isLoaded && hasPermission(key);
+  bool allowsAction(String key) => hasPermission(key);
 
   bool get canRunBoilerSimulation =>
       allowsAction(PermissionKey.equipmentWrite) ||
@@ -107,14 +109,27 @@ class PermissionSnapshot {
 /// Отдельно от снимка. Повторный ответ может подтвердить ровно те же права.
 enum PermissionCheck { idle, checking, confirmed, failed }
 
+// И подтверждение, и сама матрица принадлежат одному сеансу. Смена
+// токенов по refresh сохраняет поколение, выход и новый вход меняют его.
+final _permissionSessionProvider = Provider((ref) {
+  final auth = ref.watch(tokenRefreshCoordinatorProvider);
+  void changed() => ref.invalidateSelf();
+  auth.sessionChanges.addListener(changed);
+  ref.onDispose(() => auth.sessionChanges.removeListener(changed));
+  return (
+    owner: ref.watch(offlineIdentityProvider),
+    tenant: ref.watch(tenantSessionProvider),
+    token: auth.generation,
+  );
+});
+
 final permissionCheckProvider =
     NotifierProvider<PermissionCheckNotifier, PermissionCheck>(PermissionCheckNotifier.new);
 
 class PermissionCheckNotifier extends Notifier<PermissionCheck> {
   @override
   PermissionCheck build() {
-    ref.watch(offlineIdentityProvider);
-    ref.watch(tenantSessionProvider);
+    ref.watch(_permissionSessionProvider);
     return PermissionCheck.idle;
   }
 
@@ -144,11 +159,18 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
 
   Future<void>? _cacheLoadFuture;
   int _generation = 0;
+  int _updates = 0;
 
   @override
   PermissionSnapshot build() {
-    // Загружаем кэшированные права при инициализации
-    _cacheLoadFuture = _loadCached();
+    ref.watch(_permissionSessionProvider);
+    _resetRequests();
+    if (ref.read(tokenRefreshCoordinatorProvider).active) {
+      final session = _session;
+      _cacheLoadFuture = _loadCached(session).whenComplete(() {
+        if (_current(session)) _cacheLoadFuture = null;
+      });
+    }
     return const PermissionSnapshot();
   }
 
@@ -165,12 +187,13 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     state = next;
   }
 
-  Future<void> _loadCached() async {
-    final generation = _generation;
+  Future<void> _loadCached(_Session session) async {
     try {
       final service = ref.read(permissionServiceProvider);
+      await _writes;
+      if (!_current(session)) return;
       final cached = await service.loadCachedPermissions();
-      if (!ref.mounted || generation != _generation || cached == null) return;
+      if (!_current(session) || cached == null) return;
       // Кэш читается асинхронно и может прийти ПОСЛЕ ответа сервера. Тогда
       // применять его нельзя: вернули бы старые права поверх свежих.
       if (state.isLoaded) return;
@@ -273,12 +296,14 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   }
 
   bool _acceptVersion(int version, {bool delta = false}) =>
-      version >= 0 && (state.version == 0 ||
-          version > state.version || (!delta && version == state.version));
+      version >= 0 && (version > state.version || (!delta && version == state.version));
 
   Future<bool> _doLoadFromServer(_CheckAttempt attempt) async {
     final session = attempt.session;
+    final updates = _updates;
     bool current() => _current(session) && _loadingFor == attempt &&
+        ref.read(tokenRefreshCoordinatorProvider).active &&
+        (session.owner.user == null || session.owner.org == TenantService.currentOrganizationId) &&
         ref.read(backgroundProcessGateProvider).generation == attempt.gate;
     var confirmed = false;
     try {
@@ -286,7 +311,10 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
       final snapshot = await service.loadFromServer();
       await _cacheLoadFuture;
       if (!current()) return false;
-      if (snapshot != null && _acceptVersion(snapshot.version)) {
+      // Даже при той же версии HTTP, начатый до WS, мог ещё содержать
+      // старую роль или отозванный ключ. Подтвердит только новая проверка.
+      if (snapshot != null && _acceptVersion(snapshot.version) &&
+          (updates == _updates || snapshot.version > state.version)) {
         _publish(snapshot);
         final accepted = state;
         await _persist(accepted);
@@ -294,12 +322,87 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
       } else {
         await _writes;
       }
+    } on _AccessDenied {
+      await _cacheLoadFuture;
+      if (!current() || updates != _updates) return false;
+      // Явный отказ самого /permissions/me отменяет старую матрицу
+      // в обоих хранилищах. Сетевой сбой оставляет офлайн-доступ.
+      _publish(PermissionSnapshot(version: state.version, isLoaded: true));
+      await _persist(state);
     } catch (e) {
       _permLog('NOTIFIER ERROR: ${e.runtimeType}');
     }
     if (!current()) return false;
     _check(confirmed ? PermissionCheck.confirmed : PermissionCheck.failed);
     return confirmed;
+  }
+
+  /// Обновление от текущего сокета. Чужое событие не должно даже
+  /// инициировать перечитывание профиля. Старый протокол без адресата
+  /// пригоден только как сигнал к проверке.
+  bool applyServerUpdate(Map<String, dynamic> payload) {
+    final owner = ref.read(offlineIdentityProvider);
+    if (!ref.read(tokenRefreshCoordinatorProvider).active ||
+        owner.user == null || owner.org != TenantService.currentOrganizationId ||
+        !matchesPermissionOwner(payload, owner)) {
+      return false;
+    }
+    // В начале сеанса v0 означает, что версия с диска ещё не известна.
+    // Доставленная повторно дельта может быть старее локального отзыва.
+    final cache = _cacheLoadFuture;
+    if (cache != null && !state.isLoaded) {
+      final session = _session;
+      unawaited(cache.then((_) {
+        if (_current(session)) applyServerUpdate(payload);
+      }));
+      return true;
+    }
+    final version = payload['version'];
+    if (version is int && version < state.version) return false;
+    if (payload['user_id'] == null || version is! int || version <= 0) {
+      unawaited(verifyAfterDenial(Object()));
+      return true;
+    }
+    // GET мог уже принести ту же версию. Флаг автономной работы живёт
+    // отдельно в профиле, его всё равно нужно перечитать.
+    if (version == state.version) return true;
+
+    final full = _boolMap(payload['full_permissions']);
+    final changes = _boolMap(payload['changes']);
+    final admin = payload['is_admin'];
+    final role = payload['role'];
+    final roleKnown = admin is bool && role is String &&
+        role.isNotEmpty && (role.toUpperCase() == 'ADMIN') == admin;
+    final contiguous = state.isLoaded && version == state.version + 1;
+    // Без полного снимка нельзя пропустить промежуточный отзыв.
+    // До ответа GET сохраняем ограничение и нижнюю границу версии.
+    final gap = full == null && (!contiguous || changes == null ||
+        payload['full_permissions'] != null);
+    final complete = !gap && roleKnown && payload.containsKey('organization_id');
+    if (complete) {
+      applyDelta(changes ?? const {}, full, version, isAdmin: admin);
+    } else {
+      // Совместимость с предыдущим протоколом. Отзыв применяем сразу,
+      // расширять доступ и подтверждать роль может только актуальный GET.
+      final retained = <String, bool>{};
+      if (!gap) {
+        for (final key in state.permissions.keys) {
+          final allowed = full != null ? full[key] : changes![key] ?? state.permissions[key];
+          retained[key] = state.hasPermission(key) && allowed == true;
+        }
+      }
+      applyDelta(const {}, retained, version, isAdmin: false);
+      unawaited(verifyAfterDenial(Object()));
+    }
+    return true;
+  }
+
+  static Map<String, bool>? _boolMap(Object? value) {
+    if (value is! Map || value.keys.any((key) => key is! String) ||
+        value.values.any((entry) => entry is! bool)) {
+      return null;
+    }
+    return Map<String, bool>.from(value);
   }
 
   /// Применение дельта-обновления (от WebSocket).
@@ -309,7 +412,8 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   /// опозданием старое обновление. Применять его нельзя: при переподключении
   /// WebSocket сервер может повторно доставить сообщение, и права откатились
   /// бы к состоянию до правки.
-  void applyDelta(Map<String, bool> changes, Map<String, bool>? full, int newVersion) {
+  void applyDelta(Map<String, bool> changes, Map<String, bool>? full, int newVersion,
+      {bool? isAdmin}) {
     if (!_acceptVersion(newVersion, delta: true)) {
       _permLog(
         'Пропущена устаревшая дельта: v$newVersion <= текущая v${state.version}',
@@ -327,20 +431,26 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     } else {
       current.addAll(changes);
     }
+    _updates++;
     _publish(state.copyWith(
-      permissions: current,
+      permissions: Map.unmodifiable(current),
       version: newVersion,
+      isAdmin: isAdmin,
       isLoaded: true,
     ));
     unawaited(_persist(state));
   }
 
-  void _resetCheck() {
+  void _resetRequests() {
     _generation++;
     _denial = null;
     _loadingFor = null;
     _inFlightLoad = null;
     _cacheLoadFuture = null;
+  }
+
+  void _resetCheck() {
+    _resetRequests();
     _check(PermissionCheck.idle);
   }
 
@@ -362,6 +472,15 @@ void _permLog(String msg) {
   logDebug('🔐 [Permissions] $msg');
 }
 
+/// У прежних серверов могло отсутствовать поле организации.
+/// Явное значение, включая null у системной учётки, должно совпадать.
+bool matchesPermissionOwner(Map<String, dynamic> data, OfflineIdentity owner) =>
+    (!data.containsKey('user_id') ||
+        (owner.user != null && data['user_id'] == owner.user)) &&
+    (!data.containsKey('organization_id') || data['organization_id'] == owner.org);
+
+class _AccessDenied implements Exception {}
+
 class PermissionService {
   final Dio _dio;
 
@@ -377,23 +496,37 @@ class PermissionService {
 
   /// Загружает права с сервера: GET /permissions/me
   Future<PermissionSnapshot?> loadFromServer() async {
-    _permLog('loadFromServer START, baseUrl=${_dio.options.baseUrl}');
+    final server = _dio.options.baseUrl;
+    final tenant = TenantService.sessionGeneration;
     try {
+      final owner = _owner?.call();
       final response = await _dio.get(_endpoint, options: Options(extra: const {
+        offlineBypassExtraKey: true,
         offlineNoStoreExtraKey: true,
         offlineSkipFallbackExtraKey: true,
       }));
-      if (response.extra[offlineCacheExtraKey] == true) return null;
+      if (response.extra[offlineCacheExtraKey] == true || server != _dio.options.baseUrl) {
+        return null;
+      }
+      if (response.statusCode == 403) throw _AccessDenied();
 
       if (response.statusCode == 200 && response.data != null) {
         final data = response.data as Map<String, dynamic>;
+        // Старые серверы не присылали organization_id. Явное несовпадение
+        // владельца нельзя принять даже при более новой версии ответа.
+        if (tenant != TenantService.sessionGeneration || owner != _owner?.call() ||
+            (owner != null && !matchesPermissionOwner(data, owner))) {
+          return null;
+        }
         final rawPerms = data['permissions'] as Map<String, dynamic>;
         final permissions = rawPerms.map((k, v) => MapEntry(k, v == true));
         final version = data['version'] as int? ?? 0;
-        final isAdmin = data['is_admin'] as bool? ?? false;
+        final role = data['role'];
+        final isAdmin = data['is_admin'] == true &&
+            (role == null || (role is String && role.toUpperCase() == 'ADMIN'));
 
         final snapshot = PermissionSnapshot(
-          permissions: permissions,
+          permissions: Map.unmodifiable(permissions),
           version: version,
           isLoaded: true,
           isAdmin: isAdmin,
@@ -412,28 +545,54 @@ class PermissionService {
       } else {
         _permLog('Bad response: status=${response.statusCode}');
       }
+    } on _AccessDenied {
+      rethrow;
     } on DioException catch (e) {
+      if (e.response?.statusCode == 403 && server == _dio.options.baseUrl &&
+          tenant == TenantService.sessionGeneration) {
+        throw _AccessDenied();
+      }
       _permLog('DioException: type=${e.type}, status=${e.response?.statusCode}, msg=${e.message}');
     } catch (e) {
-      _permLog('UNEXPECTED: $e');
+      _permLog('UNEXPECTED: ${e.runtimeType}');
     }
     return null;
   }
 
   // ─── Кэш (SharedPreferences) ───
 
+  // Экземпляр без источника личности (например, отдельный клиент Dio)
+  // изолирован. Он не может читать, записывать или стирать общий кэш.
+  String? _localCache;
+  ({String server, int? org, int? user})? get _cacheOwner {
+    final identity = _owner?.call();
+    final org = TenantService.currentOrganizationId;
+    if (identity != null && (identity.user == null || identity.org != org)) return null;
+    return (
+      server: OfflineIdentityNotifier.serverKey(_dio.options.baseUrl),
+      org: org,
+      user: identity?.user,
+    );
+  }
+
   Future<void> saveToCache(PermissionSnapshot snapshot) async {
     try {
+      final owner = _cacheOwner;
+      if (owner == null || !snapshot.isLoaded) return;
       final json = jsonEncode({
-        'server': OfflineIdentityNotifier.serverKey(_dio.options.baseUrl),
-        'org': TenantService.currentOrganizationId,
-        'user': _owner?.call().user ?? UserCacheService.current?.id,
+        'server': owner.server,
+        'org': owner.org,
+        'user': owner.user,
         'permissions': snapshot.permissions,
         'version': snapshot.version,
         'isAdmin': snapshot.isAdmin,
       });
+      if (_owner == null) {
+        _localCache = json;
+        return;
+      }
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_cacheKey, json);
+      if (_cacheOwner == owner) await prefs.setString(_cacheKey, json);
     } catch (e) {
       _permLog('saveToCache failed: $e');
     }
@@ -441,22 +600,23 @@ class PermissionService {
 
   Future<PermissionSnapshot?> loadCachedPermissions() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_cacheKey);
-      if (raw == null) return null;
+      final owner = _cacheOwner;
+      if (owner == null) return null;
+      final raw = _owner == null
+          ? _localCache
+          : (await SharedPreferences.getInstance()).getString(_cacheKey);
+      if (raw == null || _cacheOwner != owner) return null;
 
       final data = jsonDecode(raw) as Map<String, dynamic>;
-      if (data.containsKey('server') &&
-          (data['server'] != OfflineIdentityNotifier.serverKey(_dio.options.baseUrl) ||
-           data['org'] != TenantService.currentOrganizationId ||
-           (data['user'] != null && data['user'] != (_owner?.call().user ?? UserCacheService.current?.id)))) {
+      if (data['server'] != owner.server || !data.containsKey('org') ||
+          data['org'] != owner.org || !data.containsKey('user') || data['user'] != owner.user) {
         return null;
       }
-      final rawPerms = data['permissions'] as Map<String, dynamic>? ?? {};
+      final rawPerms = data['permissions'] as Map<String, dynamic>;
       final permissions = rawPerms.map((k, v) => MapEntry(k, v == true));
 
       return PermissionSnapshot(
-        permissions: permissions,
+        permissions: Map.unmodifiable(permissions),
         version: data['version'] as int? ?? 0,
         isLoaded: true,
         isAdmin: data['isAdmin'] as bool? ?? false,
@@ -468,6 +628,10 @@ class PermissionService {
   }
 
   Future<void> clearCache() async {
+    if (_owner == null) {
+      _localCache = null;
+      return;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_cacheKey);

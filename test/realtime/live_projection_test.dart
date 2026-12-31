@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/equipment_models.dart';
@@ -61,7 +63,10 @@ class _Device extends DeviceIdService {
 class _Socket extends RealtimeService {
   _Socket(_Device device) : super(SecureStorageService(), device);
   final input = StreamController<Map<String, dynamic>>.broadcast(sync: true);
+  final permissions = StreamController<Map<String, dynamic>>.broadcast(sync: true);
   final ackRequests = <String?>[];
+  @override
+  Stream<Map<String, dynamic>> get onPermissionUpdate => permissions.stream;
   @override
   Stream<Map<String, dynamic>> get messages => input.stream;
   @override
@@ -131,6 +136,7 @@ void main() {
   tearDown(() async {
     sync.dispose();
     await ws.input.close();
+    await ws.permissions.close();
     ws.dispose();
     container.dispose();
     await db.close();
@@ -421,6 +427,24 @@ void main() {
     }));
     await sync.applyCommittedScopes({'account', 'incident', 'payment_document'}, recovery: true);
     expect((await cache.getRecord('payment_document', '8'))?['total_paid'], 17);
+  });
+
+  test('Адресное обновление прав не передаёт чужие данные в шину экранов', () async {
+    await TenantService.setOrganization(10);
+    addTearDown(TenantService.clear);
+    await container.read(offlineIdentityProvider.notifier).activate(7);
+    final events = <RealtimeDomainEvent>[];
+    final sub = container.read(realtimeEventBusProvider).onEntity('user_permission').listen(events.add);
+    addTearDown(sub.cancel);
+    await sync.start();
+    ws.permissions.add({'organization_id': 11, 'user_id': 7});
+    ws.permissions.add({'organization_id': 10, 'user_id': 8});
+    ws.permissions.add({'organization_id': 10, 'user_id': 7});
+    container.read(tokenRefreshCoordinatorProvider).invalidateSession();
+    ws.permissions.add({'organization_id': 10, 'user_id': 7});
+    await Future<void>.delayed(Duration.zero);
+    expect(events.single.organizationId, 10);
+    expect(events.single.entityIdInt, 7);
   });
 
   void confirmPermissions() {

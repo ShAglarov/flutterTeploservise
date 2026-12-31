@@ -294,10 +294,10 @@ class Auth extends _$Auth {
     if (!stillChecking()) return;
     if (!network) reachability.handleConnectivityChanged([ConnectivityResult.none]);
     final probe = network && hasProfile ? reachability.probeStartupFast() : null;
-    await Future.wait([
-      ref.read(offlineIdentityProvider.notifier).activate(userId),
-      if (hasProfile) ref.read(permissionStateProvider.notifier).restoreCached(),
-    ]);
+    // Снимок читается только после выбора владельца его локальных данных.
+    await ref.read(offlineIdentityProvider.notifier).activate(userId);
+    if (!stillChecking()) return;
+    if (hasProfile) await ref.read(permissionStateProvider.notifier).restoreCached();
     if (!stillChecking()) return;
     if (tokenExpired) {
       if (!network || (probe != null && !await probe)) {
@@ -419,15 +419,14 @@ class Auth extends _$Auth {
         );
         await UserCacheService.saveUser(user);
         await ref.read(permissionStateProvider.notifier).clear();
+        ref.read(serverReachabilityProvider.notifier).reportFailure();
+        await ref.read(offlineIdentityProvider.notifier).activate(user.id);
+        ref.read(tokenRefreshCoordinatorProvider).activateSession();
         if (result.permissions != null) {
           await ref
               .read(permissionStateProvider.notifier)
               .restoreSnapshot(result.permissions!);
         }
-
-        ref.read(serverReachabilityProvider.notifier).reportFailure();
-        await ref.read(offlineIdentityProvider.notifier).activate(user.id);
-        ref.read(tokenRefreshCoordinatorProvider).activateSession();
         ref.read(currentOrganizationProvider.notifier).set(entry.organizationId);
         _invalidateSessionViews();
 

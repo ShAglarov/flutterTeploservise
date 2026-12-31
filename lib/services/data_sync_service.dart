@@ -240,6 +240,13 @@ class DataSyncService {
     );
 
     _permissionSubscription = _realtimeService.onPermissionUpdate.listen((payload) {
+      if (_generation != generation || !_ref.mounted) return;
+      final owner = _ref.read(offlineIdentityProvider);
+      if (owner.user == null || owner.org != TenantService.currentOrganizationId ||
+          !_ref.read(tokenRefreshCoordinatorProvider).active ||
+          !matchesPermissionOwner(payload, owner)) {
+        return;
+      }
       _publishBusEvent(
         RealtimeDomainEvent(
           entityType: 'user_permission',
@@ -247,6 +254,7 @@ class DataSyncService {
           rawAction: 'update',
           entityId: payload['user_id']?.toString(),
           entityIdInt: _parseInt(payload['user_id']),
+          organizationId: owner.org,
           entityData: payload,
           receivedAt: DateTime.now(),
         ),

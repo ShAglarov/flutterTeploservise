@@ -11,7 +11,9 @@ import '../providers/user_presence_provider.dart';
 import 'auth_service.dart';
 import 'base_api_service.dart';
 import 'offline_auth_vault_service.dart';
+import 'offline_cache_interceptor.dart';
 import 'offline_cache_store.dart';
+import 'retry_interceptor.dart';
 import 'user_cache_service.dart';
 import '../utils/constants.dart';
 import '../utils/network_errors.dart';
@@ -25,6 +27,17 @@ class UserService {
   final Dio _dio;
 
   UserService(this._dio);
+
+  // Изменение доступа и пароли нельзя откладывать, повторять после
+  // сетевого сбоя или считать принятыми по локальной копии профиля.
+  static const _onlineOnly = {
+    offlineBypassExtraKey: true,
+    offlineNoStoreExtraKey: true,
+    offlineSkipFallbackExtraKey: true,
+    retrySkipExtraKey: true,
+  };
+
+  static Options get _accessChange => Options(extra: _onlineOnly);
 
   Future<List<APIUserResponse>> getAllUsers() async {
     final response = await _dio.get('/users/');
@@ -105,7 +118,7 @@ class UserService {
     if (notes != null && notes.isNotEmpty) body['notes'] = notes;
     if (role != null && role.isNotEmpty) body['role'] = role;
 
-    final response = await _dio.post('/auth/register', data: body);
+    final response = await _dio.post('/auth/register', data: body, options: _accessChange);
     return response.data as Map<String, dynamic>;
   }
 
@@ -143,9 +156,15 @@ class UserService {
     final response = await _dio.put(
       '/users/$userId',
       data: body,
-      options: (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty)
-          ? Options(headers: {'If-Unmodified-Since': ifUnmodifiedSince})
-          : null,
+      options: Options(
+        headers: {
+          if (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty)
+            'If-Unmodified-Since': ifUnmodifiedSince,
+        },
+        extra: role != null || isActive != null || isBlocked != null || canEditOffline != null
+            ? _onlineOnly
+            : null,
+      ),
     );
     return APIUserResponse.fromJson(response.data);
   }
@@ -155,7 +174,7 @@ class UserService {
     required int userId,
     required String newPassword,
   }) async {
-    await _dio.post('/users/$userId/change-password', data: {
+    await _dio.post('/users/$userId/change-password', options: _accessChange, data: {
       'new_password': newPassword,
     });
   }
@@ -165,7 +184,7 @@ class UserService {
     required String oldPassword,
     required String newPassword,
   }) async {
-    await _dio.post('/users/me/change-password', data: {
+    await _dio.post('/users/me/change-password', options: _accessChange, data: {
       'old_password': oldPassword,
       'new_password': newPassword,
     });
@@ -177,7 +196,7 @@ class UserService {
     required String password,
     String? reason,
   }) async {
-    await _dio.post('/users/me/delete', data: {
+    await _dio.post('/users/me/delete', options: _accessChange, data: {
       'password': password,
       if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
     });
@@ -185,27 +204,27 @@ class UserService {
 
   /// Деактивация пользователя (POST /users/{id}/deactivate)
   Future<void> deactivateUser(int userId) async {
-    await _dio.post('/users/$userId/deactivate');
+    await _dio.post('/users/$userId/deactivate', options: _accessChange);
   }
 
   /// Активация пользователя (POST /users/{id}/activate)
   Future<void> activateUser(int userId) async {
-    await _dio.post('/users/$userId/activate');
+    await _dio.post('/users/$userId/activate', options: _accessChange);
   }
 
   /// Блокировка пользователя (POST /users/{id}/block)
   Future<void> blockUser(int userId) async {
-    await _dio.post('/users/$userId/block');
+    await _dio.post('/users/$userId/block', options: _accessChange);
   }
 
   /// Разблокировка пользователя (POST /users/{id}/unblock)
   Future<void> unblockUser(int userId) async {
-    await _dio.post('/users/$userId/unblock');
+    await _dio.post('/users/$userId/unblock', options: _accessChange);
   }
 
   /// Удаление пользователя (DELETE /users/{id})
   Future<void> deleteUser(int userId) async {
-    await _dio.delete('/users/$userId');
+    await _dio.delete('/users/$userId', options: _accessChange);
   }
 
   /// История изменений учётной записи пользователя (GET /users/{id}/activity)
