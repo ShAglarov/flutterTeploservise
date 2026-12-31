@@ -161,7 +161,7 @@ class UserService {
           if (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty)
             'If-Unmodified-Since': ifUnmodifiedSince,
         },
-        extra: role != null || isActive != null || isBlocked != null || canEditOffline != null
+        extra: username != null || role != null || isActive != null || isBlocked != null || canEditOffline != null
             ? _onlineOnly
             : null,
       ),

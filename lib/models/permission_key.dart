@@ -219,6 +219,12 @@ class PermissionKey {
   static const scopeAllObjects = 'scope.all_objects';
   static const scopeAllIncidents = 'scope.all_incidents';
 
+  /// Остались в старых назначениях и истории. Отдельных действий в Pulse нет.
+  static const legacyOnly = <String>{
+    boilerHouseImport, managementCompanyImport, incidentApprove, reportApprove,
+    operationLogRead, operationLogUpdate, syncManage,
+  };
+
   /// Все ключи.
   static const List<String> allKeys = [
     boilerHouseRead, boilerHouseCreate, boilerHouseUpdate, boilerHouseDelete,

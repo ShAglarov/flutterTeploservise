@@ -342,6 +342,7 @@ class IosFormInput extends StatelessWidget {
   final TextInputType keyboardType;
   final TextInputAction? textInputAction;
   final bool obscure;
+  final bool readOnly;
   final bool autocapitalize;
   final int maxLines;
   final Widget? suffix;
@@ -357,6 +358,7 @@ class IosFormInput extends StatelessWidget {
     this.keyboardType = TextInputType.text,
     this.textInputAction,
     this.obscure = false,
+    this.readOnly = false,
     this.autocapitalize = true,
     this.maxLines = 1,
     this.suffix,
@@ -369,6 +371,7 @@ class IosFormInput extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return TextFormField(
       controller: controller,
+      readOnly: readOnly,
       keyboardType: keyboardType,
       textInputAction: textInputAction,
       obscureText: obscure,
@@ -1126,6 +1129,10 @@ class _EditUserSheetState extends ConsumerState<_EditUserForm> {
       rights.allowsAction(PermissionKey.userManagePermissions) &&
       (_serverRole != UserRole.admin || rights.isAdmin);
 
+  bool _canRename(PermissionSnapshot rights, int? actor, bool offline) =>
+      !offline && mayChangeEmployeeAccount(widget.user, actor, rights) &&
+      (_serverRole != UserRole.admin || rights.isAdmin);
+
   bool get _canAssignNow => _allowed && _canAssign(
     ref.read(permissionStateProvider), ref.read(employeeActorProvider), ref.read(isOfflineProvider),
   );
@@ -1319,6 +1326,11 @@ class _EditUserSheetState extends ConsumerState<_EditUserForm> {
 
   Future<void> _submit() async {
     if (_isSaving || !_allowed || !_conflictCtrl.canSave) return;
+    if (_usernameCtrl.text.trim() != _serverUsername &&
+        !_canRename(ref.read(permissionStateProvider), ref.read(employeeActorProvider), ref.read(isOfflineProvider))) {
+      setState(() => _errorMessage = 'Не удалось изменить логин. Проверьте права и подключение.');
+      return;
+    }
     final changedRole = _selectedRole != _serverRole;
     final changedOffline = _canEditOffline != _serverCanEditOffline;
     if ((changedRole || changedOffline) && (!_canAssignNow ||
@@ -1395,6 +1407,9 @@ class _EditUserSheetState extends ConsumerState<_EditUserForm> {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final u = widget.user;
+    final canRename = _canRename(
+      ref.watch(permissionStateProvider), ref.watch(employeeActorProvider), ref.watch(isOfflineProvider),
+    );
     final canAssign = _canAssign(
       ref.watch(permissionStateProvider), ref.watch(employeeActorProvider), ref.watch(isOfflineProvider),
     );
@@ -1504,6 +1519,11 @@ class _EditUserSheetState extends ConsumerState<_EditUserForm> {
                 children: [
                   IosFormInput(
                     controller: _usernameCtrl,
+                    readOnly: !canRename,
+                    suffix: canRename ? null : const Tooltip(
+                      message: 'Смена логина требует подключения и прав на управление учётной записью.',
+                      child: Icon(Icons.lock_outline, size: 18),
+                    ),
                     label: 'Логин *',
                     hint: 'например, ivanov',
                     icon: Icons.alternate_email,

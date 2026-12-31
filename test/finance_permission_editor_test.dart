@@ -31,6 +31,7 @@ void main() {
               PermissionKey.payrollPay,
               PermissionKey.accountRead,
               PermissionKey.qrPaymentsReconcile,
+              ...PermissionKey.legacyOnly,
             ])
               {
                 'category': key.split('.').first,
@@ -89,6 +90,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    for (final key in PermissionKey.legacyOnly) {
+      expect(find.byKey(ValueKey(key)), findsNothing, reason: key);
+    }
   }
 
   test(

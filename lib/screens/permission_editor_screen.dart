@@ -247,6 +247,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
           _registry ??
           ((_fresh(await dio.get('/permissions/registry', options: _permissionsOptions()))['items'])
                   as List)
+              .where((e) => e['legacy_only'] != true && !PermissionKey.legacyOnly.contains(e['key']))
               .map(
                 (e) => _RegistryItem(
                   key: e['key'] as String,
@@ -308,7 +309,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         (_version != null && (version == null || version < _version!))) {
       throw const FormatException();
     }
-    final rawPerms = Map<String, bool>.from(permData['permissions'] as Map);
+    final rawPerms = Map<String, bool>.from(permData['permissions'] as Map)
+      ..removeWhere((key, _) => PermissionKey.legacyOnly.contains(key));
     final roleName = (permData['role_display_name'] ?? permData['role']) as String?;
     final isAdmin = permData['is_admin'] == true;
     final grouped = <String, List<_RegistryItem>>{};
@@ -504,7 +506,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         );
         return;
       }
-      final target = Map<String, bool>.from(permissions);
+      final target = Map<String, bool>.from(permissions)
+        ..removeWhere((key, _) => PermissionKey.legacyOnly.contains(key));
       for (final key in PermissionKey.financialAssignments) {
         if (original.containsKey(key)) {
           target[key] = original[key]!;
@@ -1126,7 +1129,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                               'Доступ зависит от выбранных прав и режима организации.\n\n'
                               'Поиск находит название, описание или ключ. Сохранение отправляет только изменённые права. '
                               'Выбор пресета меняет черновик, а сброс применяет настройки текущей роли после подтверждения. '
-                              'Финансовые права и подотчёт назначаются отдельно.',
+                              'Финансовые права и подотчёт назначаются отдельно.\n\n'
+                              'В истории могут остаться прежние права. Для переноса котельных и УК '
+                              'используйте «Импорт данных». Синхронизация учитывает права каждого раздела.',
                             ),
                             actions: [
                               TextButton(
@@ -1355,6 +1360,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   static String _localizedAction(String key) {
     const financialTitles = {
+      PermissionKey.operationLogCreate: 'Ручной замер смены',
+      PermissionKey.accountAssign: 'Связи домов с котельными и УК',
       PermissionKey.heatingNetworkWrite: 'Редактирование тепловых сетей',
       PermissionKey.equipmentWrite: 'Редактирование оборудования',
       PermissionKey.advanceCreate: 'Создание заявок',

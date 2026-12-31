@@ -52,6 +52,26 @@ Map<String, dynamic> _response({
 };
 
 void main() {
+  test('Каждое право требует загруженного явного разрешения, включая администратора', () {
+    for (final admin in [false, true]) {
+      final granted = PermissionSnapshot(
+        isLoaded: true,
+        isAdmin: admin,
+        permissions: {for (final key in [...PermissionKey.allKeys, 'unknown.flag']) key: true},
+      );
+      final revoked = granted.copyWith(
+        permissions: {for (final key in PermissionKey.allKeys) key: false},
+      );
+      final pending = granted.copyWith(isLoaded: false);
+      for (final key in PermissionKey.allKeys) {
+        expect(granted.allowsAction(key), isTrue, reason: key);
+        expect(revoked.allowsAction(key), isFalse, reason: key);
+        expect(pending.allowsAction(key), isFalse, reason: key);
+      }
+      expect(granted.allowsAction('unknown.flag'), isFalse);
+    }
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   late ProviderContainer scope;
   late PermissionStateNotifier rights;
@@ -449,6 +469,7 @@ void main() {
           role: 'DISPATCHER',
           ifUnmodifiedSince: 'v2',
         ),
+        () => users.updateUserByAdmin(userId: 7, username: 'new_login'),
         () => users.updateUserByAdmin(userId: 7, isActive: false),
         () => users.updateUserByAdmin(userId: 7, isBlocked: false),
         () => users.updateUserByAdmin(userId: 7, canEditOffline: false),

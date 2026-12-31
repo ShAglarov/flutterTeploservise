@@ -9,6 +9,7 @@ void main() {
   stdout.writeln(
     jsonEncode({
       'keys': PermissionKey.allKeys,
+      'legacy': PermissionKey.legacyOnly.toList(),
       'finance': PermissionKey.financeKeys.toList(),
       'advance': PermissionKey.advanceKeys.toList(),
       'assignments': PermissionKey.financialAssignments.toList(),

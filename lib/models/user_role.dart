@@ -60,26 +60,8 @@ enum UserRole {
     };
   }
 
-  bool get canEditData {
-    return switch (this) {
-      UserRole.admin || UserRole.manager || UserRole.operatorUser || UserRole.dispatcher => true,
-      UserRole.guest || UserRole.viewer || UserRole.officeWorker => false,
-    };
-  }
-
-  bool get canDeleteData {
-    return switch (this) {
-      UserRole.admin || UserRole.manager => true,
-      _ => false,
-    };
-  }
-
-  bool get canManageUsers {
-    return this == UserRole.admin;
-  }
-
-  bool get canViewIncidents => true;
-  
+  // Role names are presentation and preset identifiers. Feature access is
+  // resolved by PermissionSnapshot for the current employee and session.
   static UserRole fromAnyString(String? value) {
     if (value == null || value.trim().isEmpty) {
       return UserRole.viewer;
