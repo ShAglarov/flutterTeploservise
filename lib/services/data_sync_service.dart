@@ -1196,7 +1196,11 @@ class DataSyncService {
     if (reset) {
       await cache.invalidateAllHttp();
     } else {
-      await cache.invalidateHttpPrefixes(scopes.expand(realtimeHttpPrefixes), onFenced: early ? notify : null);
+      await cache.invalidateHttpPrefixes(
+        scopes.expand(realtimeHttpPrefixes),
+        onFenced: early ? notify : null,
+        readHint: early && !scopes.any(_mapGrants.containsKey) && !scopes.any(networkScopes.contains),
+      );
     }
     if (!valid()) return;
     if (!early) notify();

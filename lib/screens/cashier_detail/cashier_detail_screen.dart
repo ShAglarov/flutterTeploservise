@@ -114,21 +114,38 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   bool _deletedRemotely = false;
   bool _closedOnDelete = false;
 
+  // The committed event and its follow-up GET 404 can beat our DELETE
+  // response. Block operations now, but let just one owner close this route.
   void _handleRemoteDocumentDeleted() {
-    if (!mounted) return;
+    if (!mounted || !_canRead || _closedOnDelete) return;
+    if (_deletingDocument) {
+      _markDeleted();
+      return;
+    }
+    _closeDeletedDocument(own: false);
+  }
+
+  void _markDeleted() {
+    if (_deletedRemotely) return;
+    _remoteBannerTimer?.cancel();
     setState(() {
       _deletedRemotely = true;
-      _remoteUpdateBanner = 'Документ удалён на другом устройстве';
+      _remoteUpdateBanner = null;
     });
     ++_detailsRequest;
     ++_historyRequest;
     _panelRevision.value++;
-    if (_closedOnDelete) return;
+  }
+
+  void _closeDeletedDocument({required bool own}) {
+    if (_closedOnDelete || !_canRead) return;
     _closedOnDelete = true;
+    _markDeleted();
+    final otherDevice = !own && !_deletingDocument;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Платёжный документ удалён на другом устройстве'),
-        backgroundColor: Colors.red,
+      SnackBar(
+        content: Text(otherDevice ? 'Платёжный документ удалён на другом устройстве' : 'Документ удалён'),
+        backgroundColor: own ? AppTheme.green(context) : AppTheme.red(context),
       ),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -138,10 +155,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       if (sheet != null && sheet.isActive) nav.removeRoute(sheet);
       final route = ModalRoute.of(context);
       if (route != null && route.isActive && !route.isFirst) {
+        final result = own ? true : null;
         if (route.isCurrent) {
-          nav.pop();
+          nav.pop(result);
         } else {
-          nav.removeRoute(route);
+          nav.removeRoute(route, result);
         }
       }
     });
@@ -508,7 +526,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   Future<void> _deleteDocument() async {
-    if (_deletingDocument || _deleteDialogOpen) return;
+    if (_deletingDocument || _deleteDialogOpen || _deletedRemotely) return;
     if (ref.read(isOfflineProvider)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -538,23 +556,20 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     } finally {
       _deleteDialogOpen = false;
     }
-    if (!ok || !_canRead ||
+    if (!ok || !_canRead || _deletedRemotely ||
         !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountDelete)) {
       return;
     }
     setState(() => _deletingDocument = true);
     try {
       await ref.read(cashierServiceProvider).deleteDocument(widget.docId);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Документ удалён'),
-          backgroundColor: AppTheme.green(context),
-        ),
-      );
-      Navigator.pop(context, true);
+      _closeDeletedDocument(own: true);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !_canRead || _closedOnDelete) return;
+      if (_deletedRemotely || (e is DioException && e.response?.statusCode == 404)) {
+        _closeDeletedDocument(own: false);
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Не удалось удалить документ: ${ErrorMessageMapper.map(e)}'),
@@ -991,7 +1006,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           ),
         ),
         body: _deletedRemotely
-            ? const Center(child: Text('Документ удалён на другом устройстве'))
+            ? const Center(child: Text('Документ удалён'))
             : _isLoading
             ? const Center(child: CircularProgressIndicator())
             : _error != null

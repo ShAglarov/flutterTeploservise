@@ -48,6 +48,8 @@ class _StubMapData extends MapData {
   final MapDataState _fixedState;
   _StubMapData(this._fixedState);
 
+  void update(MapDataState next) => state = next;
+
   @override
   MapDataState build() => _fixedState;
 }
@@ -448,6 +450,39 @@ void main() {
       expect(openedHouse?.id, 101);
       expect(editOpened, isFalse);
       expect(networkEditorOpened, isFalse);
+    });
+
+    testWidgets('После удаления в v3 полная карточка закрывается по данным карты без отдельного delete', (tester) async {
+      final map = _StubMapData(sampleMapData);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          mapDataProvider.overrideWith(() => map),
+          boilerPhotosProvider(12).overrideWith((ref) => Stream.value(const <PhotoInfo>[])),
+          permissionStateProvider.overrideWith(() => _StubPermissionNotifier({PermissionKey.boilerHouseRead})),
+        ],
+        child: const MaterialApp(home: Scaffold(body: Text('Карта'))),
+      ));
+      final context = tester.element(find.text('Карта'));
+      final closed = showBoilerHouseDetailSheet(
+        context,
+        initialBoilerHouse: sampleBoiler,
+        onOpenHouse: (_) {},
+        onEditBoilerHouse: (_) {},
+        onDeleteBoilerHouse: (_) {},
+        onShowNetworkOnMap: (_) {},
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(BoilerHouseDetailSheet), findsOneWidget);
+      map.update(MapDataState(isLoading: true));
+      await tester.pumpAndSettle();
+      expect(find.byType(BoilerHouseDetailSheet), findsOneWidget);
+      map.update(sampleMapData);
+      await tester.pumpAndSettle();
+      map.update(MapDataState());
+      await tester.pumpAndSettle();
+      expect(find.byType(BoilerHouseDetailSheet), findsNothing);
+      expect(find.text('Карта'), findsOneWidget);
+      await closed;
     });
 
     testWidgets('В режиме drawSegment тап по котельной НЕ открывает мини-карточку, а кнопка × закрывает её в обычном режиме', (tester) async {

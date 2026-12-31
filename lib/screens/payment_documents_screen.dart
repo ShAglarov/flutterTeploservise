@@ -533,6 +533,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   int _totalCount = 0;
   int _loadRequestId = 0;
   bool _windowLoading = false;
+  bool _waitingForStats = false;
+  Timer? _statsGrace;
+  bool? _queuedWindow;
+  bool _queuedPeriods = false;
+  bool _queuedLocations = false;
+  final _session = TenantService.sessionGeneration;
+  bool _readRevoked = false;
+  bool get _readerActive => mounted && !_readRevoked && _session == TenantService.sessionGeneration;
   int _statisticsRequest = 0;
   int _periodsRequest = 0;
   int _locationsRequest = 0;
@@ -898,6 +906,31 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   void initState() {
     super.initState();
     _listScrollController.addListener(_onListScroll);
+    ref.listenManual(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.accountRead)),
+        (previous, allowed) {
+      if (!allowed) {
+        ++_loadRequestId;
+        ++_statisticsRequest;
+        ++_periodsRequest;
+        ++_locationsRequest;
+        _stopWaitingForStats();
+        _searchDebounce?.cancel();
+        _queuedWindow = null;
+        _queuedPeriods = _queuedLocations = false;
+        setState(() {
+          _readRevoked = true;
+          _documents = [];
+          _loadedDocIds.clear();
+          _stats = {};
+          _totalCount = 0;
+        });
+      } else if (_readRevoked) {
+        _readRevoked = false;
+        _loadPeriods();
+        _loadLocations();
+        _loadDocuments();
+      }
+    });
     final periods = _loadPeriods();
     if (widget.openCourtOrder && (widget.accountId ?? 0) > 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -934,7 +967,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       (prev, next) {
         final act = next.value;
         if (act != null && !act.isSyncing && act.lastSyncedCount > 0 && mounted) {
-          _loadDocuments(preserveScroll: true);
+          _queueWindow();
         }
       },
     );
@@ -967,31 +1000,56 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       },
       readsFromServer: true,
       onEvents: (events) {
+        if (!_readerActive) return;
         // В этот момент новое состояние ещё может не попасть в Drift.
         // Не позволяем старой локальной странице заменить ответ по WS.
-        final committed = events.any((e) => e.isBulkReload) && !ref.read(isOfflineProvider);
-        if (events.any((e) =>
-            e.isBulkReload ||
-            e.entityType == 'saved_location' ||
-            (e.entityType == 'payment_document' &&
-                (e.action == RealtimeAction.create ||
-                    e.action == RealtimeAction.delete)))) {
-          _loadPeriods(committed: committed);
-          if (events.any((e) => e.isBulkReload || e.entityType == 'saved_location')) {
-            _loadLocations();
-          }
-        }
-        if (_tryPatchDocumentsInPlace(events)) {
-          _loadStatistics(committed: committed);
+        final committed = events.any((e) => e.isBulkReload);
+        final locations = committed || events.any((e) => e.entityType == 'saved_location');
+        final periods = locations || events.any((e) => e.entityType == 'payment_document' &&
+            (e.action == RealtimeAction.create || e.action == RealtimeAction.delete));
+        if (!_waitingForStats && _tryPatchDocumentsInPlace(events)) {
+          if (periods) _loadPeriods();
+          _loadStatistics();
           return;
         }
-        _loadDocuments(preserveScroll: true, committed: committed);
+        _queueWindow(committed: committed, periods: periods, locations: locations);
       },
     );
   }
 
+  // При непрерывных событиях не отбрасываем каждый ответ до первой паузы.
+  // Храним только потребность в одном повторе, без строк и старых фильтров.
+  void _queueWindow({bool committed = false, bool periods = false, bool locations = false}) {
+    if (!_readerActive) return;
+    _queuedWindow = committed || _queuedWindow == true;
+    _queuedPeriods |= periods;
+    _queuedLocations |= locations;
+    _drainWindow();
+  }
+
+  void _drainWindow() {
+    if (!_readerActive || _queuedWindow == null || _windowLoading || _isLoadingMore) return;
+    if (_waitingForStats) {
+      // Даём сводке той же страницы завершиться. Если запрос итогов завис,
+      // он не должен блокировать кассу на весь сетевой таймаут.
+      _statsGrace ??= Timer(const Duration(milliseconds: 2200), () {
+        _waitingForStats = false;
+        _drainWindow();
+      });
+      return;
+    }
+    _loadDocuments(preserveScroll: true);
+  }
+
+  void _stopWaitingForStats() {
+    _statsGrace?.cancel();
+    _statsGrace = null;
+    _waitingForStats = false;
+  }
+
   @override
   void dispose() {
+    _stopWaitingForStats();
     _reachabilitySub?.close();
     _outboxSyncSub?.close();
     _searchDebounce?.cancel();
@@ -1024,6 +1082,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   );
 
   Future<void> _loadPeriods({bool committed = false}) async {
+    if (!_readerActive) return;
     final request = ++_periodsRequest;
     try {
       final dio = ref.read(dioProvider);
@@ -1040,6 +1099,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Future<void> _loadLocations() async {
+    if (!_readerActive) return;
     final request = ++_locationsRequest;
     try {
       final dio = ref.read(dioProvider);
@@ -1051,7 +1111,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Future<void> _loadStatistics({bool committed = false}) async {
+    if (!_readerActive) return;
     final request = ++_statisticsRequest;
+    _waitingForStats = true;
+    _drainWindow();
     // Новая страница уже видна. Не показываем вместе с ней прежний долг,
     // даже если сводка ещё в пути или загрузить её не удалось.
     if (_stats.isNotEmpty && !_updatingStats) setState(() => _updatingStats = true);
@@ -1066,15 +1129,26 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     } catch (e) {
       debugPrint('Error loading stats: ${e.runtimeType}');
     }
-    if (!mounted || request != _statisticsRequest) return;
+    if (!_readerActive || request != _statisticsRequest) return;
     setState(() {
       _updatingStats = false;
       _stats = next;
     });
+    _stopWaitingForStats();
+    _drainWindow();
   }
 
-  Future<void> _loadDocuments({bool preserveScroll = false, bool committed = false}) async {
+  Future<void> _loadDocuments({bool preserveScroll = false}) async {
+    if (!_readerActive) return;
     _searchDebounce?.cancel();
+    _stopWaitingForStats();
+    final committed = _queuedWindow == true && !ref.read(isOfflineProvider);
+    if (_queuedWindow != null) {
+      _queuedWindow = null;
+      if (_queuedPeriods) _loadPeriods(committed: committed);
+      if (_queuedLocations) _loadLocations();
+      _queuedPeriods = _queuedLocations = false;
+    }
     final requestId = ++_loadRequestId;
     _windowLoading = true;
     ++_statisticsRequest;
@@ -1113,7 +1187,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         options: _readOptions(committed, window: true, timeout: const Duration(minutes: 5)),
       );
 
-      if (!mounted || requestId != _loadRequestId) return;
+      if (!_readerActive || requestId != _loadRequestId) return;
 
       final page = response.statusCode == 200
           ? PaymentDocumentsScreen.parsePage(response.data)
@@ -1169,7 +1243,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         });
       }
     } catch (e) {
-      if (!mounted || requestId != _loadRequestId) return;
+      if (!_readerActive || requestId != _loadRequestId) return;
       setState(() {
         _error = ErrorMessageMapper.map(e);
         _isNetworkError = isNetworkError(e);
@@ -1179,13 +1253,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
     if (mounted && requestId == _loadRequestId) {
       _windowLoading = false;
-      _loadStatistics(committed: committed);
+      _loadStatistics(committed: committed && !ref.read(isOfflineProvider));
     }
   }
 
   /// Догружает следующую страницу документов по `skip`/`limit` без сброса скролла
   /// и с защитой от дублей и устаревших запросов.
   Future<void> _loadMoreDocuments() async {
+    if (!_readerActive) return;
     if (_windowLoading || _isLoading || _isLoadingMore || !_hasMore) return;
     final requestId = _loadRequestId;
     final skip = _nextSkip;
@@ -1207,7 +1282,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         options: _readOptions(false, window: true, timeout: const Duration(minutes: 5)),
       );
 
-      if (!mounted || requestId != _loadRequestId) return;
+      if (!_readerActive || requestId != _loadRequestId) return;
 
       final page = response.statusCode == 200
           ? PaymentDocumentsScreen.parsePage(response.data, loaded: _loadedDocIds)
@@ -1241,15 +1316,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         });
       }
     } catch (e) {
-      if (!mounted || requestId != _loadRequestId) return;
+      if (!_readerActive || requestId != _loadRequestId) return;
       setState(() {
         _isLoadingMore = false;
         _loadMoreError = ErrorMessageMapper.map(e);
       });
+    } finally {
+      if (requestId == _loadRequestId) _drainWindow();
     }
   }
 
   void _onSearchChanged() {
+    _stopWaitingForStats();
     ++_loadRequestId;
     ++_statisticsRequest;
     _windowLoading = true;
@@ -3017,6 +3095,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (!_readerActive) {
+      return Scaffold(appBar: AppBar(), body: const Center(child: Text('Нет доступа к платёжным документам')));
+    }
     final perms = ref.watch(permissionStateProvider);
     final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
     final canReviewQr = perms.canReviewQrPayments(hasUk: hasUk);

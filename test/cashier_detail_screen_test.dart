@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -59,7 +60,7 @@ class _MockAdapter implements HttpClientAdapter {
         },
       );
     }
-    final data = fn(options);
+    final data = await fn(options);
     return ResponseBody.fromString(
       jsonEncode(data),
       200,
@@ -167,6 +168,77 @@ Map<String, dynamic> _sampleDetails({
     };
 
 void main() {
+  for (final own in [true, false]) {
+    testWidgets('Удаление ПД и ранний ответ 404, собственная операция $own', (tester) async {
+      tester.view.physicalSize = const Size(375, 750);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final adapter = _MockAdapter();
+      final deletion = Completer<Map<String, dynamic>>();
+      adapter.handlers['GET /payment-documents/77/details'] = (_) => _sampleDetails();
+      adapter.handlers['GET /import/xls-details/12'] = (_) => [];
+      adapter.handlers['DELETE /payment-documents/77'] = (_) => deletion.future;
+      final dio = Dio()..httpClientAdapter = adapter;
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => OrganizationFunction.both),
+          databaseProvider.overrideWithValue(db),
+          dioProvider.overrideWithValue(dio),
+          isOfflineProvider.overrideWithValue(false),
+          outboxActorScopeProvider.overrideWithValue(const OutboxActorScope(organizationId: 1, userId: 1)),
+          outboxSyncActivityProvider.overrideWith((_) => const Stream<OutboxSyncActivity>.empty()),
+          permissionStateProvider.overrideWith(() => _StubPermNotifier(const PermissionSnapshot(
+            isLoaded: true,
+            permissions: {PermissionKey.accountRead: true, PermissionKey.accountDelete: true},
+          ))),
+        ],
+        child: MaterialApp(navigatorKey: navigator, home: const Scaffold(body: Text('Карта'))),
+      ));
+      navigator.currentState!.push(MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('Касса ЛС')),
+      ));
+      await tester.pumpAndSettle();
+      final result = navigator.currentState!.push(MaterialPageRoute<bool>(
+        builder: (_) => const CashierDetailScreen(docId: 77),
+      ));
+      await tester.pumpAndSettle();
+      final bus = ProviderScope.containerOf(
+        tester.element(find.byType(CashierDetailScreen)), listen: false,
+      ).read(realtimeEventBusProvider);
+      if (own) {
+        await tester.tap(find.byKey(const Key('cashier_appbar_more_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Удалить документ'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Удалить'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(adapter.calls.where((c) => c.startsWith('DELETE')), ['DELETE /payment-documents/77']);
+      }
+      adapter.handlers.remove('GET /payment-documents/77/details');
+      bus.publish(RealtimeDomainEvent.fromActionMap({
+        'entity_type': 'payment_document',
+        'entity_id': '77',
+        'action_type': 'reload',
+      }));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+      expect(adapter.calls.where((c) => c.endsWith('/77/details')).length, greaterThan(1));
+      if (own) deletion.complete({});
+      await tester.pumpAndSettle();
+      expect(find.text('Касса ЛС'), findsOneWidget);
+      expect(find.text('Платёжный документ удалён на другом устройстве'), own ? findsNothing : findsOneWidget);
+      expect(find.text('Документ удалён'), own ? findsOneWidget : findsNothing);
+      expect(await result, own ? isTrue : isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+  }
   for (final (mode, width) in [
     for (final mode in OrganizationFunction.values)
       for (final width in [375.0, 1280.0]) (mode, width),

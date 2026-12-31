@@ -27,10 +27,17 @@ typedef PriorityRefresh = Future<void> Function(
 
 enum _HintLane { access, map, incidents, network, billing, other }
 
+class _HintQueue {
+  final pending = <String, Set<String>?>{};
+  int readers = 0;
+}
+
 _HintLane _hintLane(Map effects) {
   // Keep the entire commit together. Slow map reads must not delay a
   // permission change, a cashier refresh or a subsequent incident.
-  if (effects.keys.any(const {'system', 'all', 'user_permission', 'user', 'organization'}.contains)) {
+  if (effects.keys.any(const {
+    'system', 'all', 'user_permission', 'user', 'organization', 'user_location', 'session_event',
+  }.contains)) {
     return _HintLane.access;
   }
   if (effects.containsKey('incident')) return _HintLane.incidents;
@@ -133,7 +140,7 @@ class RealtimeTransport {
   void Function(Frame)? _send;
   ApplyChanges? _apply;
   PriorityRefresh? _priority;
-  final _hints = <_HintLane, Map<String, Set<String>?>>{};
+  final _hints = <_HintLane, _HintQueue>{};
   String? _incomingEpoch;
   int _incomingThrough = 0;
   int _generation = 0;
@@ -353,8 +360,8 @@ class RealtimeTransport {
     }
     _incomingThrough = through;
     final lane = _hintLane(effects);
-    final start = !_hints.containsKey(lane);
-    final pending = _hints.putIfAbsent(lane, () => {});
+    final queue = _hints.putIfAbsent(lane, _HintQueue.new);
+    final pending = queue.pending;
     for (final entry in effects.entries) {
       final name = entry.key as String;
       if (pending.length >= 256 && !pending.containsKey(name)) continue;
@@ -368,13 +375,21 @@ class RealtimeTransport {
         if (ids.length > 100) pending[name] = null;
       }
     }
-    if (start) unawaited(_drainHints(_generation, lane));
+    // A billing reader can already have notified the screen while it still
+    // owns the pending cache eviction. Allow one coalesced follow-up to join
+    // that eviction. Both take from the same bounded buffer before yielding.
+    final limit = lane == _HintLane.billing ? 2 : 1;
+    if (queue.readers < limit) {
+      unawaited(_drainHints(_generation, lane, queue));
+    }
   }
 
-  Future<void> _drainHints(int generation, _HintLane lane) async {
-    final pending = _hints[lane]!;
+  Future<void> _drainHints(int generation, _HintLane lane, _HintQueue queue) async {
+    final pending = queue.pending;
     bool current() => generation == _generation && _current;
+    queue.readers++;
     try {
+      if (queue.readers > 1) await Future<void>.value();
       while (current() && pending.isNotEmpty && _priority != null) {
         final scopes = pending.keys.toSet();
         final ids = <String, Set<String>>{
@@ -390,7 +405,8 @@ class RealtimeTransport {
         }
       }
     } finally {
-      if (generation == _generation) _hints.remove(lane);
+      queue.readers--;
+      if (queue.readers == 0 && generation == _generation) _hints.remove(lane);
     }
   }
 
