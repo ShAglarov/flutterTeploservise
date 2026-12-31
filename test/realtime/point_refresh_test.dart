@@ -21,6 +21,11 @@ import '../offline/fake_adapter.dart';
 final _ref = Provider<Ref>((ref) => ref);
 
 class _Permissions extends PermissionStateNotifier {
+  void revoke() => state = const PermissionSnapshot(isLoaded: true);
+
+  @override
+  Future<bool> verifyAfterChange() async => true;
+
   @override
   PermissionSnapshot build() => const PermissionSnapshot(
     isLoaded: true,
@@ -37,6 +42,7 @@ class _Permissions extends PermissionStateNotifier {
 }
 
 void main() {
+  late bool offline;
   late AppDatabase db;
   late ProviderContainer container;
   late DataSyncService service;
@@ -45,6 +51,7 @@ void main() {
   late OfflineCacheStore store;
   late SyncRepository repo;
   setUp(() {
+    offline = false;
     db = AppDatabase.forTesting(NativeDatabase.memory());
     server = FakeAdapter();
     server.on('GET', '/api/v1/sync/status', (request) {
@@ -57,7 +64,7 @@ void main() {
     container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(db),
-        isOfflineProvider.overrideWithValue(false),
+        isOfflineProvider.overrideWith((ref) => offline),
         dioProvider.overrideWithValue(fakeDio(server)),
         permissionStateProvider.overrideWith(_Permissions.new),
       ],
@@ -74,6 +81,96 @@ void main() {
     container.dispose();
     await db.close();
   });
+
+  Future<void> withBusyDrift(Future<void> Function() check) async {
+    final busy = Completer<void>();
+    final release = Completer<void>();
+    final transaction = db.transaction(() async {
+      await db.customSelect('SELECT 1').get();
+      busy.complete();
+      await release.future;
+    });
+    await busy.future;
+    try {
+      await check();
+    } finally {
+      release.complete();
+      await transaction;
+    }
+  }
+
+  for (final priority in [true, false]) {
+    final mode = priority ? 'refreshPriority' : 'readAhead';
+    test('$mode: ПД и ЛС получают один сигнал до освобождения Drift, локальная запись ждёт', () async {
+      expect(container.read(isOfflineProvider), isFalse);
+      const scopes = {'action_log', 'payment_document', 'account'};
+      const ids = {
+        'payment_document': {'17'},
+        'account': {'8'},
+      };
+      const path = '/payment-documents/17/details';
+      const account = '/accounts/8';
+      await store.putHttp('doc', path, 'old', 200);
+      final docToken = store.version(path);
+      final accountToken = store.version(account);
+      final remote = <List<String>>[];
+      final committed = <String>[];
+      final bus = container.read(realtimeEventBusProvider);
+      final net = bus.onEntitiesCoalesced(scopes, readsFromServer: true).listen((batch) {
+        expect(store.version(path), isNot(docToken));
+        expect(store.version(account), isNot(accountToken));
+        expect(batch.every((e) => e.entityData == null), isTrue);
+        remote.add(batch.map((e) => e.entityType).toList());
+      });
+      final local = bus.all.listen((e) => committed.add(e.entityType));
+      addTearDown(net.cancel);
+      addTearDown(local.cancel);
+      var finished = false;
+      late Future<void> applying;
+      await withBusyDrift(() async {
+        applying = (priority
+                ? service.refreshPriority(scopes, ids, () => true)
+                : service.applyCommittedScopes(scopes, recovery: false, entityIds: ids, actionHead: 99))
+            .whenComplete(() => finished = true);
+        await Future<void>.delayed(Duration.zero);
+        expect(store.version(path), isNot(docToken));
+        expect(finished, isFalse);
+        expect(committed, isEmpty);
+        expect(remote, [scopes.toList()]);
+      });
+      await applying;
+      await Future<void>.delayed(Duration.zero);
+      expect(remote, [scopes.toList()]);
+      expect(committed, priority ? isEmpty : scopes.toList());
+      expect(await store.getHttp('doc'), isNull);
+      expect(await store.saveIfCurrent(path, docToken, () async => fail('stale GET')), isFalse);
+    });
+  }
+
+  for (final reason in ['offline', 'revoked', 'user_permission', 'recovery']) {
+    test('ПД ждут Drift при $reason', () async {
+      offline = reason == 'offline';
+      expect(container.read(isOfflineProvider), offline);
+      if (reason == 'revoked') (container.read(permissionStateProvider.notifier) as _Permissions).revoke();
+      final scopes = {'payment_document', if (reason == 'user_permission') 'user_permission'};
+      final remote = <String>[];
+      final net = container.read(realtimeEventBusProvider).remoteEvents.listen((e) => remote.add(e.entityType));
+      addTearDown(net.cancel);
+      final previous = store.version('/payment-documents');
+      late Future<void> applying;
+      await withBusyDrift(() async {
+        applying = reason == 'user_permission'
+            ? service.refreshPriority(scopes, const {}, () => true)
+            : service.applyCommittedScopes(scopes, recovery: reason == 'recovery');
+        await Future<void>.delayed(Duration.zero);
+        expect(store.version('/payment-documents'), isNot(previous));
+        expect(remote, isEmpty);
+      });
+      await applying;
+      await Future<void>.delayed(Duration.zero);
+      expect(remote, scopes.toList());
+    });
+  }
 
   test('Первая правка видна во время начальной загрузки без преждевременного подтверждения', () async {
     final finish = repo.beginMapLoad();
