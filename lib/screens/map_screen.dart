@@ -115,6 +115,20 @@ class MapScreenState extends ConsumerState<MapScreen>
   bool get _sameHouseSession => mounted && _houseScope == ref.read(houseSessionProvider);
   HouseActions get _houseActions => _sameHouseSession ? ref.read(houseActionsProvider) : noHouseActions;
 
+  // Меню и подтверждение могут оставаться открытыми после изменения прав.
+  // Повторно читаем их при выборе действия и перед отправкой удаления.
+  ({bool edit, bool delete}) get _boilerActions {
+    if (!_sameHouseSession || !ref.read(currentOrganizationFunctionProvider).hasRso) {
+      return (edit: false, delete: false);
+    }
+    final rights = ref.read(permissionStateProvider);
+    final read = rights.hasPermission(PermissionKey.boilerHouseRead);
+    return (
+      edit: read && rights.allowsAction(PermissionKey.boilerHouseUpdate),
+      delete: read && rights.allowsAction(PermissionKey.boilerHouseDelete),
+    );
+  }
+
   bool _allowNewHouse() {
     if (!_sameHouseSession) return false;
     if (_houseActions.create) return true;
@@ -7076,6 +7090,8 @@ class MapScreenState extends ConsumerState<MapScreen>
     BoilerHouseResponse bh, {
     required bool isWide,
   }) {
+    final actions = _boilerActions;
+    final canReadIncidents = ref.watch(canReadIncidentsProvider);
     final activeIncidents = _activeIncidentsForBoilerHouse(data, bh.id);
     final incidentCount = activeIncidents.length;
     final hasIncident = incidentCount > 0;
@@ -7216,7 +7232,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                               ],
                             ),
                           ),
-                          if (ref.read(canReadIncidentsProvider)) PopupMenuItem(
+                          if (canReadIncidents) PopupMenuItem(
                             value: 'incidents',
                             child: Row(
                               children: [
@@ -7232,7 +7248,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                               ],
                             ),
                           ),
-                          PopupMenuItem(
+                          if (actions.edit) PopupMenuItem(
                             value: 'edit',
                             child: Row(
                               children: [
@@ -7246,7 +7262,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                               ],
                             ),
                           ),
-                          PopupMenuItem(
+                          if (actions.delete) PopupMenuItem(
                             value: 'delete',
                             child: Row(
                               children: [
@@ -7354,15 +7370,16 @@ class MapScreenState extends ConsumerState<MapScreen>
       ),
     );
 
-    if (isWide) return card;
+    final count = (actions.delete ? 1 : 0) + (actions.edit ? 1 : 0) + (canReadIncidents ? 1 : 0);
+    if (isWide || count == 0) return card;
 
     return Slidable(
       key: ValueKey('bh_${bh.id}'),
       endActionPane: ActionPane(
         motion: const ScrollMotion(),
-        extentRatio: 0.65,
+        extentRatio: switch (count) { 1 => .3, 2 => .5, _ => .65 },
         children: [
-          CustomSlidableAction(
+          if (actions.delete) CustomSlidableAction(
             onPressed: (_) => _deleteBoilerHouse(bh),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -7393,7 +7410,7 @@ class MapScreenState extends ConsumerState<MapScreen>
               ],
             ),
           ),
-          CustomSlidableAction(
+          if (actions.edit) CustomSlidableAction(
             onPressed: (_) => _editBoilerHouse(bh),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -7424,7 +7441,7 @@ class MapScreenState extends ConsumerState<MapScreen>
               ],
             ),
           ),
-          if (ref.read(canReadIncidentsProvider)) CustomSlidableAction(
+          if (canReadIncidents) CustomSlidableAction(
             onPressed: (_) => _showBoilerHouseIncidents(bh),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -8200,6 +8217,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _deleteBoilerHouse(BoilerHouseResponse bh) async {
+    if (!_boilerActions.delete) return;
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
       if (mounted) {
@@ -8226,7 +8244,11 @@ class MapScreenState extends ConsumerState<MapScreen>
       icon: Icons.delete_outline_rounded,
     );
     
-    if (confirm && mounted) {
+    if (confirm && _boilerActions.delete) {
+      if (ref.read(isOfflineProvider)) {
+        _showOnlineOnly('Удаление котельной');
+        return;
+      }
       try {
         await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id);
         if (mounted) {
@@ -8249,6 +8271,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _editBoilerHouse(BoilerHouseResponse bh) async {
+    if (!_boilerActions.edit) return;
     final result = await showDialog<BoilerHouseResponse>(
       context: context,
       builder: (context) => BoilerHouseFormDialog(
