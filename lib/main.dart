@@ -14,6 +14,7 @@ import 'utils/image_cache_budget.dart';
 import 'utils/platform_info.dart';
 import 'providers/theme_provider.dart';
 import 'providers/app_update_provider.dart';
+import 'models/permission_key.dart';
 import 'utils/constants.dart';
 import 'screens/map_screen.dart';
 import 'widgets/operator_shortcuts.dart';
@@ -315,23 +316,25 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       }
       await ref.read(syncServiceProvider).incrementalSync();
       if (!_sameSession(epoch, owner) || !gate.isGenerationCurrent(gen)) return;
-      // Полный reconcile основных коллекций в Drift, чтобы подтянуть правки других пользователей.
+      // После отправки очереди и синхронизации матрица могла измениться.
+      // Дома доступны независимо от котельных и журнала инцидентов.
+      final rights = ref.read(permissionStateProvider);
       await Future.wait([
-        () async {
+        if (rights.hasPermission(PermissionKey.boilerHouseRead)) () async {
           try {
             await ref.read(boilerHouseServiceProvider).getAllBoilerHouses();
           } catch (e) {
             logDebug('⚠️ [Main] Post-offline boiler houses refresh failed: $e');
           }
         }(),
-        () async {
+        if (rights.hasPermission(PermissionKey.savedLocationRead)) () async {
           try {
             await ref.read(locationServiceProvider).refreshMapLocations();
           } catch (e) {
             logDebug('⚠️ [Main] Post-offline locations refresh failed: $e');
           }
         }(),
-        () async {
+        if (rights.hasPermission(PermissionKey.incidentRead)) () async {
           try {
             await ref.read(incidentServiceProvider).getAllIncidents();
           } catch (e) {

@@ -410,10 +410,17 @@ class MapData extends _$MapData {
       }
       if (!owner.mounted || _isOfflineSafe()) return;
 
+      // On first login there may be no cached permissions. Do not start
+      // every layer speculatively: an office account can read houses only.
+      if (!owner.read(permissionStateProvider).isLoaded) {
+        await _bounded(owner, owner.read(permissionStateProvider.notifier).ensureLoaded(), _fetchLimit);
+        if (!owner.mounted || _isOfflineSafe()) return;
+      }
       final permissions = owner.read(permissionStateProvider);
+      if (!permissions.isLoaded) throw StateError('Map permissions unavailable');
       bool needed(String scope, String permission) =>
           (!missingOnly || !repo.hasInstalledSnapshot(scope)) &&
-          (!permissions.isLoaded || permissions.hasPermission(permission));
+          permissions.hasPermission(permission);
       Future<void> section(Future<void> Function() load) async {
         try {
           await _bounded(owner, Future.sync(load), _fetchLimit);
@@ -605,18 +612,28 @@ final matchingHouseCountsProvider = FutureProvider.autoDispose
   });
 }, retry: (_, _) => null);
 
+// An office worker can read the houses of a combined organisation without
+// being able to select a boiler. This switches only the directory and its
+// filters. The organisation's balance and network rules stay unchanged.
+final mapUsesBoilerListProvider = Provider<bool>((ref) {
+  if (!ref.watch(currentOrganizationFunctionProvider).hasRso) return false;
+  return ref.watch(permissionStateProvider.select((rights) =>
+      rights.hasPermission(PermissionKey.boilerHouseRead) ||
+      !rights.hasPermission(PermissionKey.savedLocationRead)));
+});
+
 @Riverpod(keepAlive: true)
 MapDataState filteredMapData(Ref ref) {
   final dataState = ref.watch(mapDataProvider);
   final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
   final filter = ref.watch(mapFilterProvider);
-  final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+  final byBoiler = ref.watch(mapUsesBoilerListProvider);
 
-  var boilerHouses = hasRso
+  var boilerHouses = byBoiler
       ? dataState.boilerHouses.toList()
       : <BoilerHouseResponse>[];
   var locations = dataState.locations;
-  if (!hasRso && filter.houseKind != null) {
+  if (!byBoiler && filter.houseKind != null) {
     locations = locations.where((h) => resolveHouseBuildingKind(h) == filter.houseKind).toList();
   }
 
@@ -627,12 +644,12 @@ MapDataState filteredMapData(Ref ref) {
     // (учитываем нечёткий поиск адреса, УК и кадастровый номер — паритет
     // с фильтром внутри котельной).
     final matchedBhIdsByHouse = <int>{};
-    if (hasRso && dataState.directory != null) {
+    if (byBoiler && dataState.directory != null) {
       final counts = ref.watch(matchingHouseCountsProvider((query: query, kind: null))).asData?.value;
       if (counts != null) matchedBhIdsByHouse.addAll(counts.boilerCounts.keys);
     }
     final houseScores = ref.watch(mapHouseScoresProvider);
-    if (hasRso) {
+    if (byBoiler) {
       for (final loc in locations) {
         final score = houseScores[loc.id];
         final boiler = loc.boilerHouseId;
@@ -655,12 +672,12 @@ MapDataState filteredMapData(Ref ref) {
     locations = locations.where((loc) =>
       houseScores.containsKey(loc.id) ||
       // Включаем дома, принадлежащие найденным котельным (только в РСО-режимах)
-      (hasRso && loc.boilerHouseId != null && matchedBhIds.contains(loc.boilerHouseId))
+      (byBoiler && loc.boilerHouseId != null && matchedBhIds.contains(loc.boilerHouseId))
     ).toList();
   }
 
   // 2. Filter by Section (только при наличии РСО)
-  if (hasRso && filter.selectedSection != null) {
+  if (byBoiler && filter.selectedSection != null) {
     boilerHouses = boilerHouses.where((bh) => bh.siteNumber == filter.selectedSection).toList();
   }
 
@@ -717,7 +734,7 @@ MapDataState filteredMapData(Ref ref) {
     return a.id.compareTo(b.id);
   });
 
-  if (!hasRso) {
+  if (!ref.watch(currentOrganizationFunctionProvider).hasRso) {
     return dataState.copyWith(
       boilerHouses: const [],
       locations: locations,
@@ -734,8 +751,7 @@ MapDataState filteredMapData(Ref ref) {
 
 @Riverpod(keepAlive: true)
 List<String> mapSections(Ref ref) {
-  final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
-  if (!hasRso) return const [];
+  if (!ref.watch(mapUsesBoilerListProvider)) return const [];
   final dataState = ref.watch(mapDataProvider);
   final sections = dataState.boilerHouses
       .map((bh) => bh.siteNumber)
