@@ -7,6 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_models.dart';
 import '../models/user_role.dart';
+import '../models/permission_key.dart';
+import '../screens/employee_access.dart';
+import '../services/permission_service.dart';
+import '../providers/connectivity_provider.dart';
 import '../services/realtime_event_bus.dart';
 import '../providers/user_presence_provider.dart';
 import '../services/user_service.dart';
@@ -595,68 +599,77 @@ Color _userRoleColor(BuildContext context, UserRole role) {
 
 String _userRoleDescription(UserRole role) {
   return switch (role) {
-    UserRole.admin => 'Полный доступ, управление пользователями и матрицей прав',
+    UserRole.admin => 'Администрирование в пределах назначенных прав',
     UserRole.manager => 'Объекты участка, лицевые счета, инциденты, согласование',
     UserRole.dispatcher => 'Координация заявок, карта, инциденты и жильцы',
     UserRole.officeWorker => 'Отчёты, аналитика, журналы, экспорт, работа с жильцами',
     UserRole.operatorUser => 'Работа на объектах, фотофиксация, ведение инцидентов',
-    UserRole.viewer => 'Просмотр данных и отчётов без изменений',
-    UserRole.guest => 'Минимальный базовый доступ',
+    UserRole.viewer => 'Права определяются индивидуальной матрицей',
+    UserRole.guest => 'Начальные права определяются настройками роли',
   };
 }
 
 Future<UserRole?> _pickUserRoleSheet(
   BuildContext context,
-  UserRole currentRole,
-) {
+  UserRole currentRole, {
+  APIUserResponse? target,
+}) {
   return showModalBottomSheet<UserRole>(
     context: context,
     showDragHandle: false,
-    builder: (ctx) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IosSheetHeader(
-            title: 'Выберите роль сотрудника',
-            icon: Icons.admin_panel_settings_rounded,
-            iconColor: AppTheme.accent(ctx),
-            onClose: () => Navigator.pop(ctx),
-          ),
-          Flexible(
-            child: ListView.separated(
-              shrinkWrap: true,
-              itemCount: UserRole.values.length,
-              separatorBuilder: (_, _) => const Divider(height: 1, indent: 64),
-              itemBuilder: (_, i) {
-                final role = UserRole.values[i];
-                final selected = role == currentRole;
-                final color = _userRoleColor(ctx, role);
-                return ListTile(
-                  leading: IosSquircleIcon(
-                    icon: _userRoleIcon(role),
-                    color: color,
-                    size: 36,
-                  ),
-                  title: Text(
-                    role.title,
-                    style: TextStyle(
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    ),
-                  ),
-                  subtitle: Text(
-                    _userRoleDescription(role),
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  trailing: selected
-                      ? Icon(Icons.check_rounded, color: AppTheme.accent(ctx))
-                      : null,
-                  onTap: () => Navigator.pop(ctx, role),
-                );
-              },
+    builder: (ctx) => EmployeeGuard(
+      target: target,
+      permission: PermissionKey.userManagePermissions,
+      additionalPermission: target == null ? PermissionKey.userCreate : PermissionKey.userUpdate,
+      online: true,
+      child: Consumer(builder: (_, ref, _) {
+        final admin = ref.watch(permissionStateProvider).isAdmin;
+        final roles = UserRole.values.where((role) => role != UserRole.admin || admin).toList();
+        return SafeArea(child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IosSheetHeader(
+              title: 'Выберите роль сотрудника',
+              icon: Icons.admin_panel_settings_rounded,
+              iconColor: AppTheme.accent(ctx),
+              onClose: () => Navigator.pop(ctx),
             ),
-          ),
-        ],
-      ),
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: roles.length,
+                separatorBuilder: (_, _) => const Divider(height: 1, indent: 64),
+                itemBuilder: (_, i) {
+                  final role = roles[i];
+                  final selected = role == currentRole;
+                  final color = _userRoleColor(ctx, role);
+                  return ListTile(
+                    leading: IosSquircleIcon(
+                      icon: _userRoleIcon(role),
+                      color: color,
+                      size: 36,
+                    ),
+                    title: Text(
+                      role.title,
+                      style: TextStyle(
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                    subtitle: Text(
+                      _userRoleDescription(role),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    trailing: selected
+                        ? Icon(Icons.check_rounded, color: AppTheme.accent(ctx))
+                        : null,
+                    onTap: () => Navigator.pop(ctx, role),
+                  );
+                },
+              ),
+            ),
+          ],
+        ));
+      }),
     ),
   );
 }
@@ -703,7 +716,7 @@ Widget _buildRoleSelectorCard(
             ],
           ),
         ),
-        Icon(
+        if (enabled) Icon(
           Icons.unfold_more_rounded,
           color: cs.onSurface.withAlpha(110),
           size: 20,
@@ -741,15 +754,41 @@ Future<String?> showCreateUserSheet(BuildContext context, {ValueChanged<int>? on
   );
 }
 
-class CreateUserSheet extends ConsumerStatefulWidget {
+class CreateUserSheet extends StatelessWidget {
   const CreateUserSheet({super.key, this.onRegistered});
   final ValueChanged<int>? onRegistered;
 
   @override
-  ConsumerState<CreateUserSheet> createState() => _CreateUserSheetState();
+  Widget build(BuildContext context) => EmployeeGuard(
+    permission: PermissionKey.userCreate,
+    online: true,
+    child: _CreateUserForm(onRegistered: onRegistered),
+  );
 }
 
-class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
+class _CreateUserForm extends ConsumerStatefulWidget {
+  const _CreateUserForm({this.onRegistered});
+  final ValueChanged<int>? onRegistered;
+
+  @override
+  ConsumerState<_CreateUserForm> createState() => _CreateUserSheetState();
+}
+
+class _CreateUserSheetState extends ConsumerState<_CreateUserForm> {
+  late final Object _session = ref.read(employeeSessionProvider);
+
+  bool get _allowed =>
+      mounted &&
+      identical(_session, ref.read(employeeSessionProvider)) &&
+      ref.read(permissionStateProvider).allowsAction(PermissionKey.userCreate) &&
+      ref.read(permissionStateProvider).allowsAction(PermissionKey.userRead) &&
+      !ref.read(isOfflineProvider);
+
+  bool _mayAssign(UserRole role, PermissionSnapshot rights) =>
+      role == UserRole.guest ||
+      (rights.allowsAction(PermissionKey.userManagePermissions) &&
+          (role != UserRole.admin || rights.isAdmin));
+
   final _formKey = GlobalKey<FormState>();
   final _scroll = ScrollController();
   final _usernameCtrl = TextEditingController();
@@ -771,6 +810,9 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
   @override
   void initState() {
     super.initState();
+    if (!_mayAssign(_selectedRole, ref.read(permissionStateProvider))) {
+      _selectedRole = UserRole.guest;
+    }
     _passwordCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -793,7 +835,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
 
   Future<void> _pickRole() async {
     final picked = await _pickUserRoleSheet(context, _selectedRole);
-    if (picked != null && mounted) {
+    if (picked != null && _allowed && _mayAssign(picked, ref.read(permissionStateProvider))) {
       setState(() => _selectedRole = picked);
     }
   }
@@ -818,7 +860,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
   }
 
   Future<void> _submit() async {
-    if (_isSaving) return;
+    if (_isSaving || !_allowed || !_mayAssign(_selectedRole, ref.read(permissionStateProvider))) return;
     setState(() {
       _submittedOnce = true;
       _errorMessage = null;
@@ -845,13 +887,13 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
             notes: _notesCtrl.text.trim(),
             role: _selectedRole.serverValue,
           );
-      if (!mounted) return;
+      if (!_allowed || !_mayAssign(_selectedRole, ref.read(permissionStateProvider))) return;
       if (created['id'] case final int id) widget.onRegistered?.call(id);
       // Обновляем таблицу пользователей сразу.
       ref.read(usersWithPresenceProvider.notifier).refresh();
       if (mounted) Navigator.pop(context, username);
     } catch (e) {
-      if (mounted) {
+      if (_allowed) {
         setState(() {
           _isSaving = false;
           _errorMessage = formatRegisterError(e);
@@ -866,6 +908,15 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
 
+    final canPick = ref.watch(permissionStateProvider).allowsAction(PermissionKey.userManagePermissions);
+    ref.listen(permissionStateProvider, (_, next) {
+      if (!_mayAssign(_selectedRole, next)) {
+        setState(() {
+          _selectedRole = UserRole.guest;
+          _errorMessage = 'Права изменились. Проверьте выбранную роль.';
+        });
+      }
+    });
     return _guardEmployeeForm(IosFormSheetShell(
       title: 'Новый пользователь',
       subtitle: 'Сотрудник текущей организации',
@@ -895,7 +946,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
               _buildRoleSelectorCard(
                 context,
                 selectedRole: _selectedRole,
-                enabled: !_isSaving,
+                enabled: !_isSaving && canPick,
                 onTap: _pickRole,
               ),
               const SizedBox(height: 18),
@@ -1039,16 +1090,46 @@ Future<APIUserResponse?> showEditUserSheet(
   );
 }
 
-class EditUserSheet extends ConsumerStatefulWidget {
+class EditUserSheet extends StatelessWidget {
   final APIUserResponse user;
 
   const EditUserSheet({super.key, required this.user});
 
   @override
-  ConsumerState<EditUserSheet> createState() => _EditUserSheetState();
+  Widget build(BuildContext context) => EmployeeGuard(
+    target: user,
+    permission: PermissionKey.userUpdate,
+    child: _EditUserForm(user: user),
+  );
 }
 
-class _EditUserSheetState extends ConsumerState<EditUserSheet> {
+class _EditUserForm extends ConsumerStatefulWidget {
+  const _EditUserForm({required this.user});
+  final APIUserResponse user;
+
+  @override
+  ConsumerState<_EditUserForm> createState() => _EditUserSheetState();
+}
+
+class _EditUserSheetState extends ConsumerState<_EditUserForm> {
+  late final Object _session = ref.read(employeeSessionProvider);
+
+  bool get _allowed =>
+      mounted &&
+      identical(_session, ref.read(employeeSessionProvider)) &&
+      ref.read(permissionStateProvider).allowsAction(PermissionKey.userUpdate) &&
+      (ref.read(permissionStateProvider).allowsAction(PermissionKey.userRead) ||
+          ref.read(employeeActorProvider) == widget.user.id);
+
+  bool _canAssign(PermissionSnapshot rights, int? actor, bool offline) =>
+      !offline && actor != null && actor != widget.user.id &&
+      rights.allowsAction(PermissionKey.userManagePermissions) &&
+      (_serverRole != UserRole.admin || rights.isAdmin);
+
+  bool get _canAssignNow => _allowed && _canAssign(
+    ref.read(permissionStateProvider), ref.read(employeeActorProvider), ref.read(isOfflineProvider),
+  );
+
   final _formKey = GlobalKey<FormState>();
   final _scroll = ScrollController();
   late final TextEditingController _usernameCtrl;
@@ -1227,16 +1308,24 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
   }
 
   Future<void> _pickRole() async {
-    final picked = await _pickUserRoleSheet(context, _selectedRole);
-    if (picked != null && mounted) {
+    if (!_canAssignNow) return;
+    final picked = await _pickUserRoleSheet(context, _selectedRole, target: widget.user);
+    if (picked != null && _canAssignNow &&
+        (picked != UserRole.admin || ref.read(permissionStateProvider).isAdmin)) {
       setState(() => _selectedRole = picked);
       _conflictCtrl.markDirty('role');
     }
   }
 
   Future<void> _submit() async {
-    if (_isSaving) return;
-    if (!_conflictCtrl.canSave) return;
+    if (_isSaving || !_allowed || !_conflictCtrl.canSave) return;
+    final changedRole = _selectedRole != _serverRole;
+    final changedOffline = _canEditOffline != _serverCanEditOffline;
+    if ((changedRole || changedOffline) && (!_canAssignNow ||
+        (changedRole && _selectedRole == UserRole.admin && !ref.read(permissionStateProvider).isAdmin))) {
+      setState(() => _errorMessage = 'Изменение роли или записи без интернета недоступно. Проверьте права и подключение.');
+      return;
+    }
     setState(() {
       _submittedOnce = true;
       _errorMessage = null;
@@ -1267,10 +1356,20 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
                 _canEditOffline != _serverCanEditOffline ? _canEditOffline : null,
             ifUnmodifiedSince: _conflictCtrl.baseVersion,
           );
+      if (!_allowed) return;
+      if (updated.id != u.id ||
+          (updated.organizationId != null && updated.organizationId != ref.read(employeeOrganizationProvider))) {
+        setState(() {
+          _isSaving = false;
+          _errorMessage = 'Не удалось проверить сохранение карточки. Обновите список сотрудников.';
+        });
+        return;
+      }
       _conflictCtrl.resetDirty(newBaseVersion: updated.updatedAt);
       ref.read(usersWithPresenceProvider.notifier).refresh();
       if (mounted) Navigator.pop(context, updated);
     } catch (e) {
+      if (!_allowed) return;
       if (_conflictCtrl.handleHttpConflict(e)) {
         if (mounted) {
           setState(() {
@@ -1296,6 +1395,18 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final u = widget.user;
+    final canAssign = _canAssign(
+      ref.watch(permissionStateProvider), ref.watch(employeeActorProvider), ref.watch(isOfflineProvider),
+    );
+    ref.listen(permissionStateProvider, (_, next) {
+      if (!next.allowsAction(PermissionKey.userManagePermissions) ||
+          (!next.isAdmin && (_selectedRole == UserRole.admin || _serverRole == UserRole.admin))) {
+        setState(() {
+          _selectedRole = _serverRole;
+          _canEditOffline = _serverCanEditOffline;
+        });
+      }
+    });
 
     return _guardEmployeeForm(IosFormSheetShell(
       title: 'Редактировать пользователя',
@@ -1331,7 +1442,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
               _buildRoleSelectorCard(
                 context,
                 selectedRole: _selectedRole,
-                enabled: !_isSaving,
+                enabled: !_isSaving && canAssign,
                 onTap: _pickRole,
               ),
               const SizedBox(height: 10),
@@ -1374,7 +1485,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
                     Switch.adaptive(
                       value: _canEditOffline,
                       activeThumbColor: AppTheme.accent(context),
-                      onChanged: _isSaving
+                      onChanged: _isSaving || !canAssign
                           ? null
                           : (v) {
                               setState(() => _canEditOffline = v);
@@ -1502,16 +1613,18 @@ Future<bool> showAdminChangePasswordSheet(
   BuildContext context, {
   required String subtitle,
   required Future<void> Function(String newPassword) onSave,
+  APIUserResponse? employee,
 }) async {
   final res = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
-    builder: (_) => AdminChangePasswordSheet(
-      subtitle: subtitle,
-      onSave: onSave,
-    ),
+    builder: (_) {
+      final sheet = AdminChangePasswordSheet(subtitle: subtitle, onSave: onSave);
+      if (employee == null) return sheet;
+      return EmployeeGuard(target: employee, account: true, online: true, child: sheet);
+    },
   );
   return res == true;
 }

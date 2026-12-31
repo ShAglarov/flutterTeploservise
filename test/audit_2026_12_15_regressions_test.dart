@@ -95,7 +95,7 @@ void main() {
         overrides: [
           usersWithPresenceProvider.overrideWith(() => _FakeUsersPresenceNotifier(state)),
           permissionStateProvider.overrideWithBuild(
-            (_, _) => const PermissionSnapshot(isLoaded: true),
+            (_, _) => const PermissionSnapshot(isLoaded: true, permissions: {'user.read': true}),
           ),
         ],
         child: MaterialApp(home: UserProfileScreen(user: deactivated)),

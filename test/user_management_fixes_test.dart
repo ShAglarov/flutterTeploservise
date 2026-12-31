@@ -11,6 +11,7 @@ import 'package:teploservice_flutter/providers/user_presence_provider.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/widgets/create_user_sheet.dart';
 import 'package:teploservice_flutter/widgets/resident_form_sheet.dart';
 
@@ -207,6 +208,12 @@ void main() {
 
       await tester.pumpWidget(ProviderScope(
         overrides: [
+          access.permissionStateProvider.overrideWith(
+            () => access.ActionRights({
+              access.PermissionKey.userRead, access.PermissionKey.userCreate, access.PermissionKey.userManagePermissions,
+            }),
+          ),
+          currentUserIdProvider.overrideWithValue(1),
           dioProvider.overrideWithValue(fakeDio(adapter)),
           realtimeServiceProvider.overrideWithValue(fakeWs),
         ],
@@ -294,6 +301,12 @@ void main() {
 
       await tester.pumpWidget(ProviderScope(
         overrides: [
+          access.permissionStateProvider.overrideWith(
+            () => access.ActionRights({
+              access.PermissionKey.userRead, access.PermissionKey.userUpdate, access.PermissionKey.userManagePermissions,
+            }),
+          ),
+          currentUserIdProvider.overrideWithValue(1),
           dioProvider.overrideWithValue(fakeDio(adapter)),
           realtimeServiceProvider.overrideWithValue(fakeWs),
         ],

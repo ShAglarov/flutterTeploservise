@@ -170,6 +170,7 @@ class _Director {
           ),
         ),
       ),
+      keys: {PermissionKey.userRead, edit ? PermissionKey.userUpdate : PermissionKey.userCreate},
     );
     await _tap(t, find.text('Открыть форму'));
     if (!edit) {
