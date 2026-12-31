@@ -1325,7 +1325,9 @@ void main() {
             outboxActorScopeProvider.overrideWithValue(
               const OutboxActorScope(organizationId: 10, userId: 7),
             ),
-            permissionStateProvider.overrideWith(_ChatPermissions.new),
+            permissionStateProvider.overrideWithBuild(
+              (_, _) => const PermissionSnapshot(isLoaded: true, permissions: {PermissionKey.accountRead: true}),
+            ),
             outboxSyncActivityProvider.overrideWith(
               (_) => const Stream<OutboxSyncActivity>.empty(),
             ),

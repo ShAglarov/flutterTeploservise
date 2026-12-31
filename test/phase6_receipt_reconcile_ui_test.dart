@@ -924,6 +924,7 @@ void main() {
                   const PermissionSnapshot(
                     isLoaded: true,
                     permissions: {
+                      PermissionKey.accountRead: true,
                       PermissionKey.receiptReconcileRead: true,
                       PermissionKey.receiptReconcileScan: true,
                     },
