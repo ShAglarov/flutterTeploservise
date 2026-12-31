@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../database/offline_identity.dart';
+import '../models/permission_key.dart';
 import '../utils/platform_info.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
@@ -18,12 +19,12 @@ import 'work_location_device.dart';
 
 bool mayRequestWorkLocation(String role, PermissionSnapshot rights) =>
     rights.isLoaded &&
-    rights.hasPermission('user.read') &&
+    rights.hasPermission(PermissionKey.userRead) &&
     const {'ADMIN', 'SITE_MANAGER', 'DISPATCHER'}.contains(role.toUpperCase());
 
 bool mayManageWorkLocation(String role, PermissionSnapshot rights) =>
     rights.isLoaded &&
-    rights.hasPermission('user.update') &&
+    rights.allowsAction(PermissionKey.userUpdate) &&
     role.toUpperCase() == 'ADMIN';
 
 class WorkLocationException implements Exception {

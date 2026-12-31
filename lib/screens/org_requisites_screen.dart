@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../models/permission_key.dart';
+import '../widgets/session_action_guard.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/permission_service.dart';
 import '../services/sber_connection_service.dart';
@@ -28,7 +30,11 @@ class OrgRequisitesScreen extends ConsumerStatefulWidget {
 }
 
 class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
-    with RealtimeScreenMixin<OrgRequisitesScreen> {
+    with RealtimeScreenMixin<OrgRequisitesScreen>,
+        SessionActionGuard<OrgRequisitesScreen> {
+  bool get _canRead => mayAct(PermissionKey.accountRead);
+  bool get _canEdit => _canRead && mayAct(PermissionKey.userManagePermissions);
+
   List<Map<String, dynamic>> _items = [];
   bool _isLoading = true;
   String? _error;
@@ -36,6 +42,22 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
   @override
   void initState() {
     super.initState();
+    ref.listenManual(
+      permissionStateProvider.select((p) => p.allowsAction(PermissionKey.accountRead)),
+      (_, allowed) {
+        if (allowed && _canRead) {
+          _load();
+        } else {
+          _listRead?.cancel();
+          ++_liveRequest;
+          setState(() {
+            _items = [];
+            _error = null;
+            _isLoading = false;
+          });
+        }
+      },
+    );
     _load();
     subscribeRealtime(
       {'org_requisites'},
@@ -56,6 +78,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
 
   Future<void> _load({bool silent = false}) async {
     _listRead?.cancel();
+    if (!_canRead) return;
     final refresh = _listRead = ListRevalidation();
     final load = ++_liveRequest;
     if (!silent) {
@@ -71,7 +94,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
       final initial = await dio.get('/org-requisites/',
           options: refresh.options());
       refresh.apply(initial, (resp) {
-        if (!mounted || load != _liveRequest) return;
+        if (!_canRead || load != _liveRequest) return;
         if (resp.statusCode == 200 && resp.data is List) {
           final rawList = resp.data as List;
           setState(() {
@@ -91,7 +114,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
         }
       });
     } catch (e) {
-      if (!mounted || load != _liveRequest) return;
+      if (!_canRead || load != _liveRequest) return;
       final message = _formatApiError(e);
       if (_items.isNotEmpty) {
         setState(() => _isLoading = false);
@@ -119,12 +142,13 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
   }
 
   Future<void> _openForm(Map<String, dynamic>? existing) async {
+    if (!_canEdit) return;
     final saved = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _OrgRequisitesFormDialog(existing: existing),
     );
-    if (saved == true && mounted) {
+    if (saved == true && _canEdit) {
       _showSnackBar(
         existing == null ? 'Реквизиты созданы' : 'Реквизиты сохранены',
       );
@@ -133,6 +157,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
   }
 
   Future<void> _setDefault(Map<String, dynamic> item) async {
+    if (!_canEdit) return;
     try {
       final dio = ref.read(dioProvider);
       await dio.put(
@@ -149,6 +174,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
   }
 
   Future<void> _delete(Map<String, dynamic> item) async {
+    if (!_canEdit) return;
     final id = item['id'];
     if (id is! int) return;
     final orgName = _str(item['org_name']);
@@ -162,7 +188,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!ok || !mounted) return;
+    if (!ok || !_canEdit) return;
 
     try {
       final dio = ref.read(dioProvider);
@@ -176,6 +202,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
   }
 
   Future<void> _copyRequisites(Map<String, dynamic> item) async {
+    if (!_canRead) return;
     final text = _buildClipboardText(item);
     await Clipboard.setData(ClipboardData(text: text));
     _showSnackBar('Реквизиты скопированы в буфер обмена');
@@ -233,6 +260,14 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
 
   @override
   Widget build(BuildContext context) {
+    final rights = watchActionRights();
+    if (!rights.allowsAction(PermissionKey.accountRead)) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Реквизиты')),
+        body: const Center(child: Text('Нет доступа к реквизитам')),
+      );
+    }
+    final canEdit = rights.allowsAction(PermissionKey.userManagePermissions);
     final accent = AppTheme.accent(context);
     final width = MediaQuery.sizeOf(context).width;
     final isWideAppBar = width >= 800;
@@ -264,7 +299,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
             onPressed: _isLoading ? null : _load,
           ),
           const SizedBox(width: 8),
-          if (isWideAppBar)
+          if (canEdit && isWideAppBar)
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: FilledButton.icon(
@@ -281,7 +316,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
                 ),
               ),
             )
-          else
+          else if (canEdit)
             Padding(
               padding: const EdgeInsets.only(right: 10),
               child: IosCircleIconButton(
@@ -340,10 +375,11 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
               icon: Icons.account_balance_rounded,
               iconColor: accent,
               title: 'Нет реквизитов',
-              subtitle:
-                  'Добавьте банковские реквизиты организации для формирования квитанций и документов',
+              subtitle: _canEdit
+                  ? 'Добавьте банковские реквизиты для квитанций и документов'
+                  : 'Реквизиты организации ещё не добавлены',
               subtitleColor: secondaryColor,
-              action: FilledButton.icon(
+              action: !_canEdit ? null : FilledButton.icon(
                 onPressed: () => _openForm(null),
                 icon: const Icon(Icons.add_rounded, size: 18),
                 label: const Text(
@@ -498,7 +534,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
 
     return IosGlassCard(
       tintColor: isDefault ? green : null,
-      onTap: () => _openForm(item),
+      onTap: _canEdit ? () => _openForm(item) : null,
       padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -556,7 +592,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
                   if (action == 'delete') _delete(item);
                 },
                 itemBuilder: (_) => [
-                  const PopupMenuItem(
+                  if (_canEdit) const PopupMenuItem(
                     value: 'edit',
                     child: ListTile(
                       dense: true,
@@ -565,7 +601,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
                       title: Text('Редактировать'),
                     ),
                   ),
-                  if (!isDefault)
+                  if (_canEdit && !isDefault)
                     PopupMenuItem(
                       value: 'default',
                       child: ListTile(
@@ -584,7 +620,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
                       title: const Text('Копировать реквизиты'),
                     ),
                   ),
-                  PopupMenuItem(
+                  if (_canEdit) PopupMenuItem(
                     value: 'delete',
                     child: ListTile(
                       dense: true,
@@ -914,7 +950,8 @@ class _OrgRequisitesFormDialog extends ConsumerStatefulWidget {
 }
 
 class _OrgRequisitesFormDialogState
-    extends ConsumerState<_OrgRequisitesFormDialog> {
+    extends ConsumerState<_OrgRequisitesFormDialog>
+    with SessionActionGuard<_OrgRequisitesFormDialog> {
   final _formKey = GlobalKey<FormState>();
 
   late final TextEditingController _orgNameCtrl;
@@ -1121,7 +1158,11 @@ class _OrgRequisitesFormDialogState
   }
 
   Future<void> _submit() async {
-    if (_isSaving) return;
+    if (_isSaving ||
+        !mayAct(PermissionKey.accountRead) ||
+        !mayAct(PermissionKey.userManagePermissions)) {
+      return;
+    }
     if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
     final valid = _formKey.currentState?.validate() ?? false;
     if (!valid) return;
@@ -1307,6 +1348,20 @@ class _OrgRequisitesFormDialogState
 
   @override
   Widget build(BuildContext context) {
+    final rights = watchActionRights();
+    if (!rights.allowsAction(PermissionKey.accountRead) ||
+        !rights.allowsAction(PermissionKey.userManagePermissions)) {
+      return AlertDialog(
+        title: const Text('Доступ изменился'),
+        content: const Text('Вы больше не можете изменять реквизиты.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      );
+    }
     final cs = Theme.of(context).colorScheme;
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
