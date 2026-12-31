@@ -12,6 +12,7 @@ import '../database/offline_identity.dart';
 import '../utils/platform_info.dart';
 import '../utils/network_errors.dart';
 import 'queue_authorization.dart';
+import 'request_priority.dart';
 import 'realtime_cursor.dart'
     if (dart.library.js_interop) 'realtime_cursor_web.dart';
 import 'tenant_service.dart';
@@ -145,8 +146,9 @@ class RealtimeTransport {
   bool get _current => _matches(_org, _uid);
   bool get replayActive => _resumed && _current && (!_headSupported || _confirmed) && !_replayFailed &&
       diagnostics.phase != ReplayPhase.invalidPage && diagnostics.phase != ReplayPhase.retrying;
-  bool canRoute(Uri uri) =>
-      _rpc && _current && _origin == uri.origin && _pending.length < 16;
+  // Four of the server's sixteen RPC slots must remain available for writes.
+  bool canRoute(Uri uri, {bool command = false}) =>
+      _rpc && _current && _origin == uri.origin && _pending.length < (command ? 16 : 12);
 
   void bind(ApplyChanges apply, {PriorityRefresh? onPriority}) {
     _apply = apply;
@@ -613,9 +615,14 @@ class RealtimeTransport {
 /// Uses Dio's already transformed bytes. This keeps authentication, retry,
 /// offline cache, JSON decoding and optimistic concurrency in the same pipeline.
 class RealtimeAdapter implements HttpClientAdapter {
-  RealtimeAdapter(this._http, this._socket);
+  RealtimeAdapter(this._http, this._socket, {RequestPriority? priority, this.sessionKey})
+      : _priority = priority ?? RequestPriority(), _ownsPriority = priority == null;
   final HttpClientAdapter _http;
   final RealtimeTransport _socket;
+  final RequestPriority _priority;
+  final bool _ownsPriority;
+  final Object? Function(RequestOptions options)? sessionKey;
+  bool _closed = false;
   static const _limit = 1024 * 1024;
   static const _headers = {
     'authorization',
@@ -635,6 +642,26 @@ class RealtimeAdapter implements HttpClientAdapter {
     RequestOptions options,
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
+  ) {
+    final owner = sessionKey?.call(options);
+    void checkSession() {
+      if (_closed || sessionKey != null && (owner == null || owner != sessionKey!(options))) {
+        throw DioException.requestCancelled(
+          requestOptions: options, reason: 'Сессия изменилась', stackTrace: StackTrace.current,
+        );
+      }
+      ensureDeliveryCurrent(options);
+    }
+
+    return _priority.send(options, cancelFuture, () =>
+        _dispatch(options, requestStream, cancelFuture, checkSession));
+  }
+
+  Future<ResponseBody> _dispatch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+    void Function() checkSession,
   ) async {
     final uri = options.uri;
     final query = options.method == 'GET';
@@ -643,11 +670,11 @@ class RealtimeAdapter implements HttpClientAdapter {
     final length = int.tryParse('${headers['content-length']}');
     Future<ResponseBody> http() {
       // Включая переход с WS после явного отказа до выполнения команды.
-      ensureDeliveryCurrent(options);
+      checkSession();
       return _http.fetch(options, requestStream, cancelFuture);
     }
     if (options.extra[httpOnlyExtraKey] == true ||
-        !_socket.canRoute(uri) ||
+        !_socket.canRoute(uri, command: !query) ||
         !uri.path.startsWith('/api/v1/') ||
         uri.path.startsWith('/api/v1/auth/') ||
         uri.path.contains('/password') ||
@@ -689,7 +716,10 @@ class RealtimeAdapter implements HttpClientAdapter {
         throw options.cancelToken!.cancelError!;
       }
       // Чтение requestStream могло пережить разрешение на отправку.
-      ensureDeliveryCurrent(options);
+      checkSession();
+      // Reading the request stream can yield to another command. Only
+      // before dispatch is it safe to fall back using the buffered bytes.
+      if (!query && !_socket.canRoute(uri, command: true)) return http();
       if (!query) options.extra[wsCommandSentKey] = true;
       final frame = await _socket.request(
         {
@@ -752,5 +782,9 @@ class RealtimeAdapter implements HttpClientAdapter {
   }
 
   @override
-  void close({bool force = false}) => _http.close(force: force);
+  void close({bool force = false}) {
+    _closed = true;
+    if (_ownsPriority) _priority.dispose();
+    _http.close(force: force);
+  }
 }
