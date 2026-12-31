@@ -548,9 +548,9 @@ void main() {
     // observed provider subscribes to a second asynchronous database query.
     Future<void> settleDatabase(bool Function() ready) async {
       for (var frame = 0; frame < 50 && !ready(); frame++) {
-        await tester.runAsync(() async {
-          await db.select(db.syncMetadata).get();
-        });
+        // A real query here can queue behind a read whose completion is in
+        // the fake frame queue. Yield to Drift without blocking the next pump.
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump(const Duration(milliseconds: 16));
       }
       await tester.pumpAndSettle();
