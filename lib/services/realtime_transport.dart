@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../database/offline_identity.dart';
 import '../utils/platform_info.dart';
 import '../utils/network_errors.dart';
 import 'queue_authorization.dart';
@@ -32,6 +33,7 @@ typedef ApplyChanges =
 final realtimeTransportProvider = Provider<RealtimeTransport>((ref) {
   final transport = RealtimeTransport(
     () => TenantService.currentOrganizationId,
+    currentUser: () => ref.read(offlineIdentityProvider).user,
   );
   ref.onDispose(transport.detach);
   return transport;
@@ -99,8 +101,9 @@ class ReplayDiagnostics extends ChangeNotifier {
 /// One negotiated socket shared with Dio. A session owns its requests and cursor.
 /// Legacy servers ignore hello and continue to use the original HTTP adapter.
 class RealtimeTransport {
-  RealtimeTransport(this._currentOrg);
+  RealtimeTransport(this._currentOrg, {int? Function()? currentUser}) : _currentUser = currentUser;
   final int? Function() _currentOrg;
+  final int? Function()? _currentUser;
   final diagnostics = ReplayDiagnostics();
   final _pending = <String, Completer<Frame>>{};
   void Function(Frame)? _send;
@@ -113,6 +116,12 @@ class RealtimeTransport {
   bool _rpc = false;
   bool _replay = false;
   bool _resumed = false;
+  bool _headSupported = false;
+  bool _confirmed = false;
+  bool _waitingForHead = false;
+  int _missedHeads = 0;
+  int _quietBeats = 0;
+  bool _retryHello = true;
   bool _busy = false;
   bool _replayFailed = false;
   Timer? _retry;
@@ -121,26 +130,67 @@ class RealtimeTransport {
   String _epoch = '';
   int _after = 0;
 
-  bool get _current => _org != null && _org == _currentOrg();
-  bool get replayActive => _resumed && _current && !_replayFailed &&
+  bool _matches(int? org, int? user) => org != null && org == _currentOrg() &&
+      user != null && (_currentUser == null || user == _currentUser());
+  bool get _current => _matches(_org, _uid);
+  bool get replayActive => _resumed && _current && (!_headSupported || _confirmed) && !_replayFailed &&
       diagnostics.phase != ReplayPhase.invalidPage && diagnostics.phase != ReplayPhase.retrying;
   bool canRoute(Uri uri) =>
       _rpc && _current && _origin == uri.origin && _pending.length < 16;
 
   void bind(ApplyChanges apply) {
     _apply = apply;
-    resume();
+    if (_replay) unawaited(resume());
   }
 
   void open(String url, void Function(Frame) send) {
     detach();
     _origin = Uri.parse(url).origin;
     _send = send;
-    send({
+    _hello();
+  }
+
+  void _hello() {
+    _send!({
       'type': 'hello',
       'v': 3,
       'platform': AppPlatform.isWeb ? 'web' : AppPlatform.operatingSystem,
     });
+  }
+
+  // TCP и ping/pong могут пережить потерю подписки на сервере.
+  // Используем существующий heartbeat (15 с). На живом тихом канале
+  // сверяем позицию раз в минуту. Пока клиент применяет страницу, не
+  // переоткрываем подписку и не отменяем действующую паузу после ошибки.
+  void checkSubscription({void Function()? onStalled}) {
+    if (_send == null || _apply == null || _busy || _retry != null ||
+        _currentOrg() == null || (_uid != null && !_current)) {
+      return;
+    }
+    _quietBeats++;
+    if (!_replay) {
+      if (_retryHello || _quietBeats >= 4) {
+        _retryHello = false;
+        _quietBeats = 0;
+        _hello();
+      }
+      return;
+    }
+    final behind = diagnostics.phase == ReplayPhase.catchingUp;
+    if (_headSupported && (_waitingForHead || behind)) {
+      _confirmed = false;
+      _missedHeads++;
+      // Only a peer that explicitly promised confirmations may cause a
+      // reconnect. Keep legacy sockets and in-flight RPCs intact.
+      if (_missedHeads >= 3 && onStalled != null && _pending.isEmpty) {
+        onStalled();
+        return;
+      }
+      if (_missedHeads > 2 && _quietBeats < 4) return;
+    }
+    if (!_resumed || _waitingForHead || behind || _quietBeats >= 4) {
+      unawaited(resume());
+    }
   }
 
   void switchOrganization() {
@@ -155,6 +205,10 @@ class RealtimeTransport {
     _send = null;
     _origin = null;
     _rpc = _replay = _resumed = _busy = _replayFailed = false;
+    _headSupported = _confirmed = _waitingForHead = false;
+    _missedHeads = 0;
+    _quietBeats = 0;
+    _retryHello = true;
     _epoch = '';
     _after = 0;
     _org = _uid = null;
@@ -174,7 +228,13 @@ class RealtimeTransport {
       case 'ready':
         final org = frame['organization_id'];
         final user = frame['user_id'];
-        if (org is int && user is int && user > 0 && _uid == null) {
+        if (org is int && user is int && user > 0 && !_replay) {
+          // A delayed reply for a different tenant must not lock out the
+          // next valid ready, select a cursor or enable RPC for that user.
+          if (!_matches(org, user) || (_uid != null && !_current)) {
+            if (_uid == null) diagnostics._report(ReplayPhase.wrongOrganization);
+            return true;
+          }
           _org = org;
           _uid = user;
           _device = AppPlatform.isWeb
@@ -182,12 +242,39 @@ class RealtimeTransport {
               : frame['device_id']?.toString() ?? 'local';
           _rpc = frame['rpc'] == true;
           _replay = frame['replay'] == true;
-          if (!_current) {
-            diagnostics._report(ReplayPhase.wrongOrganization);
-          } else if (!_replay) {
+          _headSupported = frame['head_supported'] == true;
+          if (!_replay) {
             diagnostics._report(ReplayPhase.disabled);
+          } else {
+            unawaited(resume());
           }
-          resume();
+        }
+      case 'subscribed':
+        final epoch = frame['epoch'];
+        final head = frame['head'];
+        if (_headSupported && _resumed && _current && _waitingForHead &&
+            frame['organization_id'] == _org && frame['user_id'] == _uid &&
+            epoch is String && epoch.length <= 32 && head is int && head >= 0) {
+          // A head is not an applied page. Only the local commit below
+          // can move the durable cursor or acknowledge a change.
+          _waitingForHead = false;
+          _confirmed = true;
+          // On first use the server may already have allocated an epoch
+          // for an empty journal. It sends no page in that case.
+          final caughtUp = head == _after && (epoch == _epoch || _epoch.isEmpty && head == 0);
+          if (caughtUp) {
+            _missedHeads = 0;
+            // A previous ACK may have failed after the durable write.
+            // A matching head confirms the already saved position.
+            if (!_busy && diagnostics.issue == ReplayIssue.acknowledge) {
+              _cancelRetry();
+              _replayFailed = false;
+            }
+          }
+          _quietBeats = 0;
+          if (!_busy && !_replayFailed) {
+            diagnostics._report(caughtUp ? ReplayPhase.subscribed : ReplayPhase.catchingUp);
+          }
         }
       case 'result':
         final pending = _pending.remove(frame['request_id']);
@@ -240,7 +327,12 @@ class RealtimeTransport {
   }
 
   Future<void> resume() async {
-    if (!_current || !_replay || _busy || _apply == null) return;
+    if (_send == null || _busy || _apply == null) return;
+    if (!_replay) {
+      if (_currentOrg() != null && (_uid == null || _current)) _hello();
+      return;
+    }
+    if (!_current) return;
     // A foreground resume supersedes the pending timer, without resetting
     // backoff until a page has actually committed.
     _retry?.cancel();
@@ -275,7 +367,8 @@ class RealtimeTransport {
         diagnostics._retries++;
         diagnostics._report(ReplayPhase.retrying, diagnostics.issue);
       } else {
-        diagnostics._report(ReplayPhase.subscribed);
+        diagnostics._report(_headSupported && !_confirmed
+            ? ReplayPhase.waiting : ReplayPhase.subscribed);
       }
     } catch (_) {
       if (generation == _generation) {
@@ -288,12 +381,15 @@ class RealtimeTransport {
   }
 
   void _sendResume() {
+    _waitingForHead = _headSupported;
+    _quietBeats = 0;
     _send!({
       'type': 'resume',
       'v': 3,
       'epoch': _epoch,
       'after': _after,
       'include_cursor': true,
+      if (_headSupported) 'include_head': true,
     });
   }
 
@@ -305,6 +401,10 @@ class RealtimeTransport {
       'applied_through': _after,
     });
     diagnostics._acknowledged++;
+    _missedHeads = 0;
+    _confirmed = true;
+    _waitingForHead = false;
+    _quietBeats = 0;
   }
 
   Future<void> _consume(Frame frame, int generation) async {
