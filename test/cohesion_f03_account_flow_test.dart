@@ -10,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
+import 'package:teploservice_flutter/models/location_models.dart'
+    show AccountCreate;
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
@@ -646,6 +648,113 @@ void main() {
       isEmpty,
     );
   });
+
+  for (final event in [RealtimeAction.create, RealtimeAction.reload]) {
+    testWidgets('F03 ЛС УО остаётся одной карточкой при раннем ${event.name}', (
+      t,
+    ) async {
+      const echoed = {
+        'id': 321,
+        'location_id': 10,
+        'account_number': '777',
+        'area': 48.5,
+        'gis_account_type': 'ЛС УО',
+        'updated_at': _version,
+      };
+      flow.api.on('POST', _path, (_) => const FakeReply(201, echoed));
+      final temp = await flow.accounts.create(
+        AccountCreate(
+          locationId: 10,
+          accountNumber: '777',
+          area: 48.5,
+          gisAccountType: 'ЛС УО',
+        ),
+      );
+      await flow.show(t, const AccountsListScreen(locationId: 10));
+      final sent = flow.worker.syncNow();
+      await t.pumpAndSettle();
+      expect(
+        (await flow.repo.accountChanges(temp).get()).single.syncStatus,
+        'syncing',
+      );
+      expect(find.byKey(ValueKey('acc_$temp')), findsOneWidget);
+      flow.api.visible = echoed;
+      flow.event(echoed, action: event);
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 5));
+      await t.pumpAndSettle();
+      expect(find.text('Найдено: 1 из 1'), findsOneWidget);
+      expect(find.byKey(ValueKey('acc_$temp')), findsOneWidget);
+      expect(find.byKey(const ValueKey('acc_321')), findsNothing);
+      expect(await flow.accounts.resolveId(temp), temp);
+      expect(await flow.store.getRecord('account', '$temp'), isNotNull);
+      flow.api.release.complete();
+      await t.pumpAndSettle();
+      expect(await sent, 1);
+      expect(await flow.accounts.resolveId(temp), 321);
+      expect(find.byKey(ValueKey('acc_$temp')), findsNothing);
+      expect(find.byKey(const ValueKey('acc_321')), findsOneWidget);
+      expect(find.text('Найдено: 1 из 1'), findsOneWidget);
+      expect(flow.api.writes.map((r) => r.method), ['POST']);
+      await _dispose(t);
+    });
+  }
+
+  for (final outcome in ['conflict', 'pending', 'timeout', 'other-id']) {
+    testWidgets('F03 ранний ответ не задерживает другие ЛС, исход $outcome', (
+      t,
+    ) async {
+      final temp = await flow.accounts.create(
+        AccountCreate(locationId: 10, accountNumber: '777', area: 48.5),
+      );
+      final pending = (await flow.repo.getPendingChanges()).single;
+      final sending = (await flow.repo.claimPending(
+        pending.id,
+        DateTime.utc(2026, 2),
+      ))!;
+      await flow.show(t, const AccountsListScreen(locationId: 10));
+      flow.event(_row, action: RealtimeAction.create);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('acc_321')), findsNothing);
+      flow.ref
+          .read(realtimeEventBusProvider)
+          .publish(
+            RealtimeDomainEvent(
+              entityType: 'account',
+              action: RealtimeAction.create,
+              rawAction: 'create',
+              entityId: '722',
+              entityIdInt: 722,
+              entityData: {..._row, 'id': 722, 'account_number': '778'},
+              receivedAt: DateTime.utc(2026, 2, 2),
+            ),
+          );
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('acc_722')), findsOneWidget);
+      expect(find.byKey(ValueKey('acc_$temp')), findsOneWidget);
+      expect(find.byKey(const ValueKey('acc_321')), findsNothing);
+      expect(find.text('Найдено: 2 из 2'), findsOneWidget);
+      if (outcome == 'timeout') {
+        await t.pump(const Duration(seconds: 9));
+      } else if (outcome == 'other-id') {
+        await flow.accounts.accept(sending, {..._row, 'id': 999});
+      } else {
+        await flow.repo.updatePendingStatus(sending.id, outcome);
+      }
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('acc_321')), findsOneWidget);
+      expect(find.byKey(const ValueKey('acc_722')), findsOneWidget);
+      expect(
+        find.byKey(ValueKey('acc_${outcome == 'other-id' ? 999 : temp}')),
+        findsOneWidget,
+      );
+      expect(find.text('Найдено: 3 из 3'), findsOneWidget);
+      if (outcome == 'conflict') {
+        expect(find.byKey(Key('account_conflict_$temp')), findsOneWidget);
+      }
+      await _dispose(t);
+    });
+  }
 
   for (final claimed in [false, true]) {
     testWidgets(
