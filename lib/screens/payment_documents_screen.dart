@@ -966,22 +966,25 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       },
       readsFromServer: true,
       onEvents: (events) {
+        // В этот момент новое состояние ещё может не попасть в Drift.
+        // Не позволяем старой локальной странице заменить ответ по WS.
+        final committed = events.any((e) => e.isBulkReload) && !ref.read(isOfflineProvider);
         if (events.any((e) =>
             e.isBulkReload ||
             e.entityType == 'saved_location' ||
             (e.entityType == 'payment_document' &&
                 (e.action == RealtimeAction.create ||
                     e.action == RealtimeAction.delete)))) {
-          _loadPeriods();
+          _loadPeriods(committed: committed);
           if (events.any((e) => e.isBulkReload || e.entityType == 'saved_location')) {
             _loadLocations();
           }
         }
         if (_tryPatchDocumentsInPlace(events)) {
-          _loadStatistics();
+          _loadStatistics(committed: committed);
           return;
         }
-        _loadDocuments(preserveScroll: true);
+        _loadDocuments(preserveScroll: true, committed: committed);
       },
     );
   }
@@ -1011,11 +1014,17 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         maxDebt: _maxDebt,
       );
 
-  Future<void> _loadPeriods() async {
+  Options _readOptions(bool committed, {Duration? timeout}) => Options(
+    receiveTimeout: timeout,
+    extra: committed ? const {offlineBypassExtraKey: true} : null,
+  );
+
+  Future<void> _loadPeriods({bool committed = false}) async {
     final request = ++_periodsRequest;
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/periods',
+          options: _readOptions(committed),
           queryParameters: {if (widget.accountId != null) 'account_id': widget.accountId});
       if (!mounted || request != _periodsRequest) return;
       if (response.statusCode == 200 && response.data is List && mounted) {
@@ -1037,11 +1046,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
   }
 
-  Future<void> _loadStatistics() async {
+  Future<void> _loadStatistics({bool committed = false}) async {
     final request = ++_statisticsRequest;
     try {
       final dio = ref.read(dioProvider);
-      final response = await dio.get('/payment-documents/statistics', queryParameters: _buildQueryParams());
+      final response = await dio.get('/payment-documents/statistics',
+          options: _readOptions(committed), queryParameters: _buildQueryParams());
       if (!mounted || request != _statisticsRequest) return;
       if (response.statusCode == 200 && response.data is Map) {
         if (mounted) {
@@ -1053,7 +1063,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
   }
 
-  Future<void> _loadDocuments({bool preserveScroll = false}) async {
+  Future<void> _loadDocuments({bool preserveScroll = false, bool committed = false}) async {
     _searchDebounce?.cancel();
     final requestId = ++_loadRequestId;
     _windowLoading = true;
@@ -1088,7 +1098,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final response = await dio.get(
         '/payment-documents/',
         queryParameters: params,
-        options: Options(receiveTimeout: const Duration(minutes: 5)),
+        options: _readOptions(committed, timeout: const Duration(minutes: 5)),
       );
 
       if (!mounted || requestId != _loadRequestId) return;
@@ -1157,7 +1167,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
     if (mounted && requestId == _loadRequestId) {
       _windowLoading = false;
-      _loadStatistics();
+      _loadStatistics(committed: committed);
     }
   }
 
