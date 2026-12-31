@@ -2,7 +2,9 @@ import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/api_models.dart' show APIUserResponse;
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
@@ -14,6 +16,7 @@ import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/user_cache_service.dart';
 import 'package:teploservice_flutter/services/write_receipt.dart';
 
 import 'fake_adapter.dart';
@@ -89,6 +92,25 @@ void main() {
     container.dispose();
     dio.close();
     await db.close();
+  });
+
+  test('Загрузка каталога не использует оставшийся профиль другого сотрудника или организации', () async {
+    SharedPreferences.setMockInitialValues({});
+    addTearDown(UserCacheService.clear);
+    await UserCacheService.saveUser(APIUserResponse.fromJson({
+      'id': 4,
+      'organization_id': 7,
+      'username': 'office',
+      'email': 'office@example.invalid',
+      'role': 'OFFICE_WORKER',
+      'is_active': true,
+      'created_at': '2026-01-01T00:00:00Z',
+    }));
+    APIUserResponse? profile(int user, int org) =>
+        cachedOfflineUser((org: org, user: user, folder: 'fixture', suffix: '_fixture'));
+    expect(profile(4, 7)?.id, 4);
+    expect(profile(5, 7), isNull);
+    expect(profile(4, 8), isNull);
   });
 
   test('До загрузки прав и с одним чтением нет удаления, слияния и записей в очереди', () async {
