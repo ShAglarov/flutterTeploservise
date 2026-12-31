@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'request_trace.dart';
+import 'request_priority.dart';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
@@ -69,7 +70,7 @@ final dioProvider = Provider<Dio>((ref) {
       ref.read(permissionStateProvider),
     ),
     revalidate: (request) async {
-      if (ref.mounted) await dio.fetch<dynamic>(request);
+      if (ref.mounted) await runBackgroundReads(() => dio.fetch<dynamic>(request));
     },
     isUncertain: () => ref.mounted && ref.read(serverReachabilityProvider) != ServerReachability.reachable,
     canRead: (path) {
@@ -196,6 +197,16 @@ final dioProvider = Provider<Dio>((ref) {
 
   dio.httpClientAdapter = RealtimeAdapter(
     dio.httpClientAdapter, ref.watch(realtimeTransportProvider),
+    priority: ref.watch(requestPriorityProvider),
+    // A background page can wait after AuthInterceptor attached credentials.
+    // Never dispatch it for another server, login or selected organization.
+    sessionKey: (options) {
+      if (!currentServer() ||
+          options.extra[AuthInterceptor._generationKey] != refreshCoordinator.generation) {
+        return null;
+      }
+      return (refreshCoordinator.generation, TenantService.sessionGeneration, ref.read(offlineIdentityProvider));
+    },
   );
   return dio;
 });
