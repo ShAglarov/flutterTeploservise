@@ -253,7 +253,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
             return;
           }
         }
-        _loadAccounts(silent: true);
+        _loadAccounts(silent: true, committed: events.any((e) => e.isBulkReload));
       },
     );
   }
@@ -399,6 +399,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   Future<void> _loadAccounts({
     bool silent = false,
     bool append = false,
+    bool committed = false,
     Response<dynamic>? fresh,
     int? firstRequest,
   }) async {
@@ -438,10 +439,14 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         // Preserve the full selection window for bulk actions. Queries in
         // a large directory fetch shorter pages as the user refines them.
         final limit = _largeList && query.isNotEmpty ? 500 : _pageSize;
-        if (!append && fresh == null && !(_largeList && query.isNotEmpty)) {
+        // WS сообщает о коммите до записи в Drift. Пропускаем чтение
+        // старого снимка, сохраняя новый ответ и объединяя локальные правки.
+        final fromServer = committed && !ref.read(isOfflineProvider);
+        if (!fromServer && !append && fresh == null && !(_largeList && query.isNotEmpty)) {
           _revalidation = refresh = ListRevalidation();
         }
-        final response = fresh ?? await dio.get('/accounts/', options: refresh?.options(), queryParameters: {
+        final options = fromServer ? Options(extra: const {offlineBypassExtraKey: true}) : refresh?.options();
+        final response = fresh ?? await dio.get('/accounts/', options: options, queryParameters: {
           if (append) 'skip': _pageOffset,
           'limit': limit,
           if (widget.locationId != null) 'location_id': widget.locationId,
@@ -454,11 +459,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
           final firstPage = !_largeList;
           _largeList = rawList.length >= _pageSize;
           if (fresh == null && firstPage && _largeList && _searchController.text.trim().isNotEmpty) {
-            return _loadAccounts(silent: silent);
+            return _loadAccounts(silent: silent, committed: committed);
           }
         }
         if (!append && _largeList && _onlyGisCandidates) {
-          return _loadAccounts(silent: silent);
+          return _loadAccounts(silent: silent, committed: committed);
         }
         final page = rawList
             .whereType<Map>()
