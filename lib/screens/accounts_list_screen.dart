@@ -80,6 +80,12 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   StreamSubscription<Set<int>>? _localChanges;
   int _entrancesRequest = 0;
   bool _refreshing = false;
+  // null — изменений нет. true — хотя бы одно событие требует чтения
+  // с сервера, даже если его локальная проекция пока не готова.
+  bool? _queuedAccounts;
+  final _session = TenantService.sessionGeneration;
+  bool _readRevoked = false;
+  bool get _readerActive => mounted && !_readRevoked && _session == TenantService.sessionGeneration;
   static const _pageSize = 10000;
   bool _largeList = false;
   bool _hasMore = false;
@@ -112,10 +118,34 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   @override
   void initState() {
     super.initState();
+    ref.listenManual(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.accountRead)),
+        (previous, allowed) {
+      if (!allowed) {
+        ++_accountsRequest;
+        ++_entrancesRequest;
+        _queuedAccounts = null;
+        _serverSearchDebounce?.cancel();
+        _revalidation?.cancel();
+        _clearEarlyAccount();
+        _refreshing = false;
+        _changedIds.clear();
+        _pageIds.clear();
+        setState(() {
+          _readRevoked = true;
+          _showRows([]);
+          _locationName = '';
+        });
+      } else if (_readRevoked) {
+        _readRevoked = false;
+        _loadAccounts();
+        _loadEntrances();
+      }
+    });
     ref.listenManual(offlineAccountsProvider, (previous, next) {
       _localChanges?.cancel();
       if (previous != null) {
         ++_accountsRequest;
+        _queuedAccounts = null;
         _clearEarlyAccount();
         _revalidation?.cancel();
         _changedIds.clear();
@@ -129,7 +159,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         _loadAccounts();
       }
       _localChanges = next.watchChanges().listen((ids) {
-        if (!mounted || !identical(next, ref.read(offlineAccountsProvider)) || ids.isEmpty) return;
+        if (!_readerActive || !identical(next, ref.read(offlineAccountsProvider)) || ids.isEmpty) return;
         _changedIds.addAll(ids);
         ++_revision;
         if (!_refreshing) _applyLocalChanges();
@@ -164,7 +194,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       (prev, next) {
         final act = next.value;
         if (act != null && !act.isSyncing && act.lastSentCount > 0 && mounted) {
-          _loadAccounts(silent: true);
+          _refreshAccounts();
         }
       },
     );
@@ -179,6 +209,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       },
       readsFromServer: true,
       onEvents: (events) {
+        if (!_readerActive) return;
         _revalidation?.cancel();
         if (events.any((e) => e.matchesEntity('gis_entrance'))) {
           _loadEntrances();
@@ -258,7 +289,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
             return;
           }
         }
-        _loadAccounts(silent: true, committed: events.any((e) => e.isBulkReload));
+        _refreshAccounts(committed: events.any((e) => e.isBulkReload));
       },
     );
   }
@@ -278,6 +309,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   /// Подъезды дома. Ошибку глушим: без списка поле массовой правки
   /// остаётся обычным вводом.
   Future<void> _loadEntrances() async {
+    if (!_readerActive) return;
     final request = ++_entrancesRequest;
     final locId = widget.locationId;
     if (locId == null) return;
@@ -436,13 +468,36 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     if (_selected.isEmpty) _selectMode = false;
   }
 
+  // События не вытесняют ещё не показанную страницу. При смене фильтра
+  // пользователь по-прежнему немедленно начинает независимую загрузку.
+  void _refreshAccounts({bool committed = false}) {
+    if (!_readerActive) return;
+    if (_refreshing) {
+      _queuedAccounts = committed || _queuedAccounts == true;
+    } else {
+      _loadAccounts(silent: true, committed: committed);
+    }
+  }
+
+  void _completeAccounts(int request, {bool checkLocal = false}) {
+    if (!_readerActive || request != _accountsRequest) return;
+    _refreshing = false;
+    final queued = _queuedAccounts;
+    _queuedAccounts = null;
+    if (queued != null) {
+      _loadAccounts(silent: true, committed: queued);
+    } else if (checkLocal && _changedIds.isNotEmpty) {
+      _applyLocalChanges();
+    }
+  }
+
   Future<void> _applyLocalChanges({List<Map<String, dynamic>>? patched}) async {
     final request = patched == null ? _accountsRequest : ++_accountsRequest;
     if (patched != null) _revalidation?.cancel();
     _refreshing = true;
     try {
       final data = await _merged(patched ?? _sourceRows, request);
-      if (!mounted || request != _accountsRequest || data == null) return;
+      if (!_readerActive || request != _accountsRequest || data == null) return;
       setState(() => _showRows(data));
       _filterAccounts(triggerServer: false);
     } catch (error) {
@@ -450,7 +505,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         _toast(ErrorMessageMapper.map(error), AppTheme.red(context));
       }
     } finally {
-      if (request == _accountsRequest) _refreshing = false;
+      _completeAccounts(request);
     }
   }
 
@@ -462,7 +517,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     int? firstRequest,
   }) async {
     if (append && (_isLoadingMore || _isLoading || !_hasMore || _serverSearchDebounce?.isActive == true)) return;
-    if (!mounted || firstRequest != null && firstRequest != _accountsRequest) return;
+    if (!_readerActive || firstRequest != null && firstRequest != _accountsRequest) return;
+    if (!append && fresh == null) {
+      committed = committed || _queuedAccounts == true;
+      _queuedAccounts = null;
+    }
     _revalidation?.cancel();
     _revalidation = null;
     final request = ++_accountsRequest;
@@ -544,7 +603,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
       }
       final data = await _merged(rawRows, request);
-      if (!mounted || request != _accountsRequest || data == null) return;
+      if (!_readerActive || request != _accountsRequest || data == null) return;
       setState(() {
         if (widget.locationId != null && data.isNotEmpty) {
           _locationName = data.first['location_name']?.toString() ?? data.first['address']?.toString() ?? '';
@@ -575,10 +634,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         _isLoadingMore = false;
       });
     } finally {
-      if (request == _accountsRequest) {
-        _refreshing = false;
-        if (mounted && _changedIds.isNotEmpty) _applyLocalChanges();
-      }
+      _completeAccounts(request, checkLocal: true);
     }
   }
 
@@ -951,6 +1007,9 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (!_readerActive) {
+      return Scaffold(appBar: AppBar(), body: const Center(child: Text('Нет доступа к лицевым счетам')));
+    }
     final visible = _visibleAccounts;
     final visibleIds = visible
         .map((a) => a['id'] as int?)
