@@ -43,7 +43,12 @@ class _Permissions extends PermissionStateNotifier {
   @override
   PermissionSnapshot build() => PermissionSnapshot(
     isLoaded: true,
-    permissions: {PermissionKey.savedLocationUpdate: canUpdate},
+    permissions: {
+      PermissionKey.savedLocationRead: true,
+      PermissionKey.savedLocationUpdate: canUpdate,
+      PermissionKey.savedLocationDelete: true,
+      PermissionKey.savedLocationCreate: true,
+    },
   );
 }
 

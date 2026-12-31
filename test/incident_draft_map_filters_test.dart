@@ -50,7 +50,10 @@ class _NoopUnreadCounts extends UnreadCountsNotifier {
 
 class _NoopPermissionNotifier extends PermissionStateNotifier {
   @override
-  PermissionSnapshot build() => const PermissionSnapshot();
+  PermissionSnapshot build() => const PermissionSnapshot(
+    isLoaded: true,
+    permissions: {'boiler_house.read': true, 'saved_location.read': true},
+  );
 }
 
 class _NoopUsersPresence extends UsersNotifier {

@@ -22,6 +22,7 @@ import 'package:teploservice_flutter/utils/heating_network_geometry.dart';
 import 'package:teploservice_flutter/widgets/house_form_dialog.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/action_rights.dart' show ActionRights;
 
 const _version = '2026-03-01T10:00:00Z';
 const _next = '2026-03-01T10:03:00Z';
@@ -67,6 +68,7 @@ class _Permissions extends PermissionStateNotifier {
     permissions: {
       PermissionKey.savedLocationCreate: true,
       PermissionKey.savedLocationUpdate: update,
+      PermissionKey.savedLocationDelete: update,
       PermissionKey.savedLocationRead: true,
     },
   );
@@ -122,6 +124,7 @@ void main() {
     WidgetTester t, {
     bool create = false,
     bool update = true,
+    ActionRights? rights,
     bool offline = false,
     OrganizationFunction mode = OrganizationFunction.uk,
     int? initialFloors,
@@ -161,7 +164,7 @@ void main() {
           locationServiceProvider.overrideWithValue(
             LocationService(dio, repo, hasRso: mode.hasRso),
           ),
-          permissionStateProvider.overrideWith(() => _Permissions(update)),
+          permissionStateProvider.overrideWith(() => rights ?? _Permissions(update)),
           currentOrganizationFunctionProvider.overrideWith(() => _Mode(mode)),
           realtimeEventBusProvider.overrideWithValue(bus),
         ],
@@ -506,9 +509,45 @@ void main() {
     await open(t, update: false);
     expect(note, findsNothing);
     expect(clear, findsNothing);
-    await t.tap(find.text('Сохранить'));
-    await t.pump();
+    expect(find.text('Сохранить'), findsNothing);
+    expect(find.text('Копировать из базы'), findsNothing);
     expect(server.calls.where((call) => call.startsWith('PUT')), isEmpty);
+  });
+
+  const edit = {PermissionKey.savedLocationRead, PermissionKey.savedLocationUpdate};
+
+  for (final offline in [false, true]) {
+    testWidgets('Старая кнопка после отзыва не отправляет PUT и не ставит в очередь, офлайн = $offline', (t) async {
+      final rights = ActionRights(edit);
+      await open(t, rights: rights, offline: offline);
+      expect(find.text('Копировать из базы'), findsNothing);
+      final save = t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Сохранить')).onPressed!;
+      rights.change({PermissionKey.savedLocationRead}, admin: true);
+      save();
+      await t.pumpAndSettle();
+      expect(find.text('Сохранить'), findsNothing);
+      expect(server.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(repo.queued, isNull);
+    });
+  }
+
+  testWidgets('После отзыва удаления обновление адреса не переходит к слиянию домов', (t) async {
+    final rights = ActionRights({...edit, PermissionKey.savedLocationDelete});
+    await open(t, rights: rights, initial: {..._house, 'id': 87, 'name': 'Мира, 87'});
+    server.on('GET', '/api/v1/locations/', (_) => const FakeReply(200, [_house]));
+    server.on('PUT', '/api/v1/locations/42', (_) {
+      rights.change(edit);
+      return const FakeReply(200, _house);
+    });
+    await tapAndWaitForHttp(t, 'Копировать из базы');
+    await t.tap(find.text('Мира, 2').last);
+    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить');
+    expect(server.requests.where((r) => r.method != 'GET'), isEmpty);
+    expect(find.textContaining('Исходный дом № 87 будет удалён'), findsOneWidget);
+    await tapAndWaitForHttp(t, 'Объединить');
+    expect(server.calls, contains('PUT /api/v1/locations/42'));
+    expect(server.calls, isNot(contains('POST /api/v1/locations/merge')));
   });
 
   testWidgets('Обновление с сервера подставляет нетронутое примечание', (

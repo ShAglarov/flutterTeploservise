@@ -17,6 +17,7 @@ import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart';
 import '../utils/offline_write.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/house_action_access.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/review_common_widgets.dart';
 import 'account_details_screen.dart';
@@ -82,6 +83,12 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   // Фильтры
   int? _selectedLocationId;
   String? _selectedLocationName;
+  late final _entryScope = ref.read(houseSessionProvider);
+  bool get _canManage => mounted && _entryScope == ref.read(houseSessionProvider) &&
+      ref.read(canManageHouseProvider);
+  bool get _canAssign => _canManage && ref.read(currentOrganizationFunctionProvider).hasRso &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.boilerHouseRead);
+
   final TextEditingController _searchCtrl = TextEditingController();
   Timer? _searchDebounce;
 
@@ -296,7 +303,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   }
 
   Future<void> _runAutoDetect() async {
-    if (_detecting) return;
+    if (_detecting || !_canManage) return;
     setState(() => _detecting = true);
     try {
       final dio = ref.read(dioProvider);
@@ -331,6 +338,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     required String name,
     required bool targetOffBalance,
   }) async {
+    if (!_canManage) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -352,7 +360,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || !_canManage) return;
 
     try {
       await ref.read(locationServiceProvider).setOffBalance(
@@ -382,6 +390,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       _toast('Для назначения котельной нужно подключение к серверу.', AppTheme.orange(context));
       return;
     }
+    if (!_canAssign) return;
     final id = (house['id'] as num).toInt();
     final name = house['name'].toString().trim();
     final autoRestore = house['off_balance_reason'] == noBoilerBalanceReason &&
@@ -393,7 +402,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
           .where((b) => b.id > 0)
           .toList()
         ..sort((a, b) => a.address.compareTo(b.address));
-      if (!mounted) return;
+      if (!mounted || !_canAssign) return;
       if (boilers.isEmpty) {
         _toast('Нет доступных котельных для привязки.', AppTheme.orange(context));
         return;
@@ -451,7 +460,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
           ),
         ),
       );
-      if (!mounted || boilerId == null) return;
+      if (!mounted || boilerId == null || !_canAssign) return;
       // Не отправлять выбор из предыдущей организации при смене сессии.
       if (!identical(service, ref.read(locationServiceProvider))) return;
       final result = await service.assignBoilerHouse(
@@ -489,6 +498,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   }
 
   Future<void> _pickHouseToMarkOffBalance() async {
+    if (!_canManage) return;
     try {
       final picked = await pickActiveHouse(context);
       if (picked != null && mounted) {
@@ -604,7 +614,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         ? orange
         : Color.lerp(orange, Colors.black, 0.36)!;
     final perms = ref.watch(permissionStateProvider);
-    final canManage = perms.hasPermission(PermissionKey.savedLocationUpdate);
+    final canManage = _entryScope == ref.watch(houseSessionProvider) &&
+        ref.watch(canManageHouseProvider);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final canAssign = canManage && perms.hasPermission(PermissionKey.boilerHouseRead);
 
