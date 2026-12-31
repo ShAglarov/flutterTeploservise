@@ -58,8 +58,13 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     subscribeRealtime(
       const {'saved_location', 'boiler_house', 'management_company'},
       readsFromServer: true,
-      window: const Duration(milliseconds: 300),
-      onEvents: (_) => setState(_reset),
+      window: const Duration(milliseconds: 90),
+      onEvents: (_) {
+        // A pending search already reads the newest page. A committed
+        // change to an open result does not need the typing delay again.
+        if (_timer?.isActive == true) return;
+        setState(() => _reset(live: true));
+      },
     );
   }
 
@@ -74,7 +79,7 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     }
   }
 
-  void _reset() {
+  void _reset({bool live = false}) {
     _timer?.cancel();
     _cancelPage();
     _request++;
@@ -84,7 +89,7 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     _error = false;
     _loading = false;
     _timer = Timer(
-      widget.query.isEmpty ? Duration.zero : const Duration(milliseconds: 300),
+      live || widget.query.isEmpty ? Duration.zero : const Duration(milliseconds: 300),
       _nextPage,
     );
   }

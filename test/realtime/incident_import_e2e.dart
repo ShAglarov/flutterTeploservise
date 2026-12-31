@@ -447,6 +447,25 @@ Future<void> _officeDirectory(
   await waitFor('Архивный дом 111', exact: true);
   expect(find.text('111'), findsNothing);
   expect(service.isConnected, isTrue);
+  // A freshly installed cache skipped this path. An existing office profile
+  // can have >100 pages of contacts to fetch before it is usable offline.
+  final cache = container.read(offlineCacheStoreProvider);
+  const directory = OfflineCollections.whatsappDirectory;
+  await cache.saveRevision(directory, {'count': 0, 'watermark': 'prior'});
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  addTearDown(() {
+    if (!release.isCompleted) release.complete();
+  });
+  container.read(dioProvider).interceptors.add(InterceptorsWrapper(
+    onRequest: (options, handler) async {
+      if (options.queryParameters['section'] == directory) {
+        if (!entered.isCompleted) entered.complete();
+        await release.future;
+      }
+      handler.next(options);
+    },
+  ));
   final beforeCreate = changes();
   final elapsed = Stopwatch()..start();
   final result = await writer.post(
@@ -470,6 +489,25 @@ Future<void> _officeDirectory(
       throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'status', 403)));
   expect(deletes, 0);
   expect((await locations.getSavedLocation(id, requireServer: true)).name, '111');
+
+  await entered.future.timeout(const Duration(seconds: 8));
+  elapsed.reset();
+  final incident = await writer.post('/incidents/', data: {
+    'title': 'Осмотр нового дома', 'affected_house_ids': [id], 'start_explicit': false,
+  });
+  final incidentId = incident.data['id'] as int;
+  final db = container.read(databaseProvider);
+  while (await (db.select(db.incidents)..where((t) => t.backendId.equals(incidentId))).getSingleOrNull() == null) {
+    if (elapsed.elapsed > const Duration(seconds: 5)) fail('Контакты заблокировали следующий инцидент');
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+  stdout.writeln('Office incident during contacts download in ${elapsed.elapsedMilliseconds} ms');
+  expect(find.text('111'), findsOneWidget);
+  release.complete();
+  for (var n = 0; await cache.countServerRecords(directory) == 0; n++) {
+    if (n > 250) fail('Фоновая загрузка справочника не завершилась');
+    await tester.pump(const Duration(milliseconds: 20));
+  }
 
   Future<void> rename(String name) async {
     await writer.put('/locations/$id', data: {'name': name, 'latitude': 42.976, 'longitude': 47.487});
@@ -499,6 +537,7 @@ Future<void> _officeDirectory(
   expect(find.text('111 корпус 3'), findsOneWidget);
   stdout.writeln('Office directory caught up in ${elapsed.elapsedMilliseconds} ms');
 
+  await writer.delete('/incidents/$incidentId');
   final beforeDelete = changes();
   elapsed.reset();
   await writer.delete('/locations/$id');
