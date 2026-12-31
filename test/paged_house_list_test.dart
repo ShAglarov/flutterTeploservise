@@ -5,8 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/house_directory_providers.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/widgets/paged_house_list.dart';
 
 class _LocationPages extends Fake implements LocationService {
@@ -46,6 +48,86 @@ class _LocationPages extends Fake implements LocationService {
 }
 
 void main() {
+  testWidgets('Серия обновлений не продлевает показ устаревших домов и не дублирует GET', (t) async {
+    final service = _LocationPages();
+    final container = ProviderContainer(
+      overrides: [
+        locationServiceProvider.overrideWithValue(service),
+        canFetchHousesProvider.overrideWithValue(true),
+      ],
+    );
+    addTearDown(container.dispose);
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                PagedHouseList(
+                  boilerHouseId: 7,
+                  query: '',
+                  keepRowsDuringRefresh: true,
+                  itemBuilder: (_, house) => ListTile(title: Text(house.name)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final bus = container.read(realtimeEventBusProvider);
+    Future<void> change() async {
+      service.blockNext = true;
+      for (var i = 0; i < 10; i++) {
+        bus.publishForRemoteReaders(RealtimeDomainEvent(
+          entityType: 'saved_location',
+          action: RealtimeAction.update,
+          rawAction: 'update',
+          entityIdInt: 1,
+          receivedAt: DateTime.now(),
+        ));
+      }
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump(Duration.zero);
+    }
+    await change();
+    await t.pump(const Duration(milliseconds: 1800));
+    expect(find.text('Дом 1'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await change();
+    expect(service.blocked.first.$1.isCancelled, isTrue);
+    service.blocked.first.$2.complete([]);
+    await t.pump();
+    expect(find.text('Дом 1'), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 1200));
+    expect(find.text('Дом 1'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    service.blocked.last.$2.complete([]);
+    await t.pumpAndSettle();
+    expect(find.text('Дома не найдены'), findsOneWidget);
+    expect(service.calls, List.filled(3, (7, 0, 0, '')));
+
+    bus.publish(RealtimeDomainEvent(
+      entityType: 'saved_location',
+      action: RealtimeAction.create,
+      rawAction: 'create',
+      receivedAt: DateTime.now(),
+    ));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pumpAndSettle();
+    expect(find.text('Дом 1'), findsOneWidget);
+    await change();
+    service.blocked.last.$2.completeError(StateError('Нет ответа'));
+    await t.pumpAndSettle();
+    expect(find.text('Дом 1'), findsNothing);
+    expect(find.text('Не удалось получить список домов.'), findsOneWidget);
+    expect(service.calls, List.filled(5, (7, 0, 0, '')));
+  });
+
   testWidgets('Пустая локальная страница заменяется при появлении сети', (
     t,
   ) async {

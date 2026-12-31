@@ -6912,6 +6912,8 @@ class MapScreenState extends ConsumerState<MapScreen>
         slivers.add(SliverPadding(
           padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 40),
           sliver: PagedHouseList(
+            key: ValueKey((ref.watch(houseSessionProvider), rights.hasPermission(PermissionKey.scopeAllObjects))),
+            keepRowsDuringRefresh: rights.hasPermission(PermissionKey.scopeAllObjects),
             boilerHouseId: hasRso ? _selectedBoilerHouse?.id : null,
             houseKind: kind,
             query: query,
