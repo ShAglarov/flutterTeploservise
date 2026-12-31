@@ -21,11 +21,13 @@ import 'package:teploservice_flutter/screens/qr_payments/decision_screen.dart';
 import 'package:teploservice_flutter/screens/qr_payments/review_screen.dart';
 import 'package:teploservice_flutter/screens/settings_screen.dart';
 import 'package:teploservice_flutter/services/action_log_service.dart';
+import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/installer_downloads.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/qr_payments_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/server_manager.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
@@ -71,6 +73,11 @@ class _Bank {
   final history = <int>[];
   int changes = 0;
   bool edited = false;
+  bool offline = false;
+  bool review = true;
+  bool hasTransfer = true;
+  int session = 1;
+  int? denial;
   Completer<void>? hold;
   late FinanceApi api;
 
@@ -92,6 +99,9 @@ class _Bank {
       case '/payment-documents/':
         return {'total': 0, 'items': []};
       case _reviews:
+        final present = hasTransfer;
+        await hold?.future;
+        if (!present) return {'items': [], 'total': 0};
         return {
           'items': [
             {
@@ -183,6 +193,16 @@ class _Bank {
       InterceptorsWrapper(
         onRequest: (r, h) async {
           final result = await _response(r);
+          if (r.path == _reviews && denial != null) {
+            h.reject(
+              DioException(
+                requestOptions: r,
+                response: Response(requestOptions: r, statusCode: denial),
+                type: DioExceptionType.badResponse,
+              ),
+            );
+            return;
+          }
           h.resolve(Response(requestOptions: r, data: result, statusCode: 200));
         },
       ),
@@ -202,8 +222,8 @@ class _Bank {
         overrides: [
           dioProvider.overrideWithValue(dio),
           financeApiProvider.overrideWithValue(api),
-          isOfflineProvider.overrideWithValue(false),
-          tenantSessionProvider.overrideWithValue(1),
+          isOfflineProvider.overrideWith((_) => offline),
+          tenantSessionProvider.overrideWith((_) => session),
           currentOrganizationProvider.overrideWithBuild((_, _) => 1),
           currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
           permissionStateProvider.overrideWithBuild(
@@ -212,7 +232,7 @@ class _Bank {
               permissions: {
                 'account.read': true,
                 'account.create': true,
-                'qr_payments.reconcile': true,
+                'qr_payments.reconcile': review,
                 'finance.read': reconcile,
                 'finance.reconcile': reconcile,
                 'finance.post': reconcile,
@@ -272,6 +292,24 @@ class _Bank {
   void signal() => financeSyncFor(api)!.changed();
 }
 
+void _hint(
+  ProviderContainer scope, {
+  String type = 'qr_payment_review',
+  int org = 1,
+}) {
+  scope
+      .read(realtimeEventBusProvider)
+      .publishForRemoteReaders(
+        RealtimeDomainEvent(
+          entityType: type,
+          action: RealtimeAction.reload,
+          rawAction: 'reload',
+          organizationId: org,
+          receivedAt: DateTime.utc(2026, 12, 1),
+        ),
+      );
+}
+
 Future<void> _tap(WidgetTester t, Finder target) async {
   if (!target.tryEvaluate()) {
     await t.scrollUntilVisible(
@@ -304,13 +342,192 @@ Future<void> _holdRefresh(WidgetTester t, _Bank bank) async {
   expect(bank.history, [0, 50, 50]);
 }
 
+Future<void> _waitForReviewRequest(WidgetTester t, _Bank bank) async {
+  for (var i = 0; i < 10 && bank.count(_reviews) < 2; i++) {
+    await t.pump(const Duration(milliseconds: 16));
+  }
+  expect(bank.count(_reviews), 2);
+}
+
 void main() {
+  testWidgets(
+    'QR-only видит новый спор по WS, а без сигнала работает резервная сверка',
+    (t) async {
+      final bank = _Bank()..hasTransfer = false;
+      final scope = await bank.show(
+        t,
+        const QrReviewScreen(),
+        mode: OrganizationFunction.rso,
+        reconcile: false,
+      );
+      expect(find.text('Ожидают сверки: 0'), findsOneWidget);
+      bank.hasTransfer = true;
+      _hint(scope, org: 2);
+      _hint(scope, type: 'saved_location');
+      await t.pump(const Duration(seconds: 29));
+      await t.pumpAndSettle();
+      expect(bank.count(_reviews), 1);
+      _hint(scope);
+      _hint(scope, type: 'payment_document');
+      _hint(scope, type: 'cashier_operation');
+      await t.pumpAndSettle();
+      expect(bank.count(_reviews), 2);
+      expect(find.byKey(_row), findsOneWidget);
+      bank.hasTransfer = false;
+      await t.pump(const Duration(seconds: 2));
+      expect(bank.count(_reviews), 2);
+      await t.pump(const Duration(seconds: 29));
+      await t.pumpAndSettle();
+      expect(bank.count(_reviews), 3);
+      expect(find.text('Ожидают сверки: 0'), findsOneWidget);
+      bank.hasTransfer = true;
+      await t.pump(const Duration(seconds: 31));
+      await t.pumpAndSettle();
+      expect(find.byKey(_row), findsOneWidget);
+      expect(bank.count(_reviews), 4);
+      expect(bank.waits, isEmpty);
+      expect(
+        bank.requests.every((r) => r.method == 'GET' && r.path == _reviews),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'Сверка ждёт единственный GET, после пачки WS и финансовых событий догоняет один раз',
+    (t) async {
+      final bank = _Bank();
+      final scope = await bank.show(t, const QrReviewScreen());
+      bank.hold = Completer<void>();
+      bank.signal();
+      _hint(scope);
+      await _waitForReviewRequest(t, bank);
+      bank.hasTransfer = false;
+      for (var i = 0; i < 3; i++) {
+        _hint(scope, type: 'cashier_operation');
+        bank.signal();
+        await t.pump(const Duration(seconds: 35));
+      }
+      expect(bank.count(_reviews), 2);
+      bank.hold!.complete();
+      await t.pumpAndSettle();
+      expect(bank.count(_reviews), 3);
+      expect(find.byKey(_row), findsNothing);
+      await _history(t, bank);
+      _hint(scope);
+      await t.pump(const Duration(seconds: 60));
+      await t.pumpAndSettle();
+      expect(bank.history, [0, 50]);
+      expect(bank.count(_reviews), 3);
+    },
+  );
+
+  testWidgets(
+    'Офлайн, пауза шлюза и фон останавливают очередь до возвращения',
+    (t) async {
+      final bank = _Bank()..offline = true;
+      final scope = await bank.show(
+        t,
+        const QrReviewScreen(),
+        reconcile: false,
+      );
+      final gate = scope.read(backgroundProcessGateProvider);
+      Future<void> idle(int count) async {
+        _hint(scope);
+        await t.pump(const Duration(seconds: 60));
+        expect(bank.count(_reviews), count);
+      }
+
+      await idle(0);
+      bank.offline = false;
+      scope.invalidate(isOfflineProvider);
+      await t.pumpAndSettle();
+      expect(bank.count(_reviews), 1);
+      gate.transitionTo(BackgroundProcessMode.transitioning);
+      await idle(1);
+      gate.transitionTo(BackgroundProcessMode.active);
+      await t.pumpAndSettle();
+      expect(bank.count(_reviews), 2);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await idle(2);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(bank.count(_reviews), 3);
+      bank.offline = true;
+      scope.invalidate(isOfflineProvider);
+      await t.pumpAndSettle();
+      expect(find.byKey(_row), findsNothing);
+      await idle(3);
+      bank.offline = false;
+      scope.invalidate(isOfflineProvider);
+      _hint(scope);
+      await t.pumpAndSettle();
+      expect(bank.count(_reviews), 4);
+    },
+  );
+
+  for (final logout in [true, false]) {
+    testWidgets(
+      'Запоздалая сверка не возвращается после ${logout ? "нового сеанса той же УК" : "отзыва права QR"}',
+      (t) async {
+        final bank = _Bank()..hasTransfer = false;
+        final scope = await bank.show(
+          t,
+          const QrReviewScreen(),
+          reconcile: false,
+        );
+        bank.hasTransfer = true;
+        bank.hold = Completer<void>();
+        _hint(scope);
+        await _waitForReviewRequest(t, bank);
+        _hint(scope);
+        await t.pump();
+        if (logout) {
+          bank.session++;
+          scope.invalidate(tenantSessionProvider);
+        } else {
+          bank.review = false;
+          scope.invalidate(permissionStateProvider);
+        }
+        await t.pump();
+        bank.hold!.complete();
+        await t.pumpAndSettle();
+        _hint(scope);
+        await t.pump(const Duration(seconds: 60));
+        await t.pumpAndSettle();
+        expect(bank.count(_reviews), 2);
+        expect(find.textContaining('нет права'), findsOneWidget);
+        expect(find.byKey(_row), findsNothing);
+      },
+    );
+  }
+
+  testWidgets('Отказ сервера закрывает данные и останавливает автозапросы', (
+    t,
+  ) async {
+    final bank = _Bank();
+    final scope = await bank.show(t, const QrReviewScreen(), reconcile: false);
+    bank.denial = 403;
+    _hint(scope);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Доступ к платежам закрыт'), findsOneWidget);
+    expect(find.byKey(_row), findsNothing);
+    _hint(scope);
+    await t.pump(const Duration(seconds: 60));
+    await t.pumpAndSettle();
+    expect(bank.count(_reviews), 2);
+  });
+
   for (final settings in [true, false]) {
     testWidgets(
       '2.15 ${settings ? "Настройки" : "ПД"} → сверка и решение используют один опрос',
       (t) async {
         final bank = _Bank();
-        await bank.show(
+        final scope = await bank.show(
           t,
           settings ? const SettingsScreen() : const PaymentDocumentsScreen(),
         );
@@ -337,6 +554,14 @@ void main() {
         await t.pumpAndSettle();
         await _tap(t, find.byType(CheckboxListTile));
         expect(find.text('Подтвердить · Частичный зачёт'), findsOneWidget);
+        _hint(scope);
+        await t.pump(const Duration(seconds: 35));
+        expect(bank.count(_reviews), 1);
+        expect(bank.count(_options), 1);
+        expect(
+          t.widget<TextField>(find.byKey(_field)).controller!.text,
+          _reason,
+        );
         bank.waits.first.complete('before');
         await t.pump();
         await t.pump(const Duration(seconds: 1));
@@ -364,6 +589,28 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'История сохраняет страницу без событий и догоняет прерванный запрос один раз',
+    (t) async {
+      final bank = _Bank();
+      await bank.show(t, const QrReviewScreen());
+      await _history(t, bank);
+      await _tap(t, find.text('Движение № 17'));
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(bank.history, [0, 50]);
+      await _holdRefresh(t, bank);
+      await _tap(t, find.text('Движение № 17'));
+      bank.hold!.complete();
+      await t.pumpAndSettle();
+      expect(bank.history, [0, 50, 50]);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(bank.history, [0, 50, 50, 50]);
+      expect(find.text('Страница 50 · ответ 4'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     '2.15 Несколько изменений под проводкой обновляют ту же страницу истории один раз',

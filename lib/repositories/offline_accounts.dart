@@ -102,10 +102,12 @@ class OfflineAccounts {
         if (before == after) continue;
         // Захват и возврат на повтор не меняют данные ЛС. Не запускать
         // повторный поиск в каждом открытом окне при потере сети.
+        // Для создания список ждёт подтверждения ID. При сетевой ошибке
+        // переход обратно в pending сразу снимает ожидание.
         if (before != null && after != null && before.entityId == after.entityId &&
+            !before.isAccountCreation &&
             (before.syncStatus == 'syncing' && after.syncStatus == 'pending' ||
-                before.syncStatus == 'pending' && after.syncStatus == 'syncing' &&
-                    !before.isAccountCreation)) {
+                before.syncStatus == 'pending' && after.syncStatus == 'syncing')) {
           continue;
         }
         if (before?.entityId case final int id) ids.add(id);
@@ -265,6 +267,13 @@ class OfflineAccounts {
     await _repo.projectAccount(realId, {...base, ...accepted, ...server});
     await _store.invalidateHttpByPathPrefix('/accounts');
   });
+
+  Future<PendingChangeDb?> sendingCreation(Set<int> tempIds) async {
+    if (await _store.accountScope() == null) return null;
+    return (await _repo.accountChanges().get()).where((change) =>
+        change.isAccountCreation && change.syncStatus == 'syncing' &&
+        tempIds.contains(change.entityId)).firstOrNull;
+  }
 
   Future<PendingChangeDb?> creationSnapshot(int id) => _repo.accountCreation(id);
 

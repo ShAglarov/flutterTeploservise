@@ -44,6 +44,7 @@ import 'package:teploservice_flutter/widgets/boiler_house/boiler_3d_map_layer.da
 import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
 import 'package:teploservice_flutter/widgets/house_form_dialog.dart';
 import 'package:teploservice_flutter/widgets/map_house_rows.dart';
+import 'package:teploservice_flutter/widgets/paged_house_list.dart';
 
 import 'support/action_rights.dart';
 
@@ -179,6 +180,7 @@ class _Directory extends _Repository {
   String? serverName;
   int version = 0;
   int countRequests = 0;
+  int pageRequests = 0;
   bool supersedeOnce = false;
   Completer<void>? delayCount;
   Completer<void>? delayPage;
@@ -187,6 +189,7 @@ class _Directory extends _Repository {
 
   Object response(RequestOptions req) {
     if (req.path == '/locations/') {
+      pageRequests++;
       return [
         if (serverName != null) {..._house.toJson(), 'name': serverName},
       ];
@@ -369,6 +372,85 @@ void main() {
           ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
           ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf')))
         .load();
+  });
+
+  testWidgets('Карта не сбрасывает строки при точечной правке, удалении и отзыве прав', (tester) async {
+    final directory = _Directory()
+      ..cached = const LocationDirectory(6001, {42: 1})
+      ..serverName = _house.name;
+    addTearDown(directory.updates.close);
+    addTearDown(directory.boilers.close);
+    addTearDown(directory.points.close);
+    final rights = ActionRights({..._read, PermissionKey.savedLocationRead, PermissionKey.scopeAllObjects});
+    await _open(tester, rights, wide: false, repo: directory);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+    final bus = scope.read(realtimeEventBusProvider);
+    final sheet = tester.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+    sheet.controller!.jumpTo(sheet.maxChildSize);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(_address));
+    await tester.pumpAndSettle();
+    Finder row(String name) => find.textContaining(name, findRichText: true);
+    Future<void> point(String? name, {bool delete = false}) async {
+      directory.serverName = name;
+      bus.publishForRemoteReaders(RealtimeDomainEvent(
+        entityType: 'saved_location',
+        action: delete ? RealtimeAction.delete : RealtimeAction.reload,
+        rawAction: delete ? 'delete' : 'reload',
+        changes: const {'point_reload': true},
+        affectedIds: [_house.id],
+        receivedAt: DateTime.now(),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(Duration.zero);
+    }
+    const next = 'Новая улица, 8';
+    expect(row(_house.name), findsOneWidget);
+    expect(directory.pageRequests, 1);
+    final updating = directory.delayPage = Completer<void>();
+    await point(next);
+    await tester.pump(const Duration(milliseconds: 1300));
+    expect(directory.pageRequests, 2);
+    expect(row(_house.name), findsOneWidget);
+    expect(row(_house.name).hitTestable(), findsNothing);
+    expect(find.descendant(of: find.byType(PagedHouseList), matching: find.byType(CircularProgressIndicator)), findsNothing);
+    updating.complete();
+    await tester.pumpAndSettle();
+    expect(row(_house.name), findsNothing);
+    expect(row(next), findsOneWidget);
+    expect(directory.pageRequests, 2);
+
+    final removing = directory.delayPage = Completer<void>();
+    await point(null);
+    await tester.pump(const Duration(milliseconds: 150));
+    removing.complete();
+    await tester.pumpAndSettle();
+    expect(row(next), findsNothing);
+    expect(find.text('Дома не найдены'), findsOneWidget);
+    expect(directory.pageRequests, 3);
+
+    directory.delayPage = null;
+    await point(_house.name);
+    await tester.pumpAndSettle();
+    expect(row(_house.name), findsOneWidget);
+    final delayed = directory.delayPage = Completer<void>();
+    await point(null, delete: true);
+    expect(row(_house.name), findsNothing);
+    delayed.complete();
+    await tester.pumpAndSettle();
+    directory.delayPage = null;
+    await point(_house.name);
+    await tester.pumpAndSettle();
+    final pending = directory.delayPage = Completer<void>();
+    await point(next);
+    expect(row(_house.name), findsOneWidget);
+    rights.change(_read);
+    await tester.pumpAndSettle();
+    expect(row(_house.name), findsNothing);
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(row(next), findsNothing);
   });
 
   testWidgets('Первый дом виден на слое карты по полной странице до записи точки в Drift', (tester) async {

@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -5,8 +8,10 @@ import '../../finance/finance_api.dart';
 import '../../finance/finance_sync.dart';
 import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
+import '../../services/background_process_gate.dart';
 import '../../services/permission_service.dart';
 import '../../services/qr_payments_service.dart';
+import '../../services/realtime_event_bus.dart';
 import '../../services/tenant_service.dart';
 import '../../utils/money_format.dart';
 import 'decision_screen.dart';
@@ -21,6 +26,16 @@ class QrReviewScreen extends ConsumerStatefulWidget {
 
 class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     with FinanceLiveState<QrReviewScreen> {
+  late final AppLifecycleListener _lifecycle;
+  late final BackgroundProcessGate _gate;
+  late final StreamSubscription<BackgroundProcessMode> _gateChanges;
+  late final StreamSubscription<List<RealtimeDomainEvent>> _payments;
+  Timer? _fallback;
+  int _generation = 0;
+  bool _foreground =
+      WidgetsBinding.instance.lifecycleState == null ||
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  bool _manualOnly = false;
   bool _current = false;
   bool _scheduled = false;
   int? _pendingOffset;
@@ -37,27 +52,106 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
   void initState() {
     super.initState();
     _api = ref.read(qrPaymentsProvider);
-    _load();
+    _gate = ref.read(backgroundProcessGateProvider);
+    _gateChanges = _gate.modeChanges.listen((mode) {
+      if (mode == BackgroundProcessMode.active) {
+        _requestRefresh();
+      } else {
+        _pause();
+      }
+    });
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        _foreground = state == AppLifecycleState.resumed;
+        if (_foreground) {
+          _requestRefresh();
+        } else {
+          _pause();
+        }
+      },
+    );
+    // A payment signal only invalidates the list. Bank details always
+    // come from the authorised, no-store reviews endpoint.
+    final organization = ref.read(currentOrganizationProvider);
+    _payments = ref
+        .read(realtimeEventBusProvider)
+        .onEntitiesCoalesced(const {
+          'qr_payment_review',
+          'payment_document',
+          'cashier_operation',
+        }, readsFromServer: true)
+        .listen((events) {
+          if (!_history &&
+              events.any(
+                (e) =>
+                    e.organizationId == null ||
+                    e.organizationId == organization,
+              )) {
+            _requestRefresh();
+          }
+        });
   }
 
-  bool get _active =>
+  @override
+  void dispose() {
+    _fallback?.cancel();
+    _payments.cancel();
+    _gateChanges.cancel();
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  bool get _canRefresh =>
       mounted &&
+      _foreground &&
+      _gate.isBackgroundWorkAllowed &&
       ref.read(qrPaymentsProvider) == _api &&
       _api.canReview &&
       !ref.read(isOfflineProvider);
 
+  bool get _active => _current && _canRefresh;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _current = ModalRoute.isCurrentOf(context) != false;
-    _resumeRefresh();
+    final current = ModalRoute.isCurrentOf(context) != false;
+    if (_current == current) return;
+    _current = current;
+    if (!current) {
+      // Keep outstanding work while another route covers this page. A late
+      // response is discarded and the same offset is loaded on return.
+      _generation++;
+      _fallback?.cancel();
+      if (_busy) _pendingOffset ??= _offset;
+    } else if (_history) {
+      // Opening a receipt does not change the decisions. Only catch up if
+      // a financial signal arrived or a previous GET was interrupted.
+      _resumeRefresh();
+    } else {
+      _requestRefresh();
+    }
+  }
+
+  void _pause({bool clear = false}) {
+    _generation++;
+    _pendingOffset = null;
+    _fallback?.cancel();
+    if (clear) {
+      _page = null;
+      _records = null;
+    }
   }
 
   // Signals, reconnects and a return from _open may arrive in the same frame.
   // Only a completed match or decision resets the page to the beginning.
   void _requestRefresh({bool firstPage = false}) {
-    if (!_active) return;
-    _pendingOffset = firstPage ? 0 : _pendingOffset ?? _offset;
+    // Navigator can complete the form before ModalRoute updates isCurrent.
+    if (firstPage && mounted && ref.read(qrPaymentsProvider) == _api) {
+      _pendingOffset = 0;
+    }
+    if (!_canRefresh || _manualOnly) return;
+    _fallback?.cancel();
+    _pendingOffset ??= _offset;
     _resumeRefresh();
   }
 
@@ -76,11 +170,17 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
 
   Future<void> _load([int? offset]) async {
     if (!_active) return;
+    _fallback?.cancel();
     if (_busy) {
       _pendingOffset = offset ?? _pendingOffset ?? _offset;
       return;
     }
     _pendingOffset = null;
+    _manualOnly = false;
+    final generation = _generation;
+    final gate = _gate.generation;
+    bool current() =>
+        _active && generation == _generation && _gate.isGenerationCurrent(gate);
     setState(() {
       _busy = true;
       _error = null;
@@ -94,15 +194,20 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     try {
       if (_history) {
         final records = await _api.history(_offset);
-        if (_active) setState(() => _records = records);
+        if (current()) setState(() => _records = records);
       } else {
         final result = await _api.reviews(_offset);
-        if (_active) setState(() => _page = result);
+        if (current()) setState(() => _page = result);
       }
     } catch (e) {
-      if (_active) {
+      if (current()) {
         setState(() {
           _bankDisconnected = isQrBankDisconnected(e);
+          _manualOnly =
+              _bankDisconnected ||
+              e is DioException &&
+                  const {401, 403, 404}.contains(e.response?.statusCode);
+          if (_manualOnly) _pause(clear: true);
           _error = qrFailure(e);
         });
       }
@@ -110,6 +215,12 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
       if (mounted) {
         setState(() => _busy = false);
         _resumeRefresh();
+        // Older servers can create only private QR rows, with neither
+        // a cashier WS event nor a financial revision. Count from the last
+        // completed GET, so a slow request cannot overlap the next check.
+        if (current() && !_history && !_manualOnly && _pendingOffset == null) {
+          _fallback = Timer(const Duration(seconds: 30), _requestRefresh);
+        }
       }
     }
   }
@@ -146,6 +257,9 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
   @override
   Widget build(BuildContext context) {
     final valid = ref.watch(qrPaymentsProvider) == _api && _api.canReview;
+    ref.listen(qrPaymentsProvider, (_, api) {
+      if (api != _api) _pause(clear: true);
+    });
     final offline = ref.watch(isOfflineProvider);
     final canDecide =
         valid &&
@@ -159,7 +273,11 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
       watchFinance(api, _requestRefresh);
     }
     ref.listen(isOfflineProvider, (_, offline) {
-      if (!offline) _requestRefresh();
+      if (offline) {
+        _pause(clear: true);
+      } else {
+        _requestRefresh();
+      }
     });
     final warning = !valid
         ? 'Сеанс изменился или нет права сверять переводы.'
@@ -191,9 +309,15 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
               key: ValueKey((_offset, _history)),
               padding: const EdgeInsets.all(16),
               children: [
-                if (_busy) const LinearProgressIndicator(),
+                if (_busy && page == null && records == null)
+                  const LinearProgressIndicator(),
                 if (valid && !offline && _bankDisconnected)
-                  QrBankNotice(onSettingsClosed: () => _load(0))
+                  QrBankNotice(
+                    onSettingsClosed: () {
+                      _manualOnly = false;
+                      _requestRefresh(firstPage: true);
+                    },
+                  )
                 else if (warning != null)
                   Text(
                     warning,

@@ -8,6 +8,7 @@ import '../management_registry/map_registry.dart';
 import '../models/location_models.dart';
 import '../providers/house_directory_providers.dart';
 import '../services/location_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'map_house_rows.dart';
 
@@ -18,6 +19,7 @@ class PagedHouseList extends ConsumerStatefulWidget {
   final String query;
   final HouseBuildingKind? houseKind;
   final bool assignedOnly;
+  final bool keepRowsDuringRefresh;
   final Widget Function(BuildContext, SavedLocationResponse) itemBuilder;
   final RegistryMapSnapshot? registry;
   final bool Function(int id)? hasIncident;
@@ -29,6 +31,7 @@ class PagedHouseList extends ConsumerStatefulWidget {
     required this.itemBuilder,
     this.houseKind,
     this.assignedOnly = false,
+    this.keepRowsDuringRefresh = false,
     this.registry,
     this.hasIncident,
   });
@@ -43,6 +46,8 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
   final _houses = <SavedLocationResponse>[];
   final _ids = <int>{};
   Timer? _timer;
+  List<SavedLocationResponse>? _preview;
+  Timer? _previewTimer;
   CancelToken? _active;
   Timer? _slowTimer;
   bool _slow = false;
@@ -59,11 +64,16 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
       const {'saved_location', 'boiler_house', 'management_company'},
       readsFromServer: true,
       window: const Duration(milliseconds: 90),
-      onEvents: (_) {
+      onEvents: (events) {
         // A pending search already reads the newest page. A committed
         // change to an open result does not need the typing delay again.
         if (_timer?.isActive == true) return;
-        setState(() => _reset(live: true));
+        final keep = widget.keepRowsDuringRefresh && ref.read(canFetchHousesProvider) &&
+            events.every((e) => e.entityType == 'saved_location' &&
+                (e.action == RealtimeAction.create || e.action == RealtimeAction.update ||
+                    (e.action == RealtimeAction.reload && e.changes?['point_reload'] == true &&
+                        e.affectedIds?.isNotEmpty == true)));
+        setState(() => _reset(live: true, keep: keep));
       },
     );
   }
@@ -71,7 +81,8 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
   @override
   void didUpdateWidget(PagedHouseList oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.boilerHouseId != oldWidget.boilerHouseId ||
+    if (widget.keepRowsDuringRefresh != oldWidget.keepRowsDuringRefresh ||
+        widget.boilerHouseId != oldWidget.boilerHouseId ||
         widget.houseKind != oldWidget.houseKind ||
         widget.assignedOnly != oldWidget.assignedOnly ||
         widget.query != oldWidget.query) {
@@ -79,7 +90,23 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     }
   }
 
-  void _reset({bool live = false}) {
+  void _clearPreview() {
+    _previewTimer?.cancel();
+    _previewTimer = null;
+    _preview = null;
+  }
+
+  void _reset({bool live = false, bool keep = false}) {
+    // Только визуальная подложка. Для повторного GET с нуля не используем
+    // прежние курсоры. Серия событий не продлевает показ устаревших строк.
+    if (!keep) {
+      _clearPreview();
+    } else if (_houses.isNotEmpty) {
+      _preview = List.of(_houses);
+      _previewTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted) setState(_clearPreview);
+      });
+    }
     _timer?.cancel();
     _cancelPage();
     _request++;
@@ -137,12 +164,18 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
         throw const FormatException('Repeated page of houses');
       }
       setState(() {
+        _clearPreview();
         _houses.addAll(rows);
         _ids.addAll(rows.map((h) => h.id));
         _hasMore = rows.length == _limit;
       });
     } catch (_) {
-      if (mounted && _request == request) setState(() => _error = true);
+      if (mounted && _request == request) {
+        setState(() {
+          _clearPreview();
+          _error = true;
+        });
+      }
     } finally {
       if (_request == request) {
         _slowTimer?.cancel();
@@ -155,6 +188,7 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
 
   @override
   void dispose() {
+    _clearPreview();
     _timer?.cancel();
     _cancelPage();
     super.dispose();
@@ -166,19 +200,30 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     ref.listen(canFetchHousesProvider, (_, ready) {
       // Offline pages may contain only a few map points. Their length and
       // last ID cannot be used to continue paging the complete directory.
-      if (ready) setState(_reset);
+      if (ready) {
+        setState(_reset);
+      } else if (_preview != null) {
+        setState(_clearPreview);
+      }
     });
     // Keep every raw row for skip, afterId and repeated-page checks.
-    final visible = MapHouseRows(_houses, widget.registry);
+    final preview = _preview;
+    final visible = MapHouseRows(preview ?? _houses, widget.registry);
     return SliverList.builder(
-      itemCount: visible.length + (_hasMore || _houses.isEmpty ? 1 : 0),
+      itemCount: visible.length + (preview == null && (_hasMore || _houses.isEmpty) ? 1 : 0),
       itemBuilder: (context, index) {
         if (index < visible.length) {
-          return visible.buildItem(
+          final row = visible.buildItem(
             context,
             index,
             widget.itemBuilder,
             hasIncident: widget.hasIncident,
+          );
+          if (preview == null) return row;
+          return ExcludeSemantics(
+            child: ExcludeFocus(
+              child: IgnorePointer(child: Opacity(opacity: 0.75, child: row)),
+            ),
           );
         }
         if (_error || _slow) {

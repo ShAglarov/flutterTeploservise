@@ -65,6 +65,10 @@ class AccountsListScreen extends ConsumerStatefulWidget {
 class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     with RealtimeScreenMixin<AccountsListScreen> {
   List<Map<String, dynamic>> _accounts = [];
+  Map<String, dynamic>? _earlyAccount;
+  Timer? _earlyDeadline;
+  List<Map<String, dynamic>> get _sourceRows =>
+      _earlyAccount == null ? _accounts : [..._accounts, ?_earlyAccount];
   List<Map<String, dynamic>> _filteredAccounts = [];
   bool _isLoading = true;
   int _accountsRequest = 0;
@@ -112,6 +116,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       _localChanges?.cancel();
       if (previous != null) {
         ++_accountsRequest;
+        _clearEarlyAccount();
         _revalidation?.cancel();
         _changedIds.clear();
         _pageIds.clear();
@@ -190,7 +195,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                       e.action == RealtimeAction.update && RealtimeListPatcher.canPatchWindow(e, _pageIds)),
             );
         if (allPatchable) {
-          var current = _accounts;
+          var current = _sourceRows;
           var allApplied = true;
           for (final ev in events) {
             if (ev.entityType == 'legal_case') {
@@ -260,6 +265,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
 
   @override
   void dispose() {
+    _clearEarlyAccount();
     _serverSearchDebounce?.cancel();
     _revalidation?.cancel();
     _localChanges?.cancel();
@@ -339,6 +345,57 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     }
   }
 
+  void _clearEarlyAccount() {
+    _earlyDeadline?.cancel();
+    _earlyDeadline = null;
+    _earlyAccount = null;
+  }
+
+  // WS/GET может обогнать ответ на POST. Откладываем показ только одной
+  // новой строки, не связывая ID по номеру ЛС. Входящие события и пагинация
+  // продолжают работать с обеими строками. ID заменяет только accept().
+  Future<Map<String, dynamic>?> _possibleEcho(
+    List<Map<String, dynamic>> data,
+    OfflineAccounts local,
+  ) async {
+    final drafts = data.where((row) =>
+        row['id'] is int && (row['id'] as int) < 0 && row[offlinePendingField] == true &&
+        row[offlineAccountConflictField] == null).map((row) => row['id'] as int).toSet();
+    if (drafts.isEmpty || drafts.length == data.length) return null;
+    final change = await local.sendingCreation(drafts);
+    if (change == null) return null;
+    final sent = SyncRepository.decodePayload(change);
+    final number = sent['account_number'];
+    if (number is! String || number.isEmpty || sent['location_id'] is! int) return null;
+    final matches = data.where((row) =>
+        row['id'] is int && (row['id'] as int) > 0 && row[offlinePendingField] != true &&
+        row[offlineAccountConflictField] == null && row['location_id'] == sent['location_id'] &&
+        row['account_number'] == number &&
+        const ['area', 'gis_account_type', 'fio', 'jku_identifier'].every((key) =>
+            sent[key] == null || row[key] == null || row[key] == sent[key])).take(2).toList();
+    if (matches.length != 1 || _accounts.any((row) => row['id'] == matches.single['id'])) return null;
+    return matches.single;
+  }
+
+  List<Map<String, dynamic>> _publishable(
+    List<Map<String, dynamic>> data,
+    Map<String, dynamic>? early,
+  ) {
+    if (early == null || early['id'] != _earlyAccount?['id']) _clearEarlyAccount();
+    if (early == null) return data;
+    _earlyAccount = early;
+    // Потерянное подтверждение не должно скрывать возможный конфликт.
+    // Новые события той же операции не продлевают срок.
+    _earlyDeadline ??= Timer(const Duration(seconds: 8), () {
+      if (!mounted) return;
+      final all = _sourceRows;
+      _clearEarlyAccount();
+      setState(() => _showRows(all));
+      _filterAccounts(triggerServer: false);
+    });
+    return data.where((row) => !identical(row, early)).toList();
+  }
+
   Future<List<Map<String, dynamic>>?> _merged(
     List<Map<String, dynamic>> rows,
     int request,
@@ -358,13 +415,14 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         final id = await local.resolveId(temp);
         if (id != null && id > 0) remapped[temp] = id;
       }
+      final early = await _possibleEcho(data, local);
       if (!mounted || request != _accountsRequest || !identical(local, ref.read(offlineAccountsProvider))) return null;
       if (revision != _revision) continue;
       for (final entry in remapped.entries) {
         if (_selected.remove(entry.key)) _selected.add(entry.value);
       }
       _changedIds.clear();
-      return data;
+      return _publishable(data, early);
     }
     return null;
   }
@@ -383,7 +441,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     if (patched != null) _revalidation?.cancel();
     _refreshing = true;
     try {
-      final data = await _merged(patched ?? _accounts, request);
+      final data = await _merged(patched ?? _sourceRows, request);
       if (!mounted || request != _accountsRequest || data == null) return;
       setState(() => _showRows(data));
       _filterAccounts(triggerServer: false);
@@ -477,8 +535,8 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         _pageIds.addAll(page.map((a) => a['id']).whereType<int>());
         pageHasMore = rawList.length >= limit && before != _pageIds.length;
         if (append) {
-          final existing = _accounts.map((a) => a['id']).toSet();
-          rawRows = [..._accounts, ...page.where((a) => !existing.contains(a['id']))];
+          final existing = _sourceRows.map((a) => a['id']).toSet();
+          rawRows = [..._sourceRows, ...page.where((a) => !existing.contains(a['id']))];
         } else {
           rawRows = page;
         }
@@ -1593,6 +1651,8 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         .hasPermission(PermissionKey.legalCaseRead);
 
     final compact = MediaQuery.sizeOf(context).width < 640;
+    final actionSession = TenantService.sessionGeneration;
+    final canDeleteAccount = ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountDelete);
     final actions = <IconButton>[
       // Полное 360° досье по Л/С (жалобы, оплаты, действия)
       if (accountId != null)
@@ -1651,6 +1711,26 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         tooltip: 'Данные ГИС ЖКХ',
         onPressed: () => _openGis(account),
       ),
+      // Свайп недоступен с частью мышей и при видеоповторе iPhone.
+      // Используем то же подтверждение, что и у жеста, включая проверку прав.
+      if (!_selectMode && canDeleteAccount && accountId != null && accountId != 0)
+        IconButton(
+          key: Key('delete_account_$accountId'),
+          icon: Icon(Icons.delete_outline_rounded, size: 19, color: AppTheme.red(context)),
+          tooltip: accountId < 0 ? 'Отменить создание лицевого счёта' : 'Удалить лицевой счёт',
+          onPressed: () async {
+            if (!mounted || _selectMode || actionSession != TenantService.sessionGeneration) return;
+            if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountDelete)) {
+              _toast('Нет права на удаление лицевых счетов', AppTheme.red(context));
+              return;
+            }
+            if (!_filteredAccounts.contains(account)) {
+              _toast('Список обновился. Выберите счёт заново.', AppTheme.orange(context));
+              return;
+            }
+            await _confirmDelete(account);
+          },
+        ),
     ];
     return IosGlassCard(
       margin: const EdgeInsets.symmetric(vertical: 4),

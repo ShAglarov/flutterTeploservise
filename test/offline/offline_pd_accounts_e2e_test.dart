@@ -560,10 +560,16 @@ void main() {
         // Меняем ФИО и сохраняем офлайн
         final fioField = find.widgetWithText(TextFormField, 'Иванов Пётр Сергеевич');
         await tester.enterText(fioField, 'Иванов Пётр Офлайнович');
-        await tester.tap(find.text('Сохранить').first);
+        final save = find.descendant(
+          of: find.byType(AppBar),
+          matching: find.text('Сохранить'),
+        ).hitTestable();
+        expect(save, findsOneWidget);
+        await tester.tap(save);
         await tester.pumpAndSettle();
 
         // Возвращаемся в список — новое ФИО сразу видно!
+        expect(find.byKey(const Key('edit_account_101')), findsOneWidget);
         expect(find.text('Иванов Пётр Офлайнович'), findsOneWidget);
 
         // В pending_changes есть create (tempId) и update (101)
