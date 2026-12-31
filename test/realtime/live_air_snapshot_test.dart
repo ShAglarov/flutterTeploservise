@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:dio/dio.dart' show InterceptorsWrapper;
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/location_directory.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
@@ -208,6 +210,105 @@ void main() {
       server.calls,
       containsAll(['GET /api/v1/equipment/boiler-houses/8/summary', 'GET /api/v1/equipment/units/7']),
     );
+  });
+
+  test('Opening map cannot resurrect К6 from a full boiler page started before priority deletion', () async {
+    final finish = repo.beginMapLoad();
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final dio = container.read(dioProvider);
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) async {
+          if (response.requestOptions.path == '/boiler-houses/' && !entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+          handler.next(response);
+        },
+      ),
+    );
+    final path = _paths[_boiler]!;
+    const list = '/api/v1/boiler-houses/';
+    final old = _row(_boiler, 'К6');
+    server.on('GET', path, (_) => FakeReply(200, old));
+    await priority(_boiler);
+    expect(await values(_boiler), ['К6']);
+    server.on('GET', list, (_) => FakeReply(200, [old]));
+    final loading = container.read(boilerHouseServiceProvider).getAllBoilerHouses();
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      server.on('GET', list, (_) => const FakeReply(200, []));
+      server.on('GET', path, (_) => const FakeReply(404));
+      await priority(_boiler);
+      expect(await values(_boiler), isEmpty);
+    } finally {
+      release.complete();
+      await loading.whenComplete(finish);
+    }
+    expect(await values(_boiler), isEmpty);
+    expect(await loading, isEmpty);
+  });
+
+  test('Live map drops the renamed boiler after its last house, photos and equipment', () async {
+    await db.customStatement('PRAGMA foreign_keys = ON');
+    final visible = StreamController<List<String>>.broadcast();
+    addTearDown(visible.close);
+    final sub = container.listen(filteredMapDataProvider, (_, next) {
+      visible.add([for (final item in next.boilerHouses) item.address]);
+    }, fireImmediately: true);
+    addTearDown(sub.close);
+
+    Future<void> rendered(List<String> labels, Future<void> Function() change) async {
+      final shown = visible.stream.firstWhere((rows) => listEquals(rows, labels));
+      await change();
+      await shown.timeout(const Duration(seconds: 2));
+      expect(await values(_boiler), labels);
+    }
+
+    server.on('GET', _paths[_boiler]!, (_) => FakeReply(200, _row(_boiler, 'К5')));
+    await rendered(['К5'], () => apply(_boiler, 40));
+    server.on('GET', _paths[_house]!, (_) => FakeReply(200, _row(_house, 'Учебная')));
+    await apply(_house, 41);
+    server.on('GET', _paths[_house]!, (_) => const FakeReply(404));
+    await apply(_house, 42);
+    server.on('GET', _paths[_boiler]!, (_) => FakeReply(200, _row(_boiler, 'К6')));
+    await rendered(['К6'], () => apply(_boiler, 43));
+
+    await db
+        .into(db.boilerPhotos)
+        .insert(
+          BoilerPhotosCompanion.insert(
+            id: 'photo',
+            fileName: 'photo.jpg',
+            backendId: const Value(11),
+            boilerHouseId: const Value(8),
+          ),
+        );
+    await db
+        .into(db.boilerEquipmentUnitsLocal)
+        .insert(
+          BoilerEquipmentUnitsLocalCompanion.insert(
+            localUuid: 'boiler',
+            name: 'Котёл',
+            backendId: const Value(7),
+            boilerHouseId: 8,
+          ),
+        );
+    const effects = {
+      'action_log': {'44'},
+      'boiler_equipment_unit': {'7'},
+      'boiler_house': {'8'},
+      'equipment_boiler': {'8'},
+    };
+    server.on('GET', _paths[_boiler]!, (_) => const FakeReply(404));
+    await rendered(
+      [],
+      () => sync.applyCommittedScopes(effects.keys.toSet(), entityIds: effects, actionHead: 44, recovery: false),
+    );
+    expect(await db.select(db.boilerPhotos).get(), isEmpty);
+    expect(await db.select(db.boilerEquipmentUnitsLocal).get(), isEmpty);
+    expect(await db.customSelect('PRAGMA foreign_key_check').get(), isEmpty);
   });
 
   for (final type in _ids.keys) {

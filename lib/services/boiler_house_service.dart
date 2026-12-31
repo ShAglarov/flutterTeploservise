@@ -88,22 +88,34 @@ class BoilerHouseService {
     int id, {
     bool requireServer = false,
     bool Function()? isCurrent,
-  }) => _syncRepository.readMapPoint<BoilerHouseResponse>(
-    'boiler_house',
-    id,
-    requireServer: requireServer,
-    isCurrent: isCurrent,
-    fetch: () async {
-      final response = await _dio.get(
-        '/boiler-houses/$id',
-        options: requireServer ? Options(extra: const {offlineNoStoreExtraKey: true}) : null,
+  }) async {
+    try {
+      return await _syncRepository.readMapPoint<BoilerHouseResponse>(
+        'boiler_house',
+        id,
+        requireServer: requireServer,
+        isCurrent: isCurrent,
+        fetch: () async {
+          final response = await _dio.get(
+            '/boiler-houses/$id',
+            options: requireServer ? Options(extra: const {offlineNoStoreExtraKey: true}) : null,
+          );
+          final row = BoilerHouseResponse.fromJson(response.data);
+          if (row.id != id) throw const FormatException('Unexpected boiler_house id');
+          return (row: row, cached: response.extra[offlineCacheExtraKey] == true);
+        },
+        install: (row) => _syncRepository.upsertBoilerHouses([row]),
       );
-      final row = BoilerHouseResponse.fromJson(response.data);
-      if (row.id != id) throw const FormatException('Unexpected boiler_house id');
-      return (row: row, cached: response.extra[offlineCacheExtraKey] == true);
-    },
-    install: (row) => _syncRepository.upsertBoilerHouses([row]),
-  );
+    } on DioException catch (error) {
+      // При открытии карты приоритетный запрос не меняет версию справочника.
+      // После проверки актуальности в readMapPoint исключаем восстановление
+      // удалённой строки старой страницей котельных, не перезапуская дома.
+      if (requireServer && const {403, 404, 410}.contains(error.response?.statusCode)) {
+        invalidateAllBoilerHousesCache();
+      }
+      rethrow;
+    }
+  }
 
   Future<BoilerHouseResponse> createBoilerHouse(BoilerHouseCreate boilerHouse, {String? idempotencyKey}) async {
     final response = await _dio.post('/boiler-houses/', data: boilerHouse.toJson(),
