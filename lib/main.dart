@@ -978,6 +978,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         }
         await ref.read(dataSyncServiceProvider).applyCommittedScopes(
           scopes, recovery: recovery, entityIds: entityIds, actionHead: actionHead,
+          liveSession: () => currentSession() && ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed,
         );
         if (currentSession() && scopes.any(const {'chat_read', 'incident_comment', 'system'}.contains)) {
           await ref.read(unreadCountsProvider.notifier).fetchAll();

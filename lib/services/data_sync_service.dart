@@ -1179,14 +1179,16 @@ class DataSyncService {
     }
     // Drift-only map readers need fresh rows. A broad or restricted change
     // has no reliable point IDs and will be rebuilt by ordered replay.
-    final pool = RealtimeRefreshPool(() {
-      if (!valid()) throw StateError('Stale priority refresh');
-    }, limit: 2);
+    final pool = RealtimeRefreshPool(() {}, limit: 2);
     for (final type in _mapGrants.keys.where(scopes.contains)) {
       final points = realtimePointIds(ids[type], limit: 12);
       if (!valid() || points == null || !grants.hasPermission(_mapGrants[type]!)) continue;
-      _syncRepo.invalidateSnapshot(type);
-      await pool.each(points, (id) => scheduler.runLive(() => _refreshMapRow(type, id, valid: valid)));
+      // The initial map must install its entire directory. Replay will
+      // reconcile this point again immediately after that barrier.
+      if (_syncRepo.openingMap == null) _syncRepo.invalidateSnapshot(type);
+      await pool.each(points, (id) async {
+        if (valid()) await scheduler.runLive(() => _refreshMapRow(type, id, valid: valid));
+      });
       if (valid()) bus.publish(events[type]!, includeRemoteReaders: false);
     }
     if (valid() && scopes.any(networkScopes.contains) && grants.hasPermission(PermissionKey.heatingNetworkRead)) {
@@ -1209,9 +1211,24 @@ class DataSyncService {
     Map<String, Set<String>> entityIds = const {},
     int? actionHead,
     bool gisAppealImport = false,
+    bool Function()? liveSession,
   }) {
     if (scopes.isEmpty) return Future.value();
+    // The first page may itself be waiting on an opening map or an older
+    // HTTP replay. Avoid a duplicate GET on a normally responsive client.
+    Timer? delayed;
+    var started = false;
+    if (liveSession != null && !recovery &&
+        !scopes.any(const {'user_permission', 'all', 'system'}.contains)) {
+      final owner = _generation;
+      bool valid() => !started && owner == _generation && liveSession() && !_unverifiedChange;
+      delayed = Timer(const Duration(milliseconds: 150), () {
+        if (valid()) refreshPriority(scopes, entityIds, valid).ignore();
+      });
+    }
     return _serialize(() async {
+      started = true;
+      delayed?.cancel();
       final generation = _generation;
       final selected = scopes.map((s) => s.toLowerCase()).toSet();
       final reset = selected.contains('system') || selected.contains('all');
@@ -1251,7 +1268,10 @@ class DataSyncService {
       for (final event in events) {
         bus.publish(event, includeRemoteReaders: !readAhead);
       }
-    }, scopes: scopes);
+    }, scopes: scopes).whenComplete(() {
+      started = true;
+      delayed?.cancel();
+    });
   }
 
   RealtimeDomainEvent _committedEvent(String scope, Map<String, Set<String>> entityIds) {
@@ -1765,11 +1785,11 @@ class DataSyncService {
     try {
       switch (type) {
         case 'incident':
-          await _ref.read(incidentServiceProvider).getIncident(id, requireServer: true);
+          await _ref.read(incidentServiceProvider).getIncident(id, requireServer: true, isCurrent: valid);
         case 'saved_location':
-          await _ref.read(locationServiceProvider).getSavedLocation(id, requireServer: true);
+          await _ref.read(locationServiceProvider).getSavedLocation(id, requireServer: true, isCurrent: valid);
         case 'boiler_house':
-          await _ref.read(boilerHouseServiceProvider).getBoilerHouse(id, requireServer: true);
+          await _ref.read(boilerHouseServiceProvider).getBoilerHouse(id, requireServer: true, isCurrent: valid);
       }
     } on DioException catch (e) {
       if (!_unavailable(e)) rethrow;

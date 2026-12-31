@@ -101,6 +101,65 @@ void main() {
     dio.close();
   });
 
+  test('priority bypasses a blocked page without moving the cursor and coalesces only related reads', () async {
+    final blockPage = Completer<void>();
+    final blockMap = Completer<void>();
+    final seen = <String>[];
+    final points = <Map<String, Set<String>>>[];
+    late bool Function() session;
+    socket.bind((_, {required recovery, required entityIds, required actionHead}) => blockPage.future,
+      onPriority: (scopes, ids, current) async {
+        session = current;
+        seen.add(scopes.single);
+        points.add(ids);
+        if (scopes.contains('saved_location')) await blockMap.future;
+        if (scopes.contains('incident')) throw StateError('GET failed');
+      },
+    );
+    socket.handle(_ready);
+    await _tick();
+    expect(frames.last['include_priority'], isTrue);
+    Frame hint(int seq, String scope, Object? ids) => {
+      ..._ready, 'type': 'priority', 'epoch': 'stream', 'through': seq, 'effects': {scope: ids},
+    };
+    final house = hint(2, 'saved_location', ['111']);
+    socket.handle(house); // no unacknowledged page
+    socket.handle(_changes());
+    socket.handle({...house, 'organization_id': 9});
+    socket.handle({...house, 'user_id': 21});
+    socket.handle({...house, 'epoch': 'old'});
+    socket.handle(hint(2, 'account', [11]));
+    expect(seen, isEmpty);
+    socket.handle(house);
+    socket.handle(house);
+    socket.handle(hint(3, 'saved_location', ['111', '112']));
+    socket.handle(hint(4, 'saved_location', null));
+    socket.handle(hint(5, 'saved_location', ['113']));
+    socket.handle(hint(6, 'user_permission', null));
+    socket.handle(hint(7, 'incident', ['21']));
+    socket.handle(hint(8, 'payment_document', ['9']));
+    await _tick();
+    expect(seen, ['saved_location', 'user_permission', 'incident', 'payment_document']);
+    expect(points.first, {'saved_location': {'111'}});
+    expect(session(), isTrue);
+    expect(socket.diagnostics.applied, 0);
+    expect(frames.last['type'], 'resume');
+    blockMap.complete();
+    await _tick();
+    expect(seen.length, 5);
+    expect(seen.last, 'saved_location');
+    expect(points.last, isEmpty, reason: 'нет раскрытия ID после широкой инвалидации');
+    blockPage.complete();
+    await _tick();
+    expect(frames.last['applied_through'], 1);
+    socket.handle(_changes(after: 1, through: 8));
+    await _tick();
+    expect(frames.last['applied_through'], 8);
+    expect(socket.diagnostics.applied, 2);
+    socket.detach();
+    expect(session(), isFalse);
+  });
+
   test('diagnostics distinguish disabled replay, waiting and catch-up', () async {
     socket.handle({..._ready, 'replay': false});
     expect(socket.diagnostics.phase, ReplayPhase.disabled);

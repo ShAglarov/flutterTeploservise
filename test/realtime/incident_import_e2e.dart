@@ -28,6 +28,7 @@ import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/realtime_transport.dart';
+import 'package:teploservice_flutter/services/request_priority.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
@@ -113,7 +114,6 @@ void main() {
     final incidents = IncidentService(writer, SyncRepository(writerDb), _Device(storage, 'writer'));
     final transport = RealtimeTransport(() => TenantService.currentOrganizationId);
     final service = RealtimeService(storage, device, transport: transport);
-    reader.httpClientAdapter = RealtimeAdapter(reader.httpClientAdapter, transport);
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final container = ProviderContainer(
       overrides: [
@@ -133,6 +133,8 @@ void main() {
           )),
       ],
     );
+    reader.httpClientAdapter = RealtimeAdapter(reader.httpClientAdapter, transport,
+        priority: container.read(requestPriorityProvider));
     final cache = container.read(offlineCacheStoreProvider);
     final sync = container.read(dataSyncServiceProvider);
     var uncertain = false;
@@ -141,6 +143,8 @@ void main() {
     final initial = Completer<void>();
     var incidentChanges = 0;
     var directoryChanges = 0;
+    Completer<void>? holdHouseAck;
+    final preview = Completer<void>();
     transport.bind((scopes, {required recovery, required entityIds, required actionHead}) async {
       await sync.applyCommittedScopes(
         scopes,
@@ -152,7 +156,13 @@ void main() {
         initial.complete();
       }
       if (scopes.contains('incident')) incidentChanges++;
-      if (scopes.contains('saved_location')) directoryChanges++;
+      if (scopes.contains('saved_location')) {
+        directoryChanges++;
+        if (holdHouseAck != null) await holdHouseAck!.future;
+      }
+    }, onPriority: (scopes, ids, active) async {
+      await sync.refreshPriority(scopes, ids, active);
+      if (scopes.contains('incident') && !preview.isCompleted) preview.complete();
     });
 
     try {
@@ -165,7 +175,12 @@ void main() {
       if (env['TEPLO_TEST_DIRECTORY'] == '1') {
         expect(grants!['permissions']['saved_location.read'], isTrue);
         expect(grants['permissions']['saved_location.delete'], isFalse);
-        await _officeDirectory(tester, container, writer, () => uncertain = true, service, () => directoryChanges);
+        final gate = Completer<void>();
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        await _officeDirectory(tester, container, writer, () => uncertain = true, service,
+            () => directoryChanges, () => holdHouseAck = gate, preview, gate, () => incidentChanges);
         return;
       }
       final account = env['TEPLO_TEST_ACCOUNT']!;
@@ -402,6 +417,7 @@ void main() {
 Future<void> _officeDirectory(
   WidgetTester tester, ProviderContainer container, Dio writer, VoidCallback deferProbe,
   RealtimeService service, int Function() changes,
+  VoidCallback blockAck, Completer<void> preview, Completer<void> gate, int Function() incidents,
 ) async {
   final locations = container.read(locationServiceProvider);
   await locations.refreshMapLocations();
@@ -467,6 +483,7 @@ Future<void> _officeDirectory(
     },
   ));
   final beforeCreate = changes();
+  blockAck();
   final elapsed = Stopwatch()..start();
   final result = await writer.post(
     '/locations/',
@@ -491,6 +508,7 @@ Future<void> _officeDirectory(
   expect((await locations.getSavedLocation(id, requireServer: true)).name, '111');
 
   await entered.future.timeout(const Duration(seconds: 8));
+  final beforeIncident = incidents();
   elapsed.reset();
   final incident = await writer.post('/incidents/', data: {
     'title': 'Осмотр нового дома', 'affected_house_ids': [id], 'start_explicit': false,
@@ -501,7 +519,14 @@ Future<void> _officeDirectory(
     if (elapsed.elapsed > const Duration(seconds: 5)) fail('Контакты заблокировали следующий инцидент');
     await tester.pump(const Duration(milliseconds: 20));
   }
-  stdout.writeln('Office incident during contacts download in ${elapsed.elapsedMilliseconds} ms');
+  await preview.future.timeout(const Duration(seconds: 3));
+  expect(incidents(), beforeIncident, reason: 'Приоритетное чтение не должно подтверждать страницу');
+  stdout.writeln('Office incident during contacts download with ACK held in ${elapsed.elapsedMilliseconds} ms');
+  gate.complete();
+  for (var n = 0; incidents() == beforeIncident; n++) {
+    if (n > 250) fail('После приоритетного чтения пропущена обычная страница журнала');
+    await tester.pump(const Duration(milliseconds: 20));
+  }
   expect(find.text('111'), findsOneWidget);
   release.complete();
   for (var n = 0; await cache.countServerRecords(directory) == 0; n++) {

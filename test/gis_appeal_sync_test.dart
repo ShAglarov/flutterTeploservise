@@ -43,6 +43,7 @@ class _Sync extends Fake implements DataSyncService {
     Map<String, Set<String>> entityIds = const {},
     int? actionHead,
     bool gisAppealImport = false,
+    bool Function()? liveSession,
   }) async {
     if (scopes.contains('account')) expect(gisAppealImport, isTrue);
     if (recovery) calls.add(scopes);

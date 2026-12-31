@@ -85,6 +85,7 @@ final Provider<OfflineCacheService> offlineCacheServiceProvider = Provider<Offli
   final gate = ref.read(backgroundProcessGateProvider);
   final service = OfflineCacheService(
     dio: ref.watch(dioProvider),
+    priority: ref.watch(requestPriorityProvider),
     store: ref.watch(offlineCacheStoreProvider),
     repository: ref.watch(syncRepositoryProvider),
     hasPermission: (key) => ref.read(permissionStateProvider).hasPermission(key),
@@ -133,6 +134,7 @@ final offlineCacheFreshnessProvider = StreamProvider<DateTime?>((ref) {
 /// мешает остальным.
 class OfflineCacheService {
   final Dio _dio;
+  final RequestPriority? _priority;
   final OfflineCacheStore _store;
   final SyncRepository _repository;
   final bool Function(String key) _hasPermission;
@@ -149,6 +151,7 @@ class OfflineCacheService {
 
   OfflineCacheService({
     required Dio dio,
+    RequestPriority? priority,
     required OfflineCacheStore store,
     required SyncRepository repository,
     required bool Function(String key) hasPermission,
@@ -161,6 +164,7 @@ class OfflineCacheService {
     this.warmNetwork,
     this.warmEquipment,
   }) : _dio = dio,
+       _priority = priority,
        _store = store,
        _repository = repository,
        _hasPermission = hasPermission,
@@ -433,6 +437,7 @@ class OfflineCacheService {
 
     final results = <bool>[];
     for (final (key, label, body) in steps) {
+      await _priority?.yieldToCommands();
       if (_isAborted) {
         logDebug('📦 [OfflineCache] Warm aborted before section "$key"');
         results.add(false);
@@ -865,6 +870,8 @@ class OfflineCacheService {
         }
       }
       checkCurrent();
+      await _priority?.yieldToCommands();
+      checkCurrent();
       final installed = await _repository.applyLocationPagesIfCurrent(
         version,
         pages,
@@ -983,6 +990,8 @@ class OfflineCacheService {
           options: _snapshotRead(bulk: total >= _bootstrapPage),
           cancelToken: _token,
         );
+        // Never hold a SQLite transaction while yielding to user commands.
+        await _priority?.yieldToCommands();
         checkCurrent();
         if (response.extra[offlineCacheExtraKey] == true) {
           throw StateError('Снимок $section устарел');
@@ -1028,6 +1037,8 @@ class OfflineCacheService {
       if (total != count || await _store.countServerRecords(stage) != count) {
         throw StateError('Неполный снимок $section ($count из $total)');
       }
+      await _priority?.yieldToCommands();
+      checkCurrent();
       final saved = await _store.saveIfCurrent(path, token, () async {
         checkCurrent();
         if (typedScope != null) {

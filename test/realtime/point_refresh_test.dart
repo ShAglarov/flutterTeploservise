@@ -75,6 +75,48 @@ void main() {
     await db.close();
   });
 
+  test('Первая правка видна во время начальной загрузки без преждевременного подтверждения', () async {
+    final finish = repo.beginMapLoad();
+    final shown = Completer<void>();
+    final sub = container.read(realtimeEventBusProvider).all.listen((e) {
+      if (e.entityType == 'saved_location' && !shown.isCompleted) shown.complete();
+    });
+    addTearDown(sub.cancel);
+    server.on('GET', '/api/v1/locations/99', (_) => const FakeReply(200, {
+      'id': 99, 'name': 'Новый дом', 'latitude': 42.9, 'longitude': 47.5, 'created_at': '2026-01-01T10:00:00Z',
+    }));
+    final initialVersion = repo.snapshotVersion('saved_location');
+    final applying = service.applyCommittedScopes(
+      {'saved_location'}, entityIds: {'saved_location': {'99'}}, actionHead: 90,
+      recovery: false, liveSession: () => true,
+    );
+    try {
+      await shown.future.timeout(const Duration(seconds: 2));
+      expect(repo.snapshotVersion('saved_location'), initialVersion);
+      expect(await repo.getSyncCursor('realtime:row:saved_location:99'), isNull);
+      expect((await repo.watchAllLocations().first).single.name, 'Новый дом');
+    } finally {
+      finish();
+      await applying;
+    }
+    expect(await repo.getSyncCursor('realtime:row:saved_location:99'), 90);
+    expect((await repo.watchAllLocations().first).length, 1);
+  });
+
+  test('Смена пользователя во время приоритетного GET не оставляет дом в Drift', () async {
+    var active = true;
+    server.on('GET', '/api/v1/locations/99', (_) {
+      active = false;
+      return const FakeReply(200, {
+        'id': 99, 'name': 'Не сохранять', 'latitude': 42.9, 'longitude': 47.5, 'created_at': '2026-01-01T10:00:00Z',
+      });
+    });
+    await service.refreshPriority({'saved_location'}, {'saved_location': {'99'}}, () => active);
+    expect(active, isFalse);
+    expect(await repo.watchAllLocations().first, isEmpty);
+    expect(await repo.getSyncCursor('realtime:row:saved_location:99'), isNull);
+  });
+
   test(
     'Дом и следующий инцидент не ждут офлайн-копии получателей WhatsApp',
     () async {

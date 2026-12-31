@@ -62,7 +62,7 @@ class IncidentService {
     return (rows: incidents, haveLastComment: haveLastComment);
   }
 
-  Future<IncidentResponse> getIncident(int id, {bool requireServer = false}) async {
+  Future<IncidentResponse> getIncident(int id, {bool requireServer = false, bool Function()? isCurrent}) async {
     final version = _syncRepository.snapshotVersion('incident');
     try {
       final response = await _dio.get('/incidents/$id');
@@ -72,13 +72,14 @@ class IncidentService {
         if (!requireServer) return incident;
         throw StateError('Offline response is not an authoritative snapshot');
       }
-      await _syncRepository.applySnapshotIfCurrent('incident', version,
-          () => _syncRepository.upsertIncidents([incident]));
+      await _syncRepository.applySnapshotIfCurrent('incident', version, () async {
+        if (isCurrent?.call() != false) await _syncRepository.upsertIncidents([incident]);
+      });
       return incident;
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {
         await _syncRepository.applySnapshotIfCurrent('incident', version, () async {
-          if (!(await _syncRepository.pendingIds('incident')).contains(id)) {
+          if (!(await _syncRepository.pendingIds('incident')).contains(id) && isCurrent?.call() != false) {
             await _syncRepository.deleteIncident(id);
           }
         });

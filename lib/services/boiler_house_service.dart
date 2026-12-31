@@ -84,7 +84,7 @@ class BoilerHouseService {
     );
   }
 
-  Future<BoilerHouseResponse> getBoilerHouse(int id, {bool requireServer = false}) async {
+  Future<BoilerHouseResponse> getBoilerHouse(int id, {bool requireServer = false, bool Function()? isCurrent}) async {
     final version = _syncRepository.snapshotVersion('boiler_house');
     final response = await _dio.get('/boiler-houses/$id');
     final result = BoilerHouseResponse.fromJson(response.data);
@@ -93,8 +93,9 @@ class BoilerHouseService {
       if (!requireServer) return result;
       throw StateError('Offline response is not an authoritative snapshot');
     }
-    await _syncRepository.applySnapshotIfCurrent('boiler_house', version,
-        () => _syncRepository.upsertBoilerHouses([result]));
+    await _syncRepository.applySnapshotIfCurrent('boiler_house', version, () async {
+      if (isCurrent?.call() != false) await _syncRepository.upsertBoilerHouses([result]);
+    });
     return result;
   }
 

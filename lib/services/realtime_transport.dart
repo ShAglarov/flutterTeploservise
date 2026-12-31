@@ -13,6 +13,7 @@ import '../utils/platform_info.dart';
 import '../utils/network_errors.dart';
 import 'queue_authorization.dart';
 import 'request_priority.dart';
+import 'realtime_scopes.dart' show networkScopes;
 import 'realtime_cursor.dart'
     if (dart.library.js_interop) 'realtime_cursor_web.dart';
 import 'tenant_service.dart';
@@ -23,6 +24,20 @@ typedef PriorityRefresh = Future<void> Function(
   Map<String, Set<String>> entityIds,
   bool Function() current,
 );
+
+enum _HintLane { access, map, incidents, network, other }
+
+_HintLane _hintLane(Map effects) {
+  // Keep the entire commit together. Slow map reads must not delay a
+  // permission change, a cashier refresh or a subsequent incident.
+  if (effects.keys.any(const {'system', 'all', 'user_permission', 'user', 'organization'}.contains)) {
+    return _HintLane.access;
+  }
+  if (effects.containsKey('incident')) return _HintLane.incidents;
+  if (effects.keys.any(const {'saved_location', 'boiler_house'}.contains)) return _HintLane.map;
+  if (effects.keys.any(networkScopes.contains)) return _HintLane.network;
+  return _HintLane.other;
+}
 
 /// Keep long-running operations on the normal HTTP connection, even if the
 /// socket negotiated RPC. All of Dio's interceptors still apply.
@@ -115,8 +130,7 @@ class RealtimeTransport {
   void Function(Frame)? _send;
   ApplyChanges? _apply;
   PriorityRefresh? _priority;
-  final _hints = <String, Set<String>?>{};
-  bool _refreshing = false;
+  final _hints = <_HintLane, Map<String, Set<String>?>>{};
   String? _incomingEpoch;
   int _incomingThrough = 0;
   int _generation = 0;
@@ -215,7 +229,6 @@ class RealtimeTransport {
   void detach() {
     ++_generation;
     _hints.clear();
-    _refreshing = false;
     _incomingEpoch = null;
     _incomingThrough = 0;
     _cancelRetry();
@@ -324,41 +337,48 @@ class RealtimeTransport {
         _incomingEpoch == null || frame['epoch'] != _incomingEpoch ||
         frame['organization_id'] != _org || frame['user_id'] != _uid ||
         through is! int || through <= _incomingThrough ||
-        effects is! Map || effects.length > 256) return;
+        effects is! Map || effects.isEmpty || effects.length > 256) {
+      return;
+    }
     for (final entry in effects.entries) {
       final name = entry.key;
       final raw = entry.value;
       if (name is! String || name.isEmpty || name.length > 96 ||
-          raw != null && (raw is! List || !raw.every((id) => id is String))) return;
-    }
-    _incomingThrough = through;
-    for (final entry in effects.entries) {
-      final name = entry.key as String;
-      if (_hints.length >= 256 && !_hints.containsKey(name)) continue;
-      final raw = entry.value;
-      final ids = _hints.putIfAbsent(name, () => <String>{});
-      if (ids == null) continue;
-      if (raw is! List || raw.isEmpty || raw.length > 100) {
-        _hints[name] = null;
-      } else {
-        ids.addAll(raw.cast<String>());
-        if (ids.length > 100) _hints[name] = null;
+          raw != null && (raw is! List || !raw.every((id) => id is String))) {
+        return;
       }
     }
-    if (!_refreshing) unawaited(_drainHints(_generation));
+    _incomingThrough = through;
+    final lane = _hintLane(effects);
+    final start = !_hints.containsKey(lane);
+    final pending = _hints.putIfAbsent(lane, () => {});
+    for (final entry in effects.entries) {
+      final name = entry.key as String;
+      if (pending.length >= 256 && !pending.containsKey(name)) continue;
+      final raw = entry.value;
+      final ids = pending.putIfAbsent(name, () => <String>{});
+      if (ids == null) continue;
+      if (raw is! List || raw.isEmpty || raw.length > 100) {
+        pending[name] = null;
+      } else {
+        ids.addAll(raw.cast<String>());
+        if (ids.length > 100) pending[name] = null;
+      }
+    }
+    if (start) unawaited(_drainHints(_generation, lane));
   }
 
-  Future<void> _drainHints(int generation) async {
-    _refreshing = true;
+  Future<void> _drainHints(int generation, _HintLane lane) async {
+    final pending = _hints[lane]!;
     bool current() => generation == _generation && _current;
     try {
-      while (current() && _hints.isNotEmpty && _priority != null) {
-        final scopes = _hints.keys.toSet();
+      while (current() && pending.isNotEmpty && _priority != null) {
+        final scopes = pending.keys.toSet();
         final ids = <String, Set<String>>{
-          for (final item in _hints.entries)
+          for (final item in pending.entries)
             if (item.value != null) item.key: item.value!,
         };
-        _hints.clear();
+        pending.clear();
         try {
           await _priority!(scopes, ids, current);
         } catch (_) {
@@ -367,7 +387,7 @@ class RealtimeTransport {
         }
       }
     } finally {
-      if (generation == _generation) _refreshing = false;
+      if (generation == _generation) _hints.remove(lane);
     }
   }
 

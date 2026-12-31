@@ -9,6 +9,7 @@ import 'device_id_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'realtime_service.dart';
 import 'realtime_transport.dart' show httpOnlyExtraKey;
+import 'request_priority.dart';
 
 final syncServiceProvider = Provider<SyncService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -16,7 +17,8 @@ final syncServiceProvider = Provider<SyncService>((ref) {
   final dataSyncService = ref.watch(dataSyncServiceProvider);
   final deviceService = ref.watch(deviceIdServiceProvider);
   final realtimeService = ref.watch(realtimeServiceProvider);
-  final service = SyncService(dio, syncRepo, dataSyncService, deviceService, realtimeService);
+  final service = SyncService(dio, syncRepo, dataSyncService, deviceService, realtimeService,
+      priority: ref.watch(requestPriorityProvider));
 
   service.start();
   ref.onDispose(() => service.dispose());
@@ -32,6 +34,7 @@ class SyncService {
   final DataSyncService _dataSyncService;
   final DeviceIdService _deviceService;
   final RealtimeService _realtimeService;
+  final RequestPriority? priority;
 
   Future<void>? _running;
   bool _runAgain = false;
@@ -46,7 +49,8 @@ class SyncService {
   StreamSubscription<bool>? _connectionSub;
   StreamSubscription<void>? _recoverySub;
 
-  SyncService(this._dio, this._syncRepo, this._dataSyncService, this._deviceService, this._realtimeService);
+  SyncService(this._dio, this._syncRepo, this._dataSyncService, this._deviceService, this._realtimeService,
+      {this.priority});
 
   void start() {
     if (_disposed || _connectionSub != null) return;
@@ -142,7 +146,11 @@ class SyncService {
         // BATCH MODE: suppress per-action UI refreshes, fire once after all actions
         _dataSyncService.enterBatchMode();
         try {
+          var batch = 0;
           for (final action in actions) {
+            // HTTP replay is ordered. Yield between chunks, outside both
+            // the SQLite transaction and the per-domain ordering barrier.
+            if (batch++ % 16 == 0) await priority?.yieldToCommands();
             if (stale() || action is! Map) return;
             final applied = await _dataSyncService.processAction(Map<String, dynamic>.from(action));
             if (!applied) {

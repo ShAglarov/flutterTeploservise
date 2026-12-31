@@ -61,6 +61,7 @@ class _Locations extends Fake implements LocationService {
   Future<SavedLocationResponse> getSavedLocation(
     int id, {
     bool requireServer = false,
+    bool Function()? isCurrent,
   }) async {
     expect(requireServer, isTrue);
     return SavedLocationResponse(

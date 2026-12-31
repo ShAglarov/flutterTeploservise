@@ -469,7 +469,7 @@ class LocationService {
     return locations;
   }
 
-  Future<SavedLocationResponse> getSavedLocation(int id, {bool requireServer = false}) async {
+  Future<SavedLocationResponse> getSavedLocation(int id, {bool requireServer = false, bool Function()? isCurrent}) async {
     final version = _syncRepository.snapshotVersion('saved_location');
     final response = await _dio.get('/locations/$id',
         options: requireServer ? _directoryOptions(requireServer: true) : null);
@@ -479,8 +479,9 @@ class LocationService {
       if (!requireServer) return result;
       throw StateError('Offline response is not an authoritative snapshot');
     }
-    await _syncRepository.applySnapshotIfCurrent('saved_location', version,
-        () => _syncRepository.upsertSavedLocations([result]));
+    await _syncRepository.applySnapshotIfCurrent('saved_location', version, () async {
+      if (isCurrent?.call() != false) await _syncRepository.upsertSavedLocations([result]);
+    });
     return result;
   }
 
