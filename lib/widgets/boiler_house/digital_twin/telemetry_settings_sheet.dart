@@ -1,4 +1,5 @@
-/// 4-вкладочная iOS-шторка управления Цифровым двойником и телеметрией котельной:
+/// При отдельном праве записи в журнал доступен только замер смены.
+/// Полный режим также включает настройки, дооснащение и качество данных.
 /// 1) «Замер смены» — ручной ввод T/P/G для котельных без контроллеров;
 /// 2) «Уставки» — выбор температурного графика (95/70, 105/70, 115/70), порогов давления/подпитки/КПД;
 /// 3) «Контроллеры» — выпуск `X-Telemetry-Key` для ОВЕН / ЛЭРС / JSON API + готовый пример интеграции;
@@ -11,7 +12,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../database/offline_identity.dart';
 import '../../../models/telemetry_models.dart';
+import '../../../services/permission_service.dart';
+import '../../../services/tenant_service.dart';
 import '../../../providers/boiler_digital_twin_provider.dart';
 import '../../../services/telemetry_service.dart';
 import '../../../services/equipment_service.dart';
@@ -56,8 +60,72 @@ class TelemetrySettingsSheet extends ConsumerStatefulWidget {
   ConsumerState<TelemetrySettingsSheet> createState() => _TelemetrySettingsSheetState();
 }
 
-class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
-    with SingleTickerProviderStateMixin, RealtimeScreenMixin<TelemetrySettingsSheet> {
+class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet> {
+  late final int _session;
+  late final OfflineIdentity _owner;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = TenantService.sessionGeneration;
+    _owner = ref.read(offlineIdentityProvider);
+  }
+
+  bool _current() => mounted && _session == TenantService.sessionGeneration &&
+      _owner == ref.read(offlineIdentityProvider);
+
+  @override
+  Widget build(BuildContext context) {
+    final rights = ref.watch(permissionStateProvider);
+    if (ref.watch(tenantSessionProvider) != _session ||
+        ref.watch(offlineIdentityProvider) != _owner || !rights.canSubmitManualMeasurement) {
+      return const Material(child: SafeArea(child: Padding(
+        padding: EdgeInsets.all(24),
+        child: Text('Нет доступа к замеру смены'),
+      )));
+    }
+    // При отзыве настройки удаляем весь прежний редактор вместе с
+    // подписками, черновиками и данными контроллеров.
+    final manualOnly = !rights.canRunBoilerSimulation;
+    return _TelemetryEditor(
+      key: ValueKey(manualOnly),
+      boilerHouseId: widget.boilerHouseId,
+      twin: widget.twin,
+      initialTab: widget.initialTab,
+      manualOnly: manualOnly,
+      current: _current,
+    );
+  }
+}
+
+class _TelemetryEditor extends ConsumerStatefulWidget {
+  final int boilerHouseId;
+  final BoilerDigitalTwinModel twin;
+  final int initialTab;
+  final bool manualOnly;
+  final bool Function() current;
+
+  const _TelemetryEditor({
+    super.key,
+    required this.boilerHouseId,
+    required this.twin,
+    required this.initialTab,
+    required this.manualOnly,
+    required this.current,
+  });
+
+  @override
+  ConsumerState<_TelemetryEditor> createState() => _TelemetryEditorState();
+}
+
+class _TelemetryEditorState extends ConsumerState<_TelemetryEditor>
+    with SingleTickerProviderStateMixin, RealtimeScreenMixin<_TelemetryEditor> {
+  bool get _canConfigure => mounted && widget.current() && !widget.manualOnly &&
+      ref.read(permissionStateProvider).canRunBoilerSimulation;
+
+  bool get _canMeasure => mounted && widget.current() &&
+      ref.read(permissionStateProvider).canSubmitManualMeasurement;
+
   late final LiveConflictController _settings;
   int _devicesRequest = 0;
   int _qualityRequest = 0;
@@ -94,7 +162,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   List<BoilerTelemetryDeviceModel> _devices = const [];
   bool _loadingDevices = true;
   String? _newlyCreatedKey;
-  final _devNameCtrl = TextEditingController(text: 'Шкаф ОВЕН ПЛК210');
+  late final _devNameCtrl = TextEditingController(text: 'Шкаф ОВЕН ПЛК210');
   String _devProfile = 'owen_cloud';
 
   // Вкладка 4: Режим схемы
@@ -105,7 +173,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   BoilerTelemetryCommissioningModel? _commissioning;
   int _commStage = 1;
   List<CommissioningPointModel> _commPoints = const [];
-  final _commNotesCtrl = TextEditingController();
+  late final _commNotesCtrl = TextEditingController();
   bool _loadingComm = true;
 
   // Вкладка 6: Качество данных (Data Quality)
@@ -123,9 +191,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 6, vsync: this, initialIndex: widget.initialTab.clamp(0, 5));
     final l = widget.twin.latest;
-    final c = widget.twin.config;
 
     _tSupCtrl = TextEditingController(text: l?.supplyTempC?.toStringAsFixed(1) ?? '65.0');
     _pSupCtrl = TextEditingController(text: l?.supplyPressureKgf?.toStringAsFixed(2) ?? '6.20');
@@ -137,6 +203,9 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     _gGasCtrl = TextEditingController(text: l?.gasFlowM3H?.toStringAsFixed(1) ?? '335.0');
     _tOutCtrl = TextEditingController(text: l?.outdoorTempC?.toStringAsFixed(1) ?? '5.0');
 
+    if (widget.manualOnly) return;
+    _tabs = TabController(length: 6, vsync: this, initialIndex: widget.initialTab.clamp(0, 5));
+    final c = widget.twin.config;
     _curveCode = c.tempCurveCode;
     _pressureUnit = c.pressureUnit;
     _minGasCtrl = TextEditingController(text: c.minGasPressureKgf.toStringAsFixed(2));
@@ -167,6 +236,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       onCleanPatch: _applyPatch,
     )..addListener(() { if (mounted) setState(() {}); });
     _settings.resetDirty();
+    if (!_canConfigure) return;
     ref.listenManual(boilerDigitalTwinProvider(widget.boilerHouseId).select(
       (state) => state.twin?.config,
     ), (previous, next) {
@@ -262,8 +332,10 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
 
   @override
   void dispose() {
-    _settings.dispose();
-    _tabs.dispose();
+    if (!widget.manualOnly) {
+      _settings.dispose();
+      _tabs.dispose();
+    }
     for (final ctrl in [
       _tSupCtrl,
       _pSupCtrl,
@@ -274,16 +346,18 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       _pGasCtrl,
       _gGasCtrl,
       _tOutCtrl,
-      _minGasCtrl,
-      _maxMakeupCtrl,
-      _targetEffCtrl,
-      _tempDevCtrl,
-      _offlineSecCtrl,
-      _escalationMinCtrl,
-      _autoIncidentMinCtrl,
-      _devNameCtrl,
-      _customUrlCtrl,
-      _commNotesCtrl,
+      if (!widget.manualOnly) ...[
+        _minGasCtrl,
+        _maxMakeupCtrl,
+        _targetEffCtrl,
+        _tempDevCtrl,
+        _offlineSecCtrl,
+        _escalationMinCtrl,
+        _autoIncidentMinCtrl,
+        _devNameCtrl,
+        _customUrlCtrl,
+        _commNotesCtrl,
+      ],
     ]) {
       ctrl.dispose();
     }
@@ -294,6 +368,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       double.tryParse(c.text.trim().replaceAll(',', '.'));
 
   Future<void> _loadDevices() async {
+    if (!_canConfigure) return;
     final request = ++_devicesRequest;
     try {
       final list = await ref
@@ -311,6 +386,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _saveManual() async {
+    if (!_canMeasure || _saving) return;
     setState(() => _saving = true);
     final ok = await ref
         .read(boilerDigitalTwinProvider(widget.boilerHouseId).notifier)
@@ -327,7 +403,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     });
     if (mounted) {
       setState(() => _saving = false);
-      if (ok) {
+      if (ok && _canMeasure) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Замер смены сохранён и обновлён на схеме')),
         );
@@ -337,6 +413,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _saveThresholds() async {
+    if (!_canConfigure) return;
     setState(() => _saving = true);
     final ok = await ref
         .read(boilerDigitalTwinProvider(widget.boilerHouseId).notifier)
@@ -370,6 +447,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _saveVisualMode() async {
+    if (!_canConfigure) return;
     setState(() => _saving = true);
     final ok = await ref
         .read(boilerDigitalTwinProvider(widget.boilerHouseId).notifier)
@@ -388,6 +466,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _createDevice() async {
+    if (!_canConfigure) return;
     final name = _devNameCtrl.text.trim();
     if (name.length < 2) return;
     setState(() => _saving = true);
@@ -521,7 +600,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     }
 
     return Container(
-      key: const ValueKey('telemetry_settings_sheet'),
+      key: ValueKey(widget.manualOnly ? 'telemetry_manual_sheet' : 'telemetry_settings_sheet'),
       height: media.size.height * 0.84,
       decoration: BoxDecoration(
         color: theme.scaffoldBackgroundColor,
@@ -557,7 +636,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                   Padding(
                     padding: const EdgeInsets.only(top: 1),
                     child: IosSquircleIcon(
-                      icon: Icons.tune_rounded,
+                      icon: widget.manualOnly ? Icons.edit_note_rounded : Icons.tune_rounded,
                       color: accent,
                       size: isNarrow ? 34 : 36,
                     ),
@@ -568,7 +647,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Настройки телеметрии и схемы',
+                          widget.manualOnly ? 'Замер смены' : 'Настройки телеметрии и схемы',
                           softWrap: true,
                           maxLines: 3,
                           overflow: TextOverflow.ellipsis,
@@ -608,72 +687,76 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
               ),
             ),
             Divider(height: 1, thickness: 0.75, color: dividerInk),
-            LiveConflictBanner(
-              controller: _settings,
-              entityLabel: 'Настройки телеметрии',
-            ),
-            NotificationListener<ScrollMetricsNotification>(
-              onNotification: (n) {
-                _updateTabScrollHints(n.metrics);
-                return false;
-              },
-              child: NotificationListener<ScrollNotification>(
+            if (widget.manualOnly)
+              Expanded(child: _buildManualTab(accent))
+            else ...[
+              LiveConflictBanner(
+                controller: _settings,
+                entityLabel: 'Настройки телеметрии',
+              ),
+              NotificationListener<ScrollMetricsNotification>(
                 onNotification: (n) {
                   _updateTabScrollHints(n.metrics);
                   return false;
                 },
-                child: Stack(
-                  alignment: Alignment.center,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (n) {
+                    _updateTabScrollHints(n.metrics);
+                    return false;
+                  },
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      TabBar(
+                        controller: _tabs,
+                        isScrollable: true,
+                        tabAlignment: TabAlignment.start,
+                        dividerColor: Colors.transparent,
+                        labelColor: tabActiveInk,
+                        unselectedLabelColor: secondaryInk,
+                        indicatorColor: tabActiveInk,
+                        indicatorWeight: 2.5,
+                        labelPadding: EdgeInsets.symmetric(
+                          horizontal: isNarrow ? 12 : 16,
+                        ),
+                        labelStyle: baseLabel.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        unselectedLabelStyle: baseLabel.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        tabs: const [
+                          Tab(text: 'Замер смены'),
+                          Tab(text: 'Уставки и график'),
+                          Tab(text: 'Контроллеры (API)'),
+                          Tab(text: 'Схема 2.5D/3D'),
+                          Tab(text: 'Дооснащение (4 этапа)'),
+                          Tab(text: 'Качество данных'),
+                        ],
+                      ),
+                      if (_tabsCanScrollLeft) buildTabScrollHint(isRight: false),
+                      if (_tabsCanScrollRight) buildTabScrollHint(isRight: true),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(height: 1, thickness: 0.75, color: dividerInk),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabs,
                   children: [
-                    TabBar(
-                      controller: _tabs,
-                      isScrollable: true,
-                      tabAlignment: TabAlignment.start,
-                      dividerColor: Colors.transparent,
-                      labelColor: tabActiveInk,
-                      unselectedLabelColor: secondaryInk,
-                      indicatorColor: tabActiveInk,
-                      indicatorWeight: 2.5,
-                      labelPadding: EdgeInsets.symmetric(
-                        horizontal: isNarrow ? 12 : 16,
-                      ),
-                      labelStyle: baseLabel.copyWith(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                      unselectedLabelStyle: baseLabel.copyWith(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      tabs: const [
-                        Tab(text: 'Замер смены'),
-                        Tab(text: 'Уставки и график'),
-                        Tab(text: 'Контроллеры (API)'),
-                        Tab(text: 'Схема 2.5D/3D'),
-                        Tab(text: 'Дооснащение (4 этапа)'),
-                        Tab(text: 'Качество данных'),
-                      ],
-                    ),
-                    if (_tabsCanScrollLeft) buildTabScrollHint(isRight: false),
-                    if (_tabsCanScrollRight) buildTabScrollHint(isRight: true),
+                    _buildManualTab(accent),
+                    _buildThresholdsTab(accent),
+                    _buildDevicesTab(accent, onSurface),
+                    _buildVisualTab(accent, onSurface),
+                    _buildCommissioningTab(accent, onSurface),
+                    _buildDataQualityTab(accent, onSurface),
                   ],
                 ),
               ),
-            ),
-            Divider(height: 1, thickness: 0.75, color: dividerInk),
-            Expanded(
-              child: TabBarView(
-                controller: _tabs,
-                children: [
-                  _buildManualTab(accent),
-                  _buildThresholdsTab(accent),
-                  _buildDevicesTab(accent, onSurface),
-                  _buildVisualTab(accent, onSurface),
-                  _buildCommissioningTab(accent, onSurface),
-                  _buildDataQualityTab(accent, onSurface),
-                ],
-              ),
-            ),
+            ],
           ],
         ),
       ),
@@ -1487,6 +1570,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
               ),
               icon: Icon(Icons.block_rounded, color: revokeIconInk, size: 19),
               onPressed: () async {
+                if (!_canConfigure) return;
                 await ref
                     .read(telemetryServiceProvider)
                     .revokeDevice(widget.boilerHouseId, d.id);
@@ -1761,6 +1845,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                             foregroundColor: focusBorder,
                           ),
                           onPressed: () {
+                            if (!_canConfigure) return;
                             Clipboard.setData(
                               ClipboardData(text: _newlyCreatedKey!),
                             );
@@ -1934,6 +2019,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _loadCommissioning() async {
+    if (!_canConfigure) return;
     final request = ++_commissioningRequest;
     try {
       final c = await ref.read(telemetryServiceProvider).fetchCommissioning(widget.boilerHouseId);
@@ -1949,6 +2035,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _saveCommissioning() async {
+    if (!_canConfigure) return;
     setState(() => _saving = true);
     try {
       final updated = await ref.read(telemetryServiceProvider).updateCommissioning(
@@ -1979,6 +2066,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _loadDataQuality() async {
+    if (!_canConfigure) return;
     final request = ++_qualityRequest;
     try {
       final dq = await ref.read(telemetryServiceProvider).fetchDataQuality(widget.boilerHouseId);
@@ -1994,10 +2082,12 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _sendTestPacket() async {
+    if (!_canConfigure) return;
     if (_sendingTestPacket) return;
     setState(() => _sendingTestPacket = true);
     try {
       await ref.read(telemetryServiceProvider).sendTestPacket(widget.boilerHouseId);
+      if (!_canConfigure) return;
       await ref.read(boilerDigitalTwinProvider(widget.boilerHouseId).notifier).refresh();
       await _loadDataQuality();
       if (mounted) {

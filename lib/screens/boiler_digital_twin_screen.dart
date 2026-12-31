@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../models/permission_key.dart';
 import '../models/telemetry_models.dart';
 import '../providers/boiler_digital_twin_provider.dart';
@@ -149,6 +150,9 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     final notifier = ref.read(boilerDigitalTwinProvider(boilerHouseId).notifier);
     final perms = ref.watch(permissionStateProvider);
     final canWrite = perms.canRunBoilerSimulation;
+    final canMeasure = perms.canSubmitManualMeasurement;
+    final session = TenantService.sessionGeneration;
+    final owner = ref.watch(offlineIdentityProvider);
     final canCreateIncident = perms.hasPermission(PermissionKey.incidentCreate);
 
     final theme = Theme.of(context);
@@ -162,6 +166,17 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
         ? const Color(0xFF8E8E93)
         : const Color(0xFF6E6E73);
     final twin = state.twin;
+    void openMeasurement() {
+      if (!mounted || session != TenantService.sessionGeneration ||
+          owner != ref.read(offlineIdentityProvider) ||
+          !ref.read(permissionStateProvider).canSubmitManualMeasurement) {
+        return;
+      }
+      final current = ref.read(boilerDigitalTwinProvider(boilerHouseId)).twin;
+      if (current == null || current.boilerHouseId != boilerHouseId) return;
+      showTelemetrySettingsSheet(context, boilerHouseId: boilerHouseId, twin: current);
+    }
+
     final latest = twin?.latest;
     final isEmptyState = twin == null || latest == null;
     final screenW = MediaQuery.sizeOf(context).width;
@@ -403,21 +418,20 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                               ),
                             ),
                           ),
-                          if (canWrite) ...[
+                          if (canMeasure) ...[
                             const SizedBox(width: 6),
                             Tooltip(
-                              message: 'Настройки датчиков, графика, дооснащения и замера смены',
+                              message: canWrite
+                                  ? 'Настройки датчиков, графика, дооснащения и замера смены'
+                                  : 'Замер смены',
                               child: IosMapLiquidGlass(
                                 borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
-                                inkWellKey: const ValueKey('twin_settings_btn'),
-                                onTap: () => showTelemetrySettingsSheet(
-                                  context,
-                                  boilerHouseId: boilerHouseId,
-                                  twin: twin,
-                                ),
+                                inkWellKey: ValueKey(canWrite ? 'twin_settings_btn' : 'twin_manual_btn'),
+                                onTap: openMeasurement,
                                 child: Padding(
                                   padding: const EdgeInsets.all(7.5),
-                                  child: Icon(Icons.tune_rounded, size: 17.5, color: onSurface),
+                                  child: Icon(canWrite ? Icons.tune_rounded : Icons.edit_note_rounded,
+                                      size: 17.5, color: onSurface),
                                 ),
                               ),
                             ),
@@ -456,12 +470,8 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                                 _openPilotKpi();
                               } else if (action == 'comparison') {
                                 _openComparison();
-                              } else if (action == 'settings') {
-                                showTelemetrySettingsSheet(
-                                  context,
-                                  boilerHouseId: boilerHouseId,
-                                  twin: twin,
-                                );
+                              } else if (action == 'settings' || action == 'manual') {
+                                openMeasurement();
                               }
                             },
                             itemBuilder: (ctx) => [
@@ -491,6 +501,16 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                                     contentPadding: EdgeInsets.zero,
                                     leading: Icon(Icons.tune_rounded, size: 19),
                                     title: Text('Настройки и дооснащение'),
+                                  ),
+                                )
+                              else if (canMeasure)
+                                const PopupMenuItem(
+                                  value: 'manual',
+                                  child: ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: Icon(Icons.edit_note_rounded, size: 19),
+                                    title: Text('Замер смены'),
                                   ),
                                 ),
                             ],

@@ -281,6 +281,8 @@ void main() {
       });
       await loaded.future.timeout(const Duration(seconds: 2));
       expect(app.read(provider).twin?.boilerHouseAddress, 'Котельная 1');
+      (app.read(access.permissionStateProvider.notifier) as access.ActionRights)
+          .change({access.PermissionKey.equipmentWrite});
       final pending = app.read(provider.notifier).updateConfig({});
       loaded = Completer<void>();
       identity.select(server: 'two');
