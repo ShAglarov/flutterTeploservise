@@ -736,6 +736,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Карточек: 0'), findsOneWidget);
       expect(directory.countRequests - requests, early ? 1 : 2);
+      directory.boilers.add([directory.boiler('К6')]);
+      await tester.pumpAndSettle();
+      expect(find.text('К6'), findsOneWidget);
+      directory.boilers.add([]);
+      await tester.pumpAndSettle();
+      expect(find.text('К6'), findsNothing);
+      expect(find.text('Список котельных пока пуст'), findsOneWidget);
     });
   }
 

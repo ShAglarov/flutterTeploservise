@@ -129,6 +129,15 @@ class BoilerHouseDetailSheet extends ConsumerStatefulWidget {
 class _BoilerHouseDetailSheetState
     extends ConsumerState<BoilerHouseDetailSheet>
     with RealtimeScreenMixin<BoilerHouseDetailSheet> {
+  bool _seenOnMap = false;
+
+  void _closeSheet() {
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive && !route.isFirst) {
+      Navigator.of(context).removeRoute(route);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -137,10 +146,7 @@ class _BoilerHouseDetailSheetState
       entityId: widget.initialBoilerHouse.id,
       onEvent: (event) {
         if (event.entityType != 'boiler_house' || event.action != RealtimeAction.delete) return;
-        final route = ModalRoute.of(context);
-        if (route != null && route.isActive && !route.isFirst) {
-          Navigator.of(context).removeRoute(route);
-        }
+        _closeSheet();
       },
     );
   }
@@ -245,13 +251,23 @@ class _BoilerHouseDetailSheetState
     final mapData = ref.watch(mapDataProvider);
     final perms = ref.watch(permissionStateProvider);
 
-    BoilerHouseResponse bh = widget.initialBoilerHouse;
-    for (final candidate in mapData.boilerHouses) {
-      if (candidate.id == bh.id) {
-        bh = candidate;
-        break;
-      }
+    final id = widget.initialBoilerHouse.id;
+    final row = mapData.boilerHouses.where((item) => item.id == id).firstOrNull;
+    if (row != null) _seenOnMap = true;
+    // В v3 при удалении приходит reload. Подтверждение даёт исчезновение
+    // ранее прочитанной строки из Drift, включая удаление последней записи.
+    bool ready(MapDataState map) => !map.isLoading && !map.localStoreUnavailable;
+    if (_seenOnMap && row == null && ready(mapData)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || widget.initialBoilerHouse.id != id) return;
+        final latest = ref.read(mapDataProvider);
+        if (ready(latest) && !latest.boilerHouses.any((item) => item.id == id)) {
+          _closeSheet();
+        }
+      });
+      return const SizedBox.shrink();
     }
+    final bh = row ?? widget.initialBoilerHouse;
 
     final metrics = BoilerHouseMetrics.fromMapData(bh, mapData);
     final bhPhotos =
