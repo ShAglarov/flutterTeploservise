@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/action_log_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
@@ -150,6 +151,7 @@ class _Client {
     container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(db),
+        isOfflineProvider.overrideWithValue(false),
         dioProvider.overrideWithValue(dio),
         realtimeTransportProvider.overrideWithValue(transport),
         permissionStateProvider.overrideWith(_Permissions.new),
@@ -229,6 +231,40 @@ class _Client {
 }
 
 void main() {
+  test('Сетевой экран ПД получает сигнал при занятом Drift, ACK ждёт удаления кэша', () async {
+    SharedPreferences.setMockInitialValues({});
+    final journal = _Journal()..changes.add({'payment_document': ['9']});
+    final client = _Client(journal, 42);
+    addTearDown(client.close);
+    expect(client.container.read(isOfflineProvider), isFalse);
+    await client.cache.putHttp('doc', '/payment-documents/9/details', 'old', 200);
+    await client.connect();
+    final remote = client.container.read(realtimeEventBusProvider)
+        .onEntitiesCoalesced({'payment_document'}, readsFromServer: true).first;
+    final busy = Completer<void>();
+    final release = Completer<void>();
+    final transaction = client.db.transaction(() async {
+      await client.db.customSelect('SELECT 1').get();
+      busy.complete();
+      await release.future;
+    });
+    await busy.future;
+    final delivery = client.deliver(journal.page(0));
+    try {
+      final batch = await remote.timeout(const Duration(seconds: 1));
+      expect(batch.single.entityIdInt, 9);
+      expect(client.outgoing.where((f) => f['type'] == 'applied'), isEmpty);
+      expect(client.bus, isEmpty);
+    } finally {
+      release.complete();
+      await transaction;
+      expect((await delivery)['applied_through'], 1);
+    }
+    expect(await client.cache.getHttp('doc'), isNull);
+    expect(client.bus, ['payment_document']);
+    expect((await client.connect())['after'], 1);
+  });
+
   test('Снимок 84 областей SQLite v3 доходит до шины Flutter', () async {
     SharedPreferences.setMockInitialValues({});
     // Synthetic hub.allowed output for all capture tables, all three photo
