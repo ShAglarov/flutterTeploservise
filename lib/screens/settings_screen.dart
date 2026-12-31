@@ -4140,10 +4140,20 @@ class UserProfileScreen extends StatelessWidget {
   Widget build(BuildContext context) => EmployeeGuard(target: user, child: _EmployeeCard(user));
 }
 
-class _EmployeeCard extends ConsumerWidget {
+class _EmployeeCard extends ConsumerStatefulWidget {
   const _EmployeeCard(this.user);
 
   final APIUserResponse user;
+
+  @override
+  ConsumerState<_EmployeeCard> createState() => _EmployeeCardState();
+}
+
+class _EmployeeCardState extends ConsumerState<_EmployeeCard> {
+  APIUserResponse get user => widget.user;
+  bool _confirmingDelete = false;
+  bool _deleting = false;
+  bool _deleted = false;
 
   String _getFullName([APIUserResponse? target]) {
     final u = target ?? user;
@@ -4236,13 +4246,30 @@ class _EmployeeCard extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     // Подписываемся на presence — UI перестраивается при смене онлайн/оффлайн
     // и после редактирования профиля.
     final usersState = ref.watch(usersWithPresenceProvider);
     watchUserRemoval(context, ref, user.id);
-    final currentUser =
-        usersState.users.where((u) => u.id == user.id).firstOrNull ?? user;
+    if (_deleting || _deleted) {
+      return PopScope(
+        canPop: !_deleting,
+        child: Scaffold(
+          appBar: AppBar(title: const Text('Профиль'), automaticallyImplyLeading: !_deleting),
+          body: Center(
+            child: _deleted
+                ? const Text('Пользователь удалён')
+                : const Column(mainAxisSize: MainAxisSize.min, children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 12),
+                    Text('Удаление пользователя…'),
+                  ]),
+          ),
+        ),
+      );
+    }
+    final listed = usersState.users.where((u) => u.id == user.id).firstOrNull;
+    final currentUser = listed ?? user;
     if (currentUser.isDeleted == true ||
         (currentUser.organizationId != null && currentUser.organizationId != ref.watch(employeeOrganizationProvider))) {
       return Scaffold(
@@ -4657,6 +4684,15 @@ class _EmployeeCard extends ConsumerWidget {
                   ),
                 ),
 
+                if (online && listed != null && mayDeleteEmployee(listed, actor, perms)) ...[
+                  const SizedBox(height: 20),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(foregroundColor: AppTheme.red(context)),
+                    icon: const Icon(Icons.person_remove_outlined),
+                    label: const Text('Удалить пользователя'),
+                    onPressed: () => _deleteEmployee(listed),
+                  ),
+                ],
                 const SizedBox(height: 40),
               ],
             ),
@@ -4664,6 +4700,96 @@ class _EmployeeCard extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _deleteEmployee(APIUserResponse target) async {
+    if (_confirmingDelete || _deleting || _deleted) return;
+    final session = ref.read(employeeSessionProvider);
+    final actor = ref.read(employeeActorProvider);
+    final service = ref.read(userServiceProvider);
+    final card = ModalRoute.of(context);
+    bool sameSession() =>
+        mounted && user.id == target.id &&
+        identical(session, ref.read(employeeSessionProvider)) &&
+        actor == ref.read(employeeActorProvider) &&
+        identical(service, ref.read(userServiceProvider)) &&
+        ref.read(permissionStateProvider).allowsAction(PermissionKey.userRead);
+
+    bool allowed() {
+      if (!sameSession() || ref.read(isOfflineProvider) || card?.isCurrent != true) return false;
+      final current = ref.read(usersWithPresenceProvider).users
+          .where((u) => u.id == target.id).firstOrNull;
+      return current != null &&
+          (current.organizationId == null || current.organizationId == ref.read(employeeOrganizationProvider)) &&
+          current.username == target.username && _getFullName(current) == _getFullName(target) &&
+          mayDeleteEmployee(current, actor, ref.read(permissionStateProvider));
+    }
+
+    if (!allowed()) return;
+    _confirmingDelete = true;
+    final bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => EmployeeGuard(
+          target: target,
+          permission: PermissionKey.userDelete,
+          online: true,
+          child: AlertDialog(
+            scrollable: true,
+            title: const Text('Удалить пользователя?'),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(_getFullName(target), style: const TextStyle(fontWeight: FontWeight.w600)),
+                Text('@${target.username}'),
+                const SizedBox(height: 12),
+                const Text('Доступ будет прекращён, активные сеансы завершены. История сохранится.'),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Удалить'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      _confirmingDelete = false;
+    }
+    if (confirmed != true || !allowed()) return;
+    setState(() => _deleting = true);
+    try {
+      await service.deleteUser(target.id);
+    } catch (error) {
+      if (!mounted || !sameSession() || card?.isCurrent != true) return;
+      final status = error is DioException ? error.response?.statusCode : null;
+      final message = switch (status) {
+        401 || 403 => 'Нет прав на удаление этого пользователя.',
+        404 => 'Сотрудник не найден. Обновите список пользователей.',
+        409 => 'Удаление недоступно. Проверьте назначения сотрудника.',
+        _ => 'Сервер не подтвердил удаление. Обновите список и проверьте подключение.',
+      };
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      return;
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+    if (!mounted || !sameSession()) return;
+    setState(() => _deleted = true);
+    if (card?.isCurrent == true) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Пользователь удалён')));
+    }
+    await ref.read(usersWithPresenceProvider.notifier).refresh();
+    // Событие удаления или обновление списка уже могло закрыть эту карточку.
+    if (sameSession() && card != null && card.isActive && !card.isFirst) {
+      card.navigator?.removeRoute(card);
+    }
   }
 
   Future<void> _showUserAccountActivity(BuildContext context, WidgetRef ref) async {

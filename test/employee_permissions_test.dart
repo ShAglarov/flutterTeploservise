@@ -20,6 +20,7 @@ import 'support/action_rights.dart';
 
 const _manage = PermissionKey.userManagePermissions;
 const _read = PermissionKey.userRead;
+const _delete = PermissionKey.userDelete;
 const _update = PermissionKey.userUpdate;
 const _create = PermissionKey.userCreate;
 const _registry = '/permissions/registry';
@@ -38,12 +39,17 @@ APIUserResponse _employee({bool protected = false, String role = 'OPERATOR'}) =>
     });
 
 class _Users extends UsersNotifier {
-  _Users(this.person);
+  _Users(this.person, this.api);
+  final _Api api;
   final APIUserResponse person;
   @override
   UsersState build() => UsersState(users: [person], isLoading: false);
   @override
-  Future<void> refresh() async {}
+  Future<void> refresh() async {
+    if (api.deleted) await super.refresh();
+  }
+
+  void remove() => state = state.copyWith(users: const []);
 }
 
 class _Api {
@@ -59,6 +65,7 @@ class _Api {
   final release = Completer<void>();
   bool conflict = false;
   bool cached = false;
+  bool deleted = false;
   String role = 'OPERATOR';
   int org = 9;
   int version = 5;
@@ -82,6 +89,8 @@ class _Api {
             return;
           }
           final data = switch (r.path) {
+            '/users/42' when r.method == 'DELETE' => {'ok': true},
+            '/users/' when r.method == 'GET' => <dynamic>[],
             _registry => {
               'items': [
                 if (includeFinance)
@@ -138,6 +147,7 @@ class _Api {
             );
             return;
           }
+          if (r.method == 'DELETE') deleted = true;
           handler.resolve(
             Response(
               requestOptions: r,
@@ -156,6 +166,7 @@ class _Api {
     Widget? page,
     int actor = 1,
     bool admin = false,
+    bool offline = false,
     Set<String> keys = const {_manage},
     APIUserResponse? employee,
   }) async {
@@ -167,13 +178,13 @@ class _Api {
       overrides: [
         permissionStateProvider.overrideWith(() => rights),
         dioProvider.overrideWithValue(dio),
-        isOfflineProvider.overrideWithValue(false),
+        isOfflineProvider.overrideWithValue(offline),
         currentUserIdProvider.overrideWithValue(actor),
         currentUserProvider.overrideWith(
           (_) async => APIUserResponse.fromJson({..._employee().toJson(), 'id': actor}),
         ),
         currentOrganizationProvider.overrideWithBuild((_, _) => 9),
-        usersWithPresenceProvider.overrideWith(() => _Users(employee ?? _employee())),
+        usersWithPresenceProvider.overrideWith(() => _Users(employee ?? _employee(), this)),
       ],
     );
     addTearDown(container.dispose);
@@ -211,6 +222,159 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 }
 
 void main() {
+  const deleteLabel = 'Удалить пользователя';
+
+  Future<_Api> openCard(
+    WidgetTester t, {
+    Set<String> keys = const {_read, _delete},
+    int actor = 1,
+    bool offline = false,
+    bool admin = false,
+    APIUserResponse? employee,
+  }) async {
+    final api = _Api();
+    await api.open(
+      t,
+      page: const UserManagementScreen(),
+      keys: keys,
+      actor: actor,
+      offline: offline,
+      admin: admin,
+      employee: employee,
+    );
+    await _tap(t, find.text('Сотрудник'));
+    return api;
+  }
+
+  testWidgets('Удаление с user.delete без user.update только после подтверждения сервера', (
+    t,
+  ) async {
+    final api = await openCard(t);
+    expect(find.byTooltip('Редактировать профиль'), findsNothing);
+    await _tap(t, find.text(deleteLabel));
+    expect(find.text('Удалить пользователя?'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(AlertDialog), matching: find.text('Сотрудник')),
+      findsOneWidget,
+    );
+    expect(find.text('@employee42'), findsOneWidget);
+    expect(
+      find.text('Доступ будет прекращён, активные сеансы завершены. История сохранится.'),
+      findsOneWidget,
+    );
+    await _tap(t, find.text('Отмена'));
+    expect(api.requests, isEmpty);
+    api.pause = 'DELETE /users/42';
+    await _tap(t, find.text(deleteLabel));
+    await t.tap(find.text('Удалить'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('Удаление пользователя…'), findsOneWidget);
+    expect(find.text(deleteLabel), findsNothing);
+    expect(api.requests.single.method, 'DELETE');
+    expect(api.requests.single.path, '/users/42');
+    expect(api.container.read(usersWithPresenceProvider).users.single.id, 42);
+    api.release.complete();
+    await t.pumpAndSettle();
+    expect(api.requests.map((r) => '${r.method} ${r.path}'), ['DELETE /users/42', 'GET /users/']);
+    expect(api.container.read(usersWithPresenceProvider).users, isEmpty);
+    expect(find.byType(UserProfileScreen), findsNothing);
+    expect(find.byType(UserManagementScreen), findsOneWidget);
+    expect(find.text('Пользователь удалён'), findsOneWidget);
+  });
+
+  testWidgets('Сервер отклонил удаление, карточка и список сохранены', (t) async {
+    final api = await openCard(t);
+    api.denied = '/users/42';
+    await _tap(t, find.text(deleteLabel));
+    await _tap(t, find.text('Удалить'));
+    expect(find.text('Нет прав на удаление этого пользователя.'), findsOneWidget);
+    expect(find.byType(UserProfileScreen), findsOneWidget);
+    expect(api.requests.single.method, 'DELETE');
+    expect(api.container.read(usersWithPresenceProvider).users.single.id, 42);
+  });
+
+  testWidgets('Отзыв user.delete перед подтверждением исключает удаление', (t) async {
+    final api = await openCard(t, keys: {_read, _update}, admin: true);
+    expect(find.text(deleteLabel), findsNothing);
+    api.rights.change({_read, _delete});
+    await t.pumpAndSettle();
+    await _tap(t, find.text(deleteLabel));
+    api.rights.change({_read, _update}, admin: true);
+    await t.pumpAndSettle();
+    expect(find.text('Удалить'), findsNothing);
+    expect(find.text('@employee42'), findsNothing);
+    expect(api.writes, isEmpty);
+  });
+
+  for (final (label, actor, offline) in [('себя', 42, false), ('без сети', 1, true)]) {
+    testWidgets('Удаление $label недоступно даже администратору со всеми правами', (t) async {
+      final api = await openCard(
+        t,
+        actor: actor,
+        offline: offline,
+        admin: true,
+        keys: {_read, _delete, _manage, _update},
+      );
+      expect(find.text(deleteLabel), findsNothing);
+      expect(api.writes, isEmpty);
+    });
+  }
+
+  for (final role in ['ADMIN', 'OPERATOR']) {
+    testWidgets('Удаление защищённого $role требует дополнительных полномочий', (t) async {
+      final api = await openCard(t, employee: _employee(protected: true, role: role), admin: true);
+      expect(find.text(deleteLabel), findsNothing);
+      api.rights.change({_read, _delete, _manage});
+      await t.pumpAndSettle();
+      expect(find.text(deleteLabel), role == 'ADMIN' ? findsNothing : findsOneWidget);
+      api.rights.change({_read, _delete, _manage}, admin: true);
+      await t.pumpAndSettle();
+      await _tap(t, find.text(deleteLabel));
+      api.container.read(currentOrganizationProvider.notifier).set(10);
+      await t.pumpAndSettle();
+      expect(find.text('Удалить'), findsNothing);
+      expect(find.text('@employee42'), findsNothing);
+      expect(api.writes, isEmpty);
+    });
+  }
+
+  testWidgets('Поздний ответ об удалении не снимает экран новой организации', (t) async {
+    final api = await openCard(t);
+    api.pause = 'DELETE /users/42';
+    await _tap(t, find.text(deleteLabel));
+    await t.tap(find.text('Удалить'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(api.requests.single.method, 'DELETE');
+    api.container.read(currentOrganizationProvider.notifier).set(10);
+    await t.pumpAndSettle();
+    api.release.complete();
+    await t.pumpAndSettle();
+    expect(find.text('Пользователь удалён'), findsNothing);
+    expect(find.textContaining('Проверьте организацию'), findsOneWidget);
+    expect(find.byType(UserProfileScreen), findsOneWidget);
+    expect(api.requests, hasLength(1));
+  });
+
+  testWidgets('Внешнее удаление до ответа не закрывает список второй раз', (t) async {
+    final api = await openCard(t);
+    api.pause = 'DELETE /users/42';
+    await _tap(t, find.text(deleteLabel));
+    await t.tap(find.text('Удалить'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(api.writes.single.method, 'DELETE');
+    (api.container.read(usersWithPresenceProvider.notifier) as _Users).remove();
+    await t.pumpAndSettle();
+    expect(find.byType(UserManagementScreen), findsOneWidget);
+    api.release.complete();
+    await t.pumpAndSettle();
+    expect(find.byType(UserManagementScreen), findsOneWidget);
+    expect(find.byType(UserProfileScreen), findsNothing);
+    expect(api.requests, hasLength(1));
+  });
+
   testWidgets('320 px · поиск, конфликт версии и повтор только своей дельты', (t) async {
     final api = _Api()..conflict = true;
     await api.open(t);

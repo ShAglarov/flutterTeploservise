@@ -28,10 +28,22 @@ final employeeOrganizationProvider = Provider<int?>(
 );
 
 bool mayChangeEmployeeAccount(APIUserResponse target, int? actor, PermissionSnapshot rights) =>
+    _mayManageEmployee(target, actor, rights, PermissionKey.userUpdate);
+
+bool mayDeleteEmployee(APIUserResponse target, int? actor, PermissionSnapshot rights) =>
+    rights.allowsAction(PermissionKey.userRead) &&
+    _mayManageEmployee(target, actor, rights, PermissionKey.userDelete);
+
+bool _mayManageEmployee(
+  APIUserResponse target,
+  int? actor,
+  PermissionSnapshot rights,
+  String action,
+) =>
     actor != null &&
     target.id != actor &&
     target.isDeleted != true &&
-    rights.allowsAction(PermissionKey.userUpdate) &&
+    rights.allowsAction(action) &&
     (target.role != UserRole.admin || rights.isAdmin) &&
     (rights.allowsAction(PermissionKey.userManagePermissions) ||
         (target.role != UserRole.admin && !target.requiresManagePermissions));
@@ -73,7 +85,8 @@ class _EmployeeGuardState extends ConsumerState<EmployeeGuard> {
       }
     });
     final actor = ref.watch(employeeActorProvider);
-    final target = widget.account
+    final deleting = widget.permission == PermissionKey.userDelete;
+    final target = widget.account || deleting
         ? ref
               .watch(usersWithPresenceProvider)
               .users
@@ -91,6 +104,10 @@ class _EmployeeGuardState extends ConsumerState<EmployeeGuard> {
         (widget.additionalPermission == null ||
             rights.allowsAction(widget.additionalPermission!)) &&
         (!widget.account || (target != null && mayChangeEmployeeAccount(target, actor, rights))) &&
+        (!deleting ||
+            (target != null &&
+                target.username == widget.target?.username &&
+                mayDeleteEmployee(target, actor, rights))) &&
         (!widget.online || !ref.watch(isOfflineProvider));
     if (allowed) return KeyedSubtree(key: ValueKey(target?.id), child: widget.child);
     return Scaffold(
