@@ -117,7 +117,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   // The committed event and its follow-up GET 404 can beat our DELETE
   // response. Block operations now, but let just one owner close this route.
   void _handleRemoteDocumentDeleted() {
-    if (!_canRead || _closedOnDelete) return;
+    if (!mounted || !_canRead || _closedOnDelete) return;
     if (_deletingDocument) {
       _markDeleted();
       return;
@@ -565,7 +565,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       await ref.read(cashierServiceProvider).deleteDocument(widget.docId);
       _closeDeletedDocument(own: true);
     } catch (e) {
-      if (!_canRead || _closedOnDelete) return;
+      if (!mounted || !_canRead || _closedOnDelete) return;
       if (_deletedRemotely || (e is DioException && e.response?.statusCode == 404)) {
         _closeDeletedDocument(own: false);
         return;
