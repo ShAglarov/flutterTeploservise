@@ -1269,6 +1269,17 @@ class DataSyncService {
     ensureActive();
     onInvalidated?.call();
     final installed = await store.installedProjections(scopes, full: full);
+    // This derived address book may contain hundreds of thousands of rows.
+    // A changed house must not hold the next incident behind its last page.
+    // Keep permission checks, policy changes and full reset synchronous.
+    final deferDirectory = !full &&
+        !scopes.any(const {'whatsapp_settings', 'user_permission', 'user'}.contains) &&
+        installed.contains(OfflineCollections.whatsappDirectory) &&
+        _ref.read(permissionStateProvider).hasPermission(PermissionKey.announcementRead);
+    if (deferDirectory) {
+      installed.remove(OfflineCollections.whatsappDirectory);
+      _ref.read(offlineCacheServiceProvider).queueRecipientRefresh();
+    }
     // These partial collections are reconstructed from GET results on demand.
     // A missed deletion cannot be repaired by the full-list warmer.
     const partial = {

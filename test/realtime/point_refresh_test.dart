@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
@@ -29,6 +30,8 @@ class _Permissions extends PermissionStateNotifier {
       PermissionKey.managementCompanyRead: true,
       PermissionKey.actionLogRead: true,
       PermissionKey.savedLocationRead: true,
+      PermissionKey.incidentRead: true,
+      PermissionKey.announcementRead: true,
     },
   );
 }
@@ -54,6 +57,7 @@ void main() {
     container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(db),
+        isOfflineProvider.overrideWithValue(false),
         dioProvider.overrideWithValue(fakeDio(server)),
         permissionStateProvider.overrideWith(_Permissions.new),
       ],
@@ -70,6 +74,128 @@ void main() {
     container.dispose();
     await db.close();
   });
+
+  test(
+    'Дом и следующий инцидент не ждут офлайн-копии получателей WhatsApp',
+    () async {
+      const directory = OfflineCollections.whatsappDirectory;
+      await store.saveRevision(directory, {'count': 0, 'watermark': 'old'});
+      server.on(
+        'GET',
+        '/api/v1/sync/status',
+        (_) => const FakeReply(200, {
+          'last_action_id': 71,
+          'bootstrap_ids': true,
+          'sections': {
+            directory: {'count': 1, 'watermark': 'fresh'},
+          },
+        }),
+      );
+      server.on(
+        'GET',
+        '/api/v1/locations/99',
+        (_) => const FakeReply(200, {
+          'id': 99,
+          'name': 'Новый дом',
+          'latitude': 42.9,
+          'longitude': 47.5,
+          'created_at': '2026-01-01T10:00:00Z',
+        }),
+      );
+      server.on(
+        'GET',
+        '/api/v1/incidents/7',
+        (_) => const FakeReply(200, {
+          'id': 7,
+          'title': 'Тест',
+          'status': 'open',
+          'reported_by': 5,
+          'created_at': '2026-01-01T10:00:00Z',
+        }),
+      );
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      container
+          .read(dioProvider)
+          .interceptors
+          .add(
+            InterceptorsWrapper(
+              onRequest: (options, handler) async {
+                if (options.queryParameters['section'] == directory) {
+                  if (!entered.isCompleted) entered.complete();
+                  await release.future;
+                }
+                handler.next(options);
+              },
+            ),
+          );
+      server.on(
+        'GET',
+        '/api/v1/sync/bootstrap',
+        (_) => const FakeReply(200, {
+          'section': directory,
+          'items': [
+            {'id': 5},
+          ],
+          'has_more': false,
+        }),
+      );
+      final seen = <String>[];
+      final sub = container
+          .read(realtimeEventBusProvider)
+          .all
+          .listen((e) => seen.add(e.entityType));
+      addTearDown(sub.cancel);
+      final house = service.applyCommittedScopes(
+        {'saved_location'},
+        entityIds: {
+          'saved_location': {'99'},
+        },
+        recovery: true,
+        actionHead: 71,
+      );
+      try {
+        await entered.future.timeout(const Duration(seconds: 4));
+        await house.timeout(const Duration(seconds: 2));
+        await service
+            .applyCommittedScopes(
+              {'incident'},
+              entityIds: {
+                'incident': {'7'},
+              },
+              recovery: false,
+              actionHead: 72,
+            )
+            .timeout(const Duration(seconds: 2));
+        await Future<void>.delayed(Duration.zero);
+        expect(seen, ['saved_location', 'incident']);
+        expect(await repo.getSyncCursor('realtime:row:saved_location:99'), 71);
+        expect(await repo.getSyncCursor('realtime:row:incident:7'), 72);
+        expect(await store.getRecord(directory, '5'), isNull);
+      } finally {
+        release.complete();
+        await house;
+      }
+      for (
+        var i = 0;
+        i < 80 && await store.getRecord(directory, '5') == null;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      expect(
+        await store.matchesRevision(directory, {
+          'count': 1,
+          'watermark': 'fresh',
+        }),
+        isTrue,
+      );
+      expect(
+        await repo.getSyncCursor('realtime:scope:whatsapp_directory'),
+        isNull,
+      );
+    },
+  );
 
   test(
     'one action appends to a bounded window without reloading 5000 rows',

@@ -186,6 +186,8 @@ class OfflineCacheService {
 
   Future<void>? _running;
   final _downloads = <String, _BootstrapDownload>{};
+  bool _refreshingRecipients = false;
+  bool _recipientsRequested = false;
   bool _cancelled = false;
   CancelToken? _token;
   bool _disposed = false;
@@ -197,6 +199,7 @@ class OfflineCacheService {
 
   /// Немедленно прерывает текущий прогрев (при обрыве сети или logout).
   void cancel() {
+    _recipientsRequested = false;
     _locationCancellation++;
     _locationProbe = null;
     _downloads.clear();
@@ -210,6 +213,46 @@ class OfflineCacheService {
       _hasPermission(PermissionKey.analyticsRead);
 
   bool get _isAborted => _disposed || _cancelled || !_isBackgroundAllowed();
+
+  /// Recipients are a derived offline snapshot. Its own revision stays old
+  /// until the last page commits, so a failed run is retried by warmCache
+  /// even after restart. Never advance a realtime cursor for this copy.
+  void queueRecipientRefresh() {
+    if (_isAborted) return;
+    _recipientsRequested = true;
+    if (!_refreshingRecipients) unawaited(_refreshRecipients());
+  }
+
+  Future<void> _refreshRecipients() async {
+    _refreshingRecipients = true;
+    const section = OfflineCollections.whatsappDirectory;
+    try {
+      while (_recipientsRequested && !_isAborted) {
+        _recipientsRequested = false;
+        if (!_permissionsLoaded() || !_hasPermission(PermissionKey.announcementRead)) return;
+        final token = _store.version('/whatsapp');
+        try {
+          final response = await _dio.get('/sync/status', options: _snapshotRead(), cancelToken: _token);
+          if (_isAborted || !_permissionsLoaded() || !_hasPermission(PermissionKey.announcementRead)) return;
+          if (token != _store.version('/whatsapp') || response.extra[offlineCacheExtraKey] == true) continue;
+          final manifest = (response.data as Map)['sections'];
+          if (manifest is! Map) continue;
+          final info = manifest[section];
+          if (info is! Map) {
+            await _store.purgeRevoked({section});
+            return;
+          }
+          if (!await _store.matchesRevision(section, info) && !_isAborted && token == _store.version('/whatsapp')) {
+            await _bootstrap(section, info);
+          }
+        } catch (error) {
+          if (!_isAborted) logDebug('Не обновлена офлайн-копия получателей: ${error.runtimeType}');
+        }
+      }
+    } finally {
+      _refreshingRecipients = false;
+    }
+  }
 
   /// [force] — не смотреть на [minInterval] (кнопка «Обновить сейчас»,
   /// восстановление сети или включение офлайн-права).
@@ -919,7 +962,9 @@ class OfflineCacheService {
     final (:token, :version, count: total, watermark: _) = download.key;
     void checkCurrent() {
       _requireLive();
-      if (_downloads[section] != download || token != _store.version(path)) {
+      if (_downloads[section] != download || token != _store.version(path) ||
+          (collection == OfflineCollections.whatsappDirectory &&
+              (!_permissionsLoaded() || !_hasPermission(PermissionKey.announcementRead)))) {
         throw StateError('Снимок $section устарел');
       }
     }
