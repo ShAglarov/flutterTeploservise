@@ -184,6 +184,13 @@ void main() {
       await t.pump();
       expect(find.text('Документы не найдены'), findsOneWidget);
       expect(find.text('Начислено'), findsOneWidget);
+      final statistics = Completer<void>();
+      f.dio.interceptors.add(InterceptorsWrapper(
+        onRequest: (options, handler) async {
+          if (options.path == _stats) await statistics.future;
+          handler.next(options);
+        },
+      ));
       f.empty = false;
       bus.publish(
         RealtimeDomainEvent(
@@ -200,6 +207,14 @@ void main() {
       await t.pump();
       expect(find.text('Документы не найдены'), findsNothing);
       expect(find.textContaining('TEST-7'), findsWidgets);
+      expect(find.text('Обновляем итоги…'), findsOneWidget);
+      statistics.complete();
+      // Dio passes the resumed request through the remaining interceptors.
+      for (var frame = 0; frame < 10 && find.text('Обновляем итоги…').evaluate().isNotEmpty; frame++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(find.text('Обновляем итоги…'), findsNothing);
+      expect(find.text('Начислено'), findsOneWidget);
       expect(f.adapter.calls.where((v) => v.endsWith(_stats)), hasLength(2));
       expect(f.release.isCompleted, isFalse);
       await f.unlock();

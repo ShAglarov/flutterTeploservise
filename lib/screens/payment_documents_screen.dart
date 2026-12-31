@@ -559,6 +559,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   // Статистика
   Map<String, dynamic> _stats = {};
+  bool _updatingStats = false;
 
   // Экспорт
   bool _isExporting = false;
@@ -1051,19 +1052,25 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   Future<void> _loadStatistics({bool committed = false}) async {
     final request = ++_statisticsRequest;
+    // Новая страница уже видна. Не показываем вместе с ней прежний долг,
+    // даже если сводка ещё в пути или загрузить её не удалось.
+    if (_stats.isNotEmpty && !_updatingStats) setState(() => _updatingStats = true);
+    Map<String, dynamic> next = {};
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/statistics',
           options: _readOptions(committed, window: true), queryParameters: _buildQueryParams());
-      if (!mounted || request != _statisticsRequest) return;
       if (response.statusCode == 200 && response.data is Map) {
-        if (mounted) {
-          setState(() => _stats = Map<String, dynamic>.from(response.data as Map));
-        }
+        next = Map<String, dynamic>.from(response.data as Map);
       }
     } catch (e) {
-      debugPrint('Error loading stats: $e');
+      debugPrint('Error loading stats: ${e.runtimeType}');
     }
+    if (!mounted || request != _statisticsRequest) return;
+    setState(() {
+      _updatingStats = false;
+      _stats = next;
+    });
   }
 
   Future<void> _loadDocuments({bool preserveScroll = false, bool committed = false}) async {
@@ -3263,7 +3270,20 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             _buildFilterChips(horizontalPad),
 
             // ═══ Статистика ═══
-            if (_stats.isNotEmpty) _buildStatsBar(isWide, horizontalPad),
+            if (_stats.isNotEmpty)
+              Stack(
+                alignment: Alignment.center,
+                children: [
+                  Visibility.maintain(
+                    visible: !_updatingStats,
+                    child: ExcludeSemantics(
+                      excluding: _updatingStats,
+                      child: _buildStatsBar(isWide, horizontalPad),
+                    ),
+                  ),
+                  if (_updatingStats) const Text('Обновляем итоги…'),
+                ],
+              ),
 
             // ═══ Сводка, ГИС-обмен (mobile) и сортировка ═══
             _buildSortBar(
