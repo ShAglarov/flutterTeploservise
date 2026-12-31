@@ -976,7 +976,10 @@ class OfflineCacheService {
         throw StateError('Снимок $section устарел');
       }
     }
-    final stage = 'stage:${const Uuid().v4()}';
+    final directory = collection == OfflineCollections.whatsappDirectory;
+    final stage = directory ? OfflineCacheStore.directoryStage(const Uuid().v4()) : 'stage:${const Uuid().v4()}';
+    String? retired;
+    var published = false;
     var cursor = 0;
     var count = 0;
     try {
@@ -1015,6 +1018,7 @@ class OfflineCacheService {
             throw FormatException('Нарушена последовательность $section');
           }
           cursor = item['id'] as int;
+          if (directory) continue;
           final row = Map<String, dynamic>.from(item);
           final parent = OfflineCacheStore.parentFor(collection, row);
           final id =
@@ -1023,12 +1027,16 @@ class OfflineCacheService {
               : cursor;
           records.add(OfflineRecord('$id', row, parentId: parent));
         }
-        await _store.putRecords(stage, records);
+        if (directory) {
+          await _store.stageDirectoryPage(stage, cursor, items);
+        } else {
+          await _store.putRecords(stage, records);
+        }
         checkCurrent();
-        count += records.length;
+        count += items.length;
         download.onPage?.call(count);
         if (page['has_more'] == false) break;
-        if (records.isEmpty || page['next_cursor'] != cursor) {
+        if (items.isEmpty || page['next_cursor'] != cursor) {
           throw FormatException('Некорректный курсор $section');
         }
         await Future<void>.delayed(_pageYield);
@@ -1041,7 +1049,13 @@ class OfflineCacheService {
       checkCurrent();
       final saved = await _store.saveIfCurrent(path, token, () async {
         checkCurrent();
-        if (typedScope != null) {
+        if (directory) {
+          if ((await _repository.pendingIds(collection)).isNotEmpty ||
+              (await _store.pendingMutationIds(collection)).isNotEmpty) {
+            throw StateError('Справочник получателей содержит локальные правки');
+          }
+          retired = await _store.publishDirectory(stage, count);
+        } else if (typedScope != null) {
           if (typedScope == 'equipment') {
             await _repository.installEquipmentSnapshot(stage, section, version);
           } else {
@@ -1059,13 +1073,23 @@ class OfflineCacheService {
         checkCurrent();
       });
       if (!saved) throw StateError('Снимок $section устарел');
+      published = true;
     } on DioException catch (e) {
       if (e.response?.statusCode == 403 && !_isAborted && _downloads[section] == download) {
         await _store.purgeRevoked({collection});
       }
       rethrow;
     } finally {
-      await _store.discardStaged(stage);
+      if (directory && !_isAborted && _downloads[section] == download &&
+          _permissionsLoaded() && !_hasPermission(PermissionKey.announcementRead)) {
+        await _store.purgeRevoked({collection});
+      } else if (directory) {
+        // The committed pages are live. Only the old or aborted generation
+        // is disposable, and only after the pointer transaction has ended.
+        await _store.discardDirectory(published ? retired : stage);
+      } else {
+        await _store.discardStaged(stage);
+      }
     }
   }
 
@@ -1460,7 +1484,11 @@ class OfflineCacheService {
       final section = OfflineCacheStore.warmSection(name);
       if (section == null) continue;
       if (useBootstrap(name, section)) {
-        if (manifest != null && manifest[section] is! Map) revoked.add(name);
+        if (manifest != null && manifest[section] is! Map ||
+            name == OfflineCollections.whatsappDirectory &&
+                _permissionsLoaded() && !_hasPermission(PermissionKey.announcementRead)) {
+          revoked.add(name);
+        }
       } else {
         final allowed = switch (name) {
           OfflineCollections.managementCompany => _hasPermission(PermissionKey.managementCompanyRead),
@@ -1483,7 +1511,10 @@ class OfflineCacheService {
       if (useBootstrap(name, section)) {
         final scope = realtimePointScope(name);
         final ids = bootstrapIds && active.contains(name) && scope != null ? realtimePointIds(entityIds[scope]) : null;
-        if (ids != null && await _patchBootstrap(section, ids)) {
+        // Contacts are a read-only projection of several source collections.
+        // Never patch an individual row next to an immutable directory.
+        final directoryPoint = name == OfflineCollections.whatsappDirectory && ids != null;
+        if (!directoryPoint && ids != null && await _patchBootstrap(section, ids)) {
           for (final id in ids) {
             rowMarkers?.add('realtime:row:$scope:$id');
           }
@@ -1497,7 +1528,7 @@ class OfflineCacheService {
           final canReuse =
               name.startsWith('whatsapp_') ||
               reuseUnchangedBilling && const {'accounts', 'cashier_operations'}.contains(section);
-          if (!canReuse || !await _store.matchesRevision(section, info)) {
+          if (directoryPoint || !canReuse || !await _store.matchesRevision(section, info)) {
             await _bootstrap(section, info);
           }
           _requireLive();

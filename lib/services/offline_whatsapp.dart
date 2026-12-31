@@ -90,6 +90,7 @@ class OfflineWhatsapp {
         'events': events,
       };
     }
+    final version = store.version('/whatsapp');
     if (!await _complete(store, OfflineCollections.whatsappDirectory) ||
         !await _complete(store, OfflineCollections.whatsappDelivery) ||
         !await _complete(store, OfflineCollections.whatsappCampaign)) {
@@ -98,7 +99,13 @@ class OfflineWhatsapp {
     // Каталог рассчитан сервером по последнему ПД. Для выбора конкретного
     // периода можно использовать только точный ранее загруженный ответ.
     if (query['period_date']?.isNotEmpty == true) return null;
-    return _recipients(store, query, monthly: path.endsWith('/monthly-report'));
+    try {
+      final result = await _recipients(store, query, monthly: path.endsWith('/monthly-report'));
+      return version == store.version('/whatsapp') ? result : null;
+    } on FormatException {
+      // A damaged or incomplete directory must not look like zero recipients.
+      return null;
+    }
   }
 
   static bool _matches(_Row row, String? search, List<String> fields) {
@@ -269,7 +276,9 @@ class OfflineWhatsapp {
     if (q.containsKey(policyKey) && q[policyKey] != policy?.toString()) {
       return null;
     }
+    var scanned = 0;
     for (final row in directory) {
+      if (++scanned % 1000 == 0) await Future<void>.delayed(Duration.zero);
       if (row[policyKey] != policy || row['gis_policy_version'] != policyVersion) {
         return null;
       }
