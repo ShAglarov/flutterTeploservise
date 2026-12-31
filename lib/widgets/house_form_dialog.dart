@@ -62,6 +62,7 @@ class HouseFormDialog extends ConsumerStatefulWidget {
   final int? initialFloors;
   final HouseBuildingKind? initialHouseKind;
   final bool pickHouseKindOnOpen;
+  final bool showEditConfirmation;
 
   const HouseFormDialog({
     super.key,
@@ -72,6 +73,7 @@ class HouseFormDialog extends ConsumerStatefulWidget {
     this.initialFloors,
     this.initialHouseKind,
     this.pickHouseKindOnOpen = false,
+    this.showEditConfirmation = false,
   });
 
   @override
@@ -1403,10 +1405,18 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
             result = await _saveEditOffline(update);
           },
         );
-        if (outcome == WriteOutcome.queued && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: const Text(offlineSavedMessage), backgroundColor: AppTheme.orange(context)),
-          );
+        // Локальная правка и подтверждённая возвращают один тип дома.
+        // Только здесь известен результат отправки, в том числе при наличии сети.
+        if (mounted && _documentAccess) {
+          if (outcome == WriteOutcome.queued) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: const Text(offlineSavedMessage), backgroundColor: AppTheme.orange(context)),
+            );
+          } else if (widget.showEditConfirmation) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Дом успешно обновлен')),
+            );
+          }
         }
       } else if (_copySourceId != null) {
         // «Копировать из» — НЕ создаём новый дом, а привязываем

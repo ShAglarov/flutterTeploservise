@@ -29,12 +29,14 @@ class BoilerHouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
   final BoilerHouseResponse? initialBoilerHouse;
   final Map<String, dynamic>? initialAdditionalData;
+  final bool showEditConfirmation;
 
   const BoilerHouseFormDialog({
     super.key,
     required this.position,
     this.initialBoilerHouse,
     this.initialAdditionalData,
+    this.showEditConfirmation = false,
   });
 
   @override
@@ -493,6 +495,11 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           }
 
           if (mounted) {
+            if (isEditing && widget.showEditConfirmation) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Котельная успешно обновлена')),
+              );
+            }
             Navigator.of(context).pop(result);
           }
         } catch (e) {

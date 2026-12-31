@@ -8272,19 +8272,14 @@ class MapScreenState extends ConsumerState<MapScreen>
 
   Future<void> _editBoilerHouse(BoilerHouseResponse bh) async {
     if (!_boilerActions.edit) return;
-    final result = await showDialog<BoilerHouseResponse>(
+    await showDialog<BoilerHouseResponse>(
       context: context,
       builder: (context) => BoilerHouseFormDialog(
         position: LatLng(bh.latitude, bh.longitude),
         initialBoilerHouse: bh,
+        showEditConfirmation: true,
       ),
     );
-    
-    if (result != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Котельная успешно обновлена')),
-      );
-    }
   }
 
   void _showBoilerHouseIncidents(BoilerHouseResponse bh) {
@@ -8423,20 +8418,15 @@ class MapScreenState extends ConsumerState<MapScreen>
 
   Future<void> _editLocation(SavedLocationResponse loc) async {
     if (!_houseActions.edit) return;
-    final result = await showDialog<SavedLocationResponse>(
+    await showDialog<SavedLocationResponse>(
       context: context,
       builder: (context) => HouseFormDialog(
         position: LatLng(loc.latitude, loc.longitude),
         boilerHouseId: loc.boilerHouseId ?? 0,
         initialLocation: loc,
+        showEditConfirmation: true,
       ),
     );
-    
-    if (result != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Дом успешно обновлен')),
-      );
-    }
   }
 
   void _showLocationIncidents(SavedLocationResponse loc) {
