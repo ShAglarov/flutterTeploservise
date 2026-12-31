@@ -26,6 +26,47 @@ import 'tenant_service.dart';
 import '../utils/api_json.dart';
 import '../utils/offline_write.dart';
 
+// Для маленькой котельной сервер может вернуть весь список раньше сводки
+// большого справочника. Это уточнение только для карты, не снимок для Drift.
+final boilerPageCountsProvider = NotifierProvider.autoDispose<BoilerPageCounts, Map<int, int>>(
+  BoilerPageCounts.new,
+);
+
+class BoilerPageCounts extends Notifier<Map<int, int>> {
+  final _requests = <int, Object>{};
+
+  @override
+  Map<int, int> build() {
+    ref.watch(syncRepositoryProvider);
+    ref.watch(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.savedLocationRead)));
+    ref.watch(isOfflineProvider);
+    _requests.clear();
+    return const {};
+  }
+
+  void _reset() => ref.invalidateSelf();
+
+  // Сводка, запрошенная после страницы, заменяет её уточнения. Более
+  // свежую страницу, полученную во время запроса сводки, не сбрасываем.
+  void Function() _beginSummary() {
+    final owner = ref;
+    final previous = state;
+    return () {
+      if (owner.mounted && previous.isNotEmpty && identical(previous, state)) state = const {};
+    };
+  }
+
+  void Function(int) _begin(int id) {
+    final owner = ref;
+    final request = _requests[id] = Object();
+    return (count) {
+      if (!owner.mounted || _requests[id] != request) return;
+      _requests.remove(id);
+      if (state[id] != count) state = {...state, id: count};
+    };
+  }
+}
+
 final locationServiceProvider = Provider<LocationService>((ref) {
   final dio = ref.watch(dioProvider);
   final syncRepository = ref.watch(syncRepositoryProvider);
@@ -51,9 +92,16 @@ final locationServiceProvider = Provider<LocationService>((ref) {
       return ref.read(offlineCacheServiceProvider);
     },
   );
+  service._pageCounts = () => ref.mounted && ref.exists(boilerPageCountsProvider)
+      ? ref.read(boilerPageCountsProvider.notifier)
+      : null;
   // Счётчики и страница домов читаются с сервера. Оба запроса могут
   // начаться после сброса HTTP-кэша, до завершения остальных записей в Drift.
   final events = ref.watch(realtimeEventBusProvider).remoteEvents.listen((event) {
+    // Запоздалый ответ страницы до этого события уже не может менять карту.
+    if (event.matchesEntity('saved_location') || event.matchesEntity('boiler_house')) {
+      ref.invalidate(boilerPageCountsProvider);
+    }
     // Bulk reloads already installed the directory together with the map.
     if (event.entityType != 'saved_location') return;
     if (!event.isBulkReload || (event.changes?['point_reload'] == true &&
@@ -85,6 +133,7 @@ class LocationService {
   final Future<OfflineCacheService?> Function()? _locationCache;
   final bool Function()? _online;
   final bool Function(String)? _permitted;
+  BoilerPageCounts? Function()? _pageCounts;
   Timer? _countTimer;
   int _countGeneration = 0;
 
@@ -115,6 +164,7 @@ class LocationService {
         );
 
   void invalidateAllLocationsCache() {
+    _pageCounts?.call()?._reset();
     _mapFlight.invalidate();
     _allLocationsFlight.invalidate();
   }
@@ -136,6 +186,7 @@ class LocationService {
       try {
         if (!current() || await _syncRepository.watchMapDirectory().first == null || !current()) return;
         final version = _syncRepository.snapshotVersion('saved_location');
+        final finishSummary = _pageCounts?.call()?._beginSummary();
         final directory = (await _directoryState(requireServer: true)).directory;
         if (!current()) return;
         if (directory == null) {
@@ -146,6 +197,7 @@ class LocationService {
         final applied = await _syncRepository.applySnapshotIfCurrent('saved_location', version, () async {
           if (current()) await _syncRepository.saveMapDirectory(directory);
         });
+        if (applied && current()) finishSummary?.call();
         // Локальное применение того же события может сменить версию уже
         // во время GET. При новом событии его таймер сам запросит свежий итог.
         if (!applied && retry && current()) _scheduleCounts(retry: false);
@@ -310,6 +362,7 @@ class LocationService {
   /// request. An installed delta includes both map rows and boiler totals.
   Future<void> refreshMapLocations({bool forceRefresh = false}) async {
     _cancelCounts();
+    if (forceRefresh) _pageCounts?.call()?._reset();
     await _mapFlight.run(
       forceRefresh: forceRefresh,
       fetch: (checkCurrent) async {
@@ -404,6 +457,10 @@ class LocationService {
     required int limit,
   }) async {
     final session = TenantService.sessionGeneration;
+    final confirm = boilerHouseId != null && !assignedOnly && query.trim().isEmpty &&
+            houseKind == null && skip == 0 && afterId == 0
+        ? _pageCounts?.call()?._begin(boilerHouseId)
+        : null;
     final response = await _dio.get('/locations/', cancelToken: cancelToken, queryParameters: {
       'boiler_house_id': ?boilerHouseId,
       if (assignedOnly) 'assigned_only': true,
@@ -430,7 +487,16 @@ class LocationService {
         row.isOffBalance == true)) {
       throw const FormatException('Invalid map directory page');
     }
-    if (response.extra[offlineCacheExtraKey] != true) _rememberRegistryNumbers(rows);
+    if (response.extra[offlineCacheExtraKey] != true) {
+      _rememberRegistryNumbers(rows);
+      // Считаем исходные карточки, до объединения пар ГИС. Полная страница
+      // может иметь продолжение. Пустая первая страница подтверждает ноль.
+      if (confirm != null && rows.length < limit && cancelToken?.isCancelled != true &&
+          _online?.call() == true && _permitted?.call(PermissionKey.savedLocationRead) == true &&
+          rows.map((row) => row.id).toSet().length == rows.length) {
+        confirm(rows.length);
+      }
+    }
     return rows;
   }
 

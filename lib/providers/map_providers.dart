@@ -205,6 +205,26 @@ class MapData extends _$MapData {
     StreamSubscription<List<SavedLocationResponse>>? locSub;
     var houseRevision = 0;
     var boilerRevision = 0;
+    LocationDirectory? storedDirectory;
+    void updateDirectory() {
+      final current = houseRevision;
+      _applyBatchUpdate((s) {
+        if (current != houseRevision) return s;
+        var directory = storedDirectory;
+        if (directory != null) {
+          final pages = owner.read(boilerPageCountsProvider);
+          final stored = directory;
+          if (pages.entries.any((e) => stored.countForBoiler(e.key) != e.value)) {
+            directory = LocationDirectory(stored.activeCount, {...stored.boilerCounts, ...pages});
+          }
+        }
+        return identical(directory, s.directory) ? s : s.copyWith(directory: directory);
+      });
+    }
+    ref.listen(boilerPageCountsProvider, (_, _) => updateDirectory());
+    ref.listen(locationServiceProvider, (previous, _) {
+      if (previous != null) owner.invalidate(boilerPageCountsProvider);
+    }, weak: true);
     ref.listen(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.boilerHouseRead)),
         (previous, allowed) async {
       final current = ++boilerRevision;
@@ -235,6 +255,7 @@ class MapData extends _$MapData {
     ref.listen(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.savedLocationRead)),
         (previous, allowed) {
       final current = ++houseRevision;
+      storedDirectory = null;
       directorySub?.cancel();
       locSub?.cancel();
       directorySub = null;
@@ -248,7 +269,8 @@ class MapData extends _$MapData {
       }
       directorySub = syncRepo.watchMapDirectory().listen((directory) {
         if (!owner.mounted || current != houseRevision) return;
-        _applyBatchUpdate((s) => current != houseRevision ? s : s.copyWith(directory: directory));
+        storedDirectory = directory;
+        updateDirectory();
       }, onError: localReadFailed);
       locSub = syncRepo.watchAllLocations(forMap: true).listen((locs) {
         if (!owner.mounted || current != houseRevision) return;

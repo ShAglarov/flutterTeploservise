@@ -38,6 +38,48 @@ class _Reports extends Fake implements IncidentReportService {
 }
 
 void main() {
+  testWidgets('Период дежурств через Новый год на узком экране', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    DateTimeRange? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(1.3)),
+          child: child!,
+        ),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                result = await pickIncidentReportRange(
+                  context,
+                  today: DateTime(2027, 1, 1),
+                );
+              },
+              child: const Text('Период'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Период'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('25.12.26'), findsOneWidget);
+    expect(find.text('01.01.27'), findsOneWidget);
+    await tester.tap(find.text('Выбрать'));
+    await tester.pumpAndSettle();
+    expect(result?.start, DateTime(2026, 12, 25));
+    expect(result?.end, DateTime(2027, 1, 1));
+  });
+
   testWidgets('Выбранный период не подменяет текущую или прошлую смену', (
     tester,
   ) async {

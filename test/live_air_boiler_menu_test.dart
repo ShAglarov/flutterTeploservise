@@ -29,6 +29,7 @@ import 'package:teploservice_flutter/services/boiler_house_service.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/services/incident_schedule_manager.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
@@ -177,6 +178,10 @@ class _Directory extends _Repository {
   int version = 0;
   int countRequests = 0;
   bool supersedeOnce = false;
+  Completer<void>? delayCount;
+  Completer<void>? delayPage;
+  bool cachedPage = false;
+  bool offline = false;
 
   Object response(RequestOptions req) {
     if (req.path == '/locations/') {
@@ -233,6 +238,8 @@ class _Directory extends _Repository {
   }
 
   @override
+  void forgetSnapshot(String scope) => version++;
+  @override
   int snapshotVersion(String scope) => version;
   @override
   Future<bool> applySnapshotIfCurrent(String scope, int version, Future<void> Function() apply) async {
@@ -266,9 +273,19 @@ Future<_Boilers> _open(
   final dio = Dio()
     ..interceptors.add(
       InterceptorsWrapper(
-        onRequest: (req, handler) => handler.resolve(
-          Response(requestOptions: req, data: repo is _Directory ? repo.response(req) : [], statusCode: 200),
-        ),
+        onRequest: (req, handler) async {
+          final data = repo is _Directory ? repo.response(req) : [];
+          if (repo is _Directory && req.queryParameters['with_boiler_counts'] == true) {
+            await repo.delayCount?.future;
+          }
+          if (repo is _Directory && req.path == '/locations/') await repo.delayPage?.future;
+          handler.resolve(Response(
+            requestOptions: req,
+            data: data,
+            statusCode: 200,
+            extra: {if (repo is _Directory && repo.cachedPage) offlineCacheExtraKey: true},
+          ));
+        },
       ),
     );
   addTearDown(dio.close);
@@ -282,7 +299,7 @@ Future<_Boilers> _open(
         if (repo is! _Directory) locationServiceProvider.overrideWithValue(locations ?? _Locations()),
         boilerHouseServiceProvider.overrideWithValue(boilers),
         serverReachabilityProvider.overrideWithBuild((_, _) => ServerReachability.unreachable),
-        isOfflineProvider.overrideWithValue(offline),
+        isOfflineProvider.overrideWith((_) => repo is _Directory ? repo.offline : offline),
         canEditOfflineProvider.overrideWithValue(canEditOffline),
         resolvedMapTileSourceProvider.overrideWithValue(
           const MapTileConfig(urlTemplate: 'https://example.invalid/{z}/{x}/{y}.png'),
@@ -350,6 +367,130 @@ void main() {
           ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
           ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf')))
         .load();
+  });
+
+  testWidgets('Котельная 0 → 1 → 0 не ждёт сводку и не откатывается после позднего ответа', (tester) async {
+    final directory = _Directory();
+    addTearDown(directory.updates.close);
+    addTearDown(directory.boilers.close);
+    addTearDown(directory.points.close);
+    await _open(tester, ActionRights({..._read, PermissionKey.savedLocationRead}), wide: false, repo: directory);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+    final bus = scope.read(realtimeEventBusProvider);
+    final sheet = tester.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+    sheet.controller!.jumpTo(sheet.maxChildSize);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(_address));
+    await tester.pumpAndSettle();
+    expect(find.text('Карточек: 0'), findsOneWidget);
+
+    Future<void> point(bool present) async {
+      directory.serverName = present ? _house.name : null;
+      directory.points.add([if (present) _house]);
+      bus.publishForRemoteReaders(RealtimeDomainEvent(
+        entityType: 'saved_location',
+        action: RealtimeAction.reload,
+        rawAction: 'reload',
+        changes: const {'point_reload': true},
+        affectedIds: [_house.id],
+        receivedAt: DateTime.now(),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(_house.name, findRichText: true), present ? findsOneWidget : findsNothing);
+      expect(find.text('Карточек: ${present ? 1 : 0}'), findsOneWidget);
+    }
+
+    final created = directory.delayCount = Completer<void>();
+    await point(true);
+    expect(directory.countRequests, 1);
+    // В Drift завершается начатая до создания дома загрузка справочника.
+    directory.updates.add(const LocationDirectory(6000, {31: 6}));
+    await tester.pumpAndSettle();
+    expect(find.text('Карточек: 1'), findsOneWidget);
+    expect(scope.read(mapDataProvider).directory?.countForBoiler(31), 6);
+    final removed = directory.delayCount = Completer<void>();
+    await point(false);
+    expect(directory.countRequests, 2);
+    created.complete();
+    directory.updates.add(const LocationDirectory(6001, {42: 1}));
+    await tester.pumpAndSettle();
+    expect(find.text('Карточек: 0'), findsOneWidget);
+    await tester.tap(find.byTooltip('К списку котельных'));
+    await tester.pumpAndSettle();
+    expect(find.text('Карточек: 0'), findsOneWidget);
+    removed.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Карточек: 0'), findsOneWidget);
+  });
+
+  testWidgets('Итог котельной не меняют фильтры, кэш, неполная или опоздавшая страница', (tester) async {
+    final directory = _Directory()
+      ..cached = const LocationDirectory(6000, {42: 7})
+      ..serverName = _house.name;
+    addTearDown(directory.updates.close);
+    addTearDown(directory.boilers.close);
+    addTearDown(directory.points.close);
+    final rights = ActionRights({..._read, PermissionKey.savedLocationRead});
+    await _open(tester, rights, wide: false, repo: directory);
+    final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+    final service = scope.read(locationServiceProvider);
+    Future<List<SavedLocationResponse>> page({int skip = 0, String query = '', int limit = 100}) =>
+        service.mapHousePage(boilerHouseId: 42, query: query, skip: skip, afterId: skip, limit: limit);
+    int? count() => scope.read(mapDataProvider).directory?.countForBoiler(42);
+    Future<void> readPage(Future<List<SavedLocationResponse>> pending) async {
+      await tester.pump(Duration.zero);
+      await tester.pumpAndSettle();
+      await pending;
+    }
+    await readPage(page(query: 'Учебная'));
+    await readPage(page(skip: 100));
+    await readPage(page(limit: 1));
+    directory.cachedPage = true;
+    await readPage(page());
+    expect(count(), 7);
+
+    directory.cachedPage = false;
+    final delayed = directory.delayPage = Completer<void>();
+    final previous = page();
+    await tester.pump(Duration.zero);
+    await tester.pumpAndSettle();
+    directory.delayPage = null;
+    directory.serverName = null;
+    await readPage(page());
+    expect(count(), 0);
+    delayed.complete();
+    await readPage(previous);
+    expect(await previous, hasLength(1));
+    expect(count(), 0);
+
+    directory.offline = true;
+    scope.invalidate(isOfflineProvider);
+    await tester.pumpAndSettle();
+    expect(count(), 7);
+    directory.offline = false;
+    scope.invalidate(isOfflineProvider);
+    await tester.pumpAndSettle();
+    await readPage(page());
+    expect(count(), 0);
+    service.invalidateAllLocationsCache();
+    await tester.pumpAndSettle();
+    expect(count(), 7);
+
+    directory.serverName = _house.name;
+    final blocked = directory.delayPage = Completer<void>();
+    final previousAccess = page();
+    await tester.pump(Duration.zero);
+    await tester.pumpAndSettle();
+    rights.change(_read);
+    await tester.pumpAndSettle();
+    expect(count(), isNull);
+    rights.change({..._read, PermissionKey.savedLocationRead});
+    await tester.pumpAndSettle();
+    blocked.complete();
+    await readPage(previousAccess);
+    expect(count(), 7);
   });
 
   for (final early in [true, false]) {

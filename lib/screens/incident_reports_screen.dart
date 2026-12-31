@@ -120,6 +120,50 @@ final reportStaffProvider = Provider<AsyncValue<List<APIUserResponse>>>((ref) {
   return staff;
 });
 
+// В заголовке Material первая дата не ограничена по ширине. При переходе
+// через Новый год длинная запись с годом вытесняла вторую дату за экран.
+// Формат ручного ввода, озвучивание дней и границы периода не меняются.
+class _ReportCalendar extends GregorianCalendarDelegate {
+  const _ReportCalendar();
+
+  @override
+  String formatShortDate(DateTime date, MaterialLocalizations localizations) =>
+      '${formatShortMonthDay(date, localizations)}.${(date.year % 100).toString().padLeft(2, '0')}';
+
+  @override
+  String formatShortMonthDay(DateTime date, MaterialLocalizations localizations) =>
+      '${date.day.toString().padLeft(2, '0')}.${date.month.toString().padLeft(2, '0')}';
+}
+
+Future<DateTimeRange?> pickIncidentReportRange(
+  BuildContext context, {
+  required DateTime today,
+  DateTimeRange? range,
+}) {
+  return showDateRangePicker(
+    context: context,
+    firstDate: DateTime(2020),
+    lastDate: DateTime(today.year + 1, 12, 31),
+    currentDate: today,
+    initialDateRange: range ?? DateTimeRange(
+      start: DateTime(today.year, today.month, today.day - 7),
+      end: today,
+    ),
+    helpText: 'Период отчёта',
+    saveText: 'Выбрать',
+    calendarDelegate: const _ReportCalendar(),
+    builder: (context, child) {
+      final theme = Theme.of(context);
+      return DatePickerTheme(
+        data: DatePickerTheme.of(context).copyWith(
+          rangePickerHeaderHeadlineStyle: theme.textTheme.titleMedium?.copyWith(fontSize: 14),
+        ),
+        child: child!,
+      );
+    },
+  );
+}
+
 /// Отчёты по инцидентам.
 ///
 /// Главный сценарий — сдача дежурства: диспетчер работает с 12:00 до 12:00
@@ -374,21 +418,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
       );
 
   Future<void> _pickRange() async {
-    final now = _today;
-    final picked = await showDateRangePicker(
-      context: context,
-      firstDate: DateTime(2020),
-      lastDate: DateTime(now.year + 1, 12, 31),
-      currentDate: now,
-      initialDateRange:
-          _range ??
-          DateTimeRange(
-            start: DateTime(now.year, now.month, now.day - 7),
-            end: now,
-          ),
-      helpText: 'Период отчёта',
-      saveText: 'Выбрать',
-    );
+    final picked = await pickIncidentReportRange(context, today: _today, range: _range);
     if (mounted && picked != null) setState(() => _range = picked);
   }
 
