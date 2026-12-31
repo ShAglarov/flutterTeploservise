@@ -26,6 +26,32 @@ import 'tenant_service.dart';
 import '../utils/api_json.dart';
 import '../utils/offline_write.dart';
 
+// Подписана только карта открытой котельной. Ноль домов — пустой список,
+// а null означает, что подтверждённой страницы нет и остаются точки Drift.
+final boilerMarkerPageProvider = NotifierProvider.autoDispose
+    .family<BoilerMarkerPage, List<SavedLocationResponse>?, int>(BoilerMarkerPage.new);
+
+class BoilerMarkerPage extends Notifier<List<SavedLocationResponse>?> {
+  BoilerMarkerPage(int id);
+
+  @override
+  List<SavedLocationResponse>? build() {
+    ref.watch(syncRepositoryProvider);
+    ref.watch(tenantSessionProvider);
+    ref.watch(isOfflineProvider);
+    ref.watch(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.savedLocationRead) &&
+        p.hasPermission(PermissionKey.boilerHouseRead)));
+    return null;
+  }
+
+  void Function(List<SavedLocationResponse>) _begin() {
+    final owner = ref;
+    return (rows) {
+      if (owner.mounted) state = List.unmodifiable(rows);
+    };
+  }
+}
+
 // Для маленькой котельной сервер может вернуть весь список раньше сводки
 // большого справочника. Это уточнение только для карты, не снимок для Drift.
 final boilerPageCountsProvider = NotifierProvider.autoDispose<BoilerPageCounts, Map<int, int>>(
@@ -44,7 +70,10 @@ class BoilerPageCounts extends Notifier<Map<int, int>> {
     return const {};
   }
 
-  void _reset() => ref.invalidateSelf();
+  void _reset() {
+    ref.invalidate(boilerMarkerPageProvider);
+    ref.invalidateSelf();
+  }
 
   // Сводка, запрошенная после страницы, заменяет её уточнения. Более
   // свежую страницу, полученную во время запроса сводки, не сбрасываем.
@@ -56,13 +85,16 @@ class BoilerPageCounts extends Notifier<Map<int, int>> {
     };
   }
 
-  void Function(int) _begin(int id) {
+  void Function(List<SavedLocationResponse>) _begin(int id) {
     final owner = ref;
     final request = _requests[id] = Object();
-    return (count) {
+    final selected = boilerMarkerPageProvider(id);
+    final show = ref.exists(selected) ? ref.read(selected.notifier)._begin() : null;
+    return (rows) {
       if (!owner.mounted || _requests[id] != request) return;
       _requests.remove(id);
-      if (state[id] != count) state = {...state, id: count};
+      show?.call(rows);
+      if (state[id] != rows.length) state = {...state, id: rows.length};
     };
   }
 }
@@ -101,6 +133,7 @@ final locationServiceProvider = Provider<LocationService>((ref) {
     // Запоздалый ответ страницы до этого события уже не может менять карту.
     if (event.matchesEntity('saved_location') || event.matchesEntity('boiler_house')) {
       ref.invalidate(boilerPageCountsProvider);
+      ref.invalidate(boilerMarkerPageProvider);
     }
     // Bulk reloads already installed the directory together with the map.
     if (event.entityType != 'saved_location') return;
@@ -494,7 +527,7 @@ class LocationService {
       if (confirm != null && rows.length < limit && cancelToken?.isCancelled != true &&
           _online?.call() == true && _permitted?.call(PermissionKey.savedLocationRead) == true &&
           rows.map((row) => row.id).toSet().length == rows.length) {
-        confirm(rows.length);
+        confirm(rows);
       }
     }
     return rows;
@@ -542,21 +575,26 @@ class LocationService {
     return locations;
   }
 
-  Future<SavedLocationResponse> getSavedLocation(int id, {bool requireServer = false, bool Function()? isCurrent}) async {
-    final version = _syncRepository.snapshotVersion('saved_location');
-    final response = await _dio.get('/locations/$id',
-        options: requireServer ? _directoryOptions(requireServer: true) : null);
-    final result = SavedLocationResponse.fromJson(response.data);
-    if (result.id != id) throw const FormatException('Unexpected saved_location id');
-    if (response.extra[offlineCacheExtraKey] == true) {
-      if (!requireServer) return result;
-      throw StateError('Offline response is not an authoritative snapshot');
-    }
-    await _syncRepository.applySnapshotIfCurrent('saved_location', version, () async {
-      if (isCurrent?.call() != false) await _syncRepository.upsertSavedLocations([result]);
-    });
-    return result;
-  }
+  Future<SavedLocationResponse> getSavedLocation(
+    int id, {
+    bool requireServer = false,
+    bool Function()? isCurrent,
+  }) => _syncRepository.readMapPoint<SavedLocationResponse>(
+    'saved_location',
+    id,
+    requireServer: requireServer,
+    isCurrent: isCurrent,
+    fetch: () async {
+      final response = await _dio.get(
+        '/locations/$id',
+        options: requireServer ? _directoryOptions(requireServer: true) : null,
+      );
+      final row = SavedLocationResponse.fromJson(response.data);
+      if (row.id != id) throw const FormatException('Unexpected saved_location id');
+      return (row: row, cached: response.extra[offlineCacheExtraKey] == true);
+    },
+    install: (row) => _syncRepository.upsertSavedLocations([row]),
+  );
 
   Future<SavedLocationResponse> getSavedLocationByUUID(String uuid) async {
     final response = await _dio.get('/locations/by-uuid/$uuid');

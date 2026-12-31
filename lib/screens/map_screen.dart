@@ -1107,7 +1107,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _onLocationMarkerTap(SavedLocationResponse loc) {
-    final source = originalMapHouse(ref.read(mapDataProvider), loc);
+    final source = originalMapHouse(_markerSource(ref.read(mapDataProvider)), loc);
     if (source == null) return;
     _collapseSheet();
     setState(() {
@@ -3411,6 +3411,50 @@ class MapScreenState extends ConsumerState<MapScreen>
     _resetSheetScrollToTop();
   }
 
+  // Страницу используем только для отображения выбранной котельной.
+  // Редактор сети, журнал и локальный справочник остаются на данных Drift.
+  MapDataState _markerSource(MapDataState map, {bool watch = false}) {
+    final id = _selectedBoilerHouse?.id;
+    if (id == null || map.directory == null || !_sameHouseSession ||
+        !map.boilerHouses.any((b) => b.id == id)) {
+      return map;
+    }
+    final rights = ref.read(permissionStateProvider);
+    if (!rights.hasPermission(PermissionKey.savedLocationRead) ||
+        !rights.hasPermission(PermissionKey.boilerHouseRead)) {
+      return map;
+    }
+    final provider = boilerMarkerPageProvider(id);
+    if (watch) ref.listen(locationServiceProvider, (_, _) => ref.invalidate(provider));
+    final page = watch ? ref.watch(provider) : ref.read(provider);
+    if (page == null) return map;
+    final missing = {for (final house in page) house.id: house};
+    final removed = <int>{};
+    for (final house in map.locations) {
+      // Не заменяем полной страницей более подробные локальные карточки,
+      // в том числе правки координат и контуры зданий.
+      if (missing.remove(house.id) == null && house.id > 0 && house.boilerHouseId == id) {
+        removed.add(house.id);
+      }
+    }
+    // В большой базе точки без координат в слой Drift не попадут.
+    if (removed.isEmpty && !missing.values.any((h) => hasHouseCoordinates(h.latitude, h.longitude))) {
+      if (watch) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && ref.exists(provider) && identical(ref.read(provider), page)) {
+            ref.invalidate(provider);
+          }
+        });
+      }
+      return map;
+    }
+    return map.copyWith(locations: [
+      for (final house in map.locations)
+        if (!removed.contains(house.id)) house,
+      ...missing.values,
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     // Инициализируем менеджер расписания для автообновления пинов
@@ -3468,8 +3512,11 @@ class MapScreenState extends ConsumerState<MapScreen>
     // Внутри выбранной котельной карта/трубы строятся по полному набору домов
     // этой котельной из rawMapData (с учётом тумблера «С инцидентами»), чтобы
     // ввод поискового запроса по домам не стирал котельную и трубы с карты.
+    final markerData = editorState.isActive || !showBoilers
+        ? rawMapData
+        : _markerSource(rawMapData, watch: true);
     _selectedScope = !showBoilers || _selectedBoilerHouse == null ? null
-        : _computeHoverScopeForBoilerHouse(rawMapData, _selectedBoilerHouse!.id);
+        : _computeHoverScopeForBoilerHouse(markerData, _selectedBoilerHouse!.id);
     final houseKind = ref.watch(mapFilterProvider.select((f) => f.houseKind));
     var mapVisualData = _selectedScope == null
         ? mapData
@@ -3477,7 +3524,7 @@ class MapScreenState extends ConsumerState<MapScreen>
             boilerHouses: rawMapData.boilerHouses
                 .where((b) => b.id == _selectedBoilerHouse!.id)
                 .toList(),
-            locations: rawMapData.locations
+            locations: markerData.locations
                 .where(
                   (loc) =>
                       _selectedScope!.houseIds.contains(loc.id) &&
@@ -5865,7 +5912,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     } else if (_tappedItem is SavedLocationResponse) {
       final tappedLoc = _tappedItem as SavedLocationResponse;
       SavedLocationResponse? fresh;
-      for (final l in rawData.locations) {
+      for (final l in _markerSource(rawData).locations) {
         if (l.id == tappedLoc.id) {
           fresh = l;
           break;
