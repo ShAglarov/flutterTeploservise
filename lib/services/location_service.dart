@@ -575,21 +575,26 @@ class LocationService {
     return locations;
   }
 
-  Future<SavedLocationResponse> getSavedLocation(int id, {bool requireServer = false, bool Function()? isCurrent}) async {
-    final version = _syncRepository.snapshotVersion('saved_location');
-    final response = await _dio.get('/locations/$id',
-        options: requireServer ? _directoryOptions(requireServer: true) : null);
-    final result = SavedLocationResponse.fromJson(response.data);
-    if (result.id != id) throw const FormatException('Unexpected saved_location id');
-    if (response.extra[offlineCacheExtraKey] == true) {
-      if (!requireServer) return result;
-      throw StateError('Offline response is not an authoritative snapshot');
-    }
-    await _syncRepository.applySnapshotIfCurrent('saved_location', version, () async {
-      if (isCurrent?.call() != false) await _syncRepository.upsertSavedLocations([result]);
-    });
-    return result;
-  }
+  Future<SavedLocationResponse> getSavedLocation(
+    int id, {
+    bool requireServer = false,
+    bool Function()? isCurrent,
+  }) => _syncRepository.readMapPoint<SavedLocationResponse>(
+    'saved_location',
+    id,
+    requireServer: requireServer,
+    isCurrent: isCurrent,
+    fetch: () async {
+      final response = await _dio.get(
+        '/locations/$id',
+        options: requireServer ? _directoryOptions(requireServer: true) : null,
+      );
+      final row = SavedLocationResponse.fromJson(response.data);
+      if (row.id != id) throw const FormatException('Unexpected saved_location id');
+      return (row: row, cached: response.extra[offlineCacheExtraKey] == true);
+    },
+    install: (row) => _syncRepository.upsertSavedLocations([row]),
+  );
 
   Future<SavedLocationResponse> getSavedLocationByUUID(String uuid) async {
     final response = await _dio.get('/locations/by-uuid/$uuid');

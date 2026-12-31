@@ -429,6 +429,14 @@ class DataSyncService {
       }
       if (!event.isBulkReload) {
         ensureChatCurrent();
+        // A v2 echo can arrive after v3 deliberately left the local draft
+        // untouched. It must not delete that draft or mark it installed.
+        if (scope == 'saved_location' || scope == 'boiler_house') {
+          final point = _parseInt(id);
+          if (point != null && await _syncRepo.protectsMapPoint(scope, point, deleting: actionType == 'delete')) {
+            return false;
+          }
+        }
         _syncRepo.invalidateSnapshot(scope);
         if (scope.endsWith('_photo')) {
           _syncRepo.invalidateSnapshot(scope.substring(0, scope.length - '_photo'.length));
@@ -1186,10 +1194,13 @@ class DataSyncService {
       // The initial map must install its entire directory. Replay will
       // reconcile this point again immediately after that barrier.
       if (_syncRepo.openingMap == null) _syncRepo.invalidateSnapshot(type);
+      var installed = false;
       await pool.each(points, (id) async {
-        if (valid()) await scheduler.runLive(() => _refreshMapRow(type, id, valid: valid));
+        if (valid() && await scheduler.runLive(() => _refreshMapRow(type, id, valid: valid))) {
+          installed = true;
+        }
       });
-      if (valid()) bus.publish(events[type]!, includeRemoteReaders: false);
+      if (installed && valid()) bus.publish(events[type]!, includeRemoteReaders: false);
     }
     if (valid() && scopes.any(networkScopes.contains) && grants.hasPermission(PermissionKey.heatingNetworkRead)) {
       final service = _ref.read(heatingNetworkServiceProvider);
@@ -1493,7 +1504,8 @@ class DataSyncService {
         final ids = full ? null : realtimePointIds(entityIds[type], limit: 12);
         if (ids != null) {
           await pool.each(ids, (id) async {
-            await _ref.read(requestPriorityProvider).runLive(() => _refreshMapRow(type, id));
+            final installed = await _ref.read(requestPriorityProvider).runLive(() => _refreshMapRow(type, id));
+            if (!installed) return;
             rows.add('realtime:row:$type:$id');
             rows.add('realtime:photos:$type:$id');
           });
@@ -1780,31 +1792,72 @@ class DataSyncService {
     }
   }
 
-  Future<void> _refreshMapRow(String type, int id, {bool Function()? valid}) async {
+  /// A hint may be overtaken. Ordered replay must either install this ID
+  /// or fail without confirming the page. A protected offline edit stays
+  /// owned by the outbox and must not receive a server row watermark.
+  Future<bool> _refreshMapRow(String type, int id, {bool Function()? valid}) async {
+    final generation = _generation;
+    bool active() => generation == _generation && !_batchAppliedController.isClosed && _ref.mounted &&
+        (valid?.call() ?? true) && _ref.read(permissionStateProvider).hasPermission(_mapGrants[type]!);
+
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (!active()) {
+        if (valid != null) return false;
+        throw SnapshotSuperseded(type);
+      }
+      try {
+        return await _installMapRow(type, id, active, hint: valid != null);
+      } on SnapshotSuperseded {
+        // A newer hint or replay owns this row now. Never race it with
+        // another speculative GET or hold the queue on a pending edit.
+        if (valid != null) return false;
+        if (!active()) rethrow;
+        if (await _syncRepo.protectsMapPoint(type, id)) return false;
+      }
+    }
+    throw SnapshotSuperseded(type);
+  }
+
+  Future<bool> _installMapRow(String type, int id, bool Function() active, {required bool hint}) async {
     final version = _syncRepo.snapshotVersion(type);
+    void check() {
+      if (!active() || version != _syncRepo.snapshotVersion(type)) throw SnapshotSuperseded(type);
+    }
+
     try {
       switch (type) {
         case 'incident':
-          await _ref.read(incidentServiceProvider).getIncident(id, requireServer: true, isCurrent: valid);
+          await _ref.read(incidentServiceProvider).getIncident(id, requireServer: true, isCurrent: active);
         case 'saved_location':
-          await _ref.read(locationServiceProvider).getSavedLocation(id, requireServer: true, isCurrent: valid);
+          await _ref.read(locationServiceProvider).getSavedLocation(id, requireServer: true, isCurrent: active);
         case 'boiler_house':
-          await _ref.read(boilerHouseServiceProvider).getBoilerHouse(id, requireServer: true, isCurrent: valid);
+          await _ref.read(boilerHouseServiceProvider).getBoilerHouse(id, requireServer: true, isCurrent: active);
       }
+      check();
+      return true;
     } on DioException catch (e) {
       if (!_unavailable(e)) rethrow;
-      await _syncRepo.applySnapshotIfCurrent(type, version, () async {
-        if ((await _syncRepo.pendingIds(type)).contains(id) || valid?.call() == false) return;
+      var deleted = false;
+      final applied = await _syncRepo.applySnapshotIfCurrent(type, version, () async {
+        if (await _syncRepo.protectsMapPoint(type, id, deleting: true)) return;
+        check();
         if (type == 'saved_location') await _syncRepo.deleteSavedLocation(id);
         if (type == 'incident') await _syncRepo.deleteIncident(id);
         if (type == 'boiler_house') {
-          if (e.response?.statusCode == 403) {
+          // While an initial map is installing, a priority hint must not
+          // invalidate and restart its house pages. Ordered replay repeats
+          // the GET after that barrier and then reconciles all dependents.
+          if (e.response?.statusCode == 403 || (hint && _syncRepo.openingMap != null)) {
             await _syncRepo.deleteBoilerHouse(id);
           } else {
             await _syncRepo.deleteBoilerHouseCascade(id);
           }
         }
+        check();
+        deleted = true;
       });
+      if (!applied) throw SnapshotSuperseded(type);
+      return deleted;
     }
   }
 
