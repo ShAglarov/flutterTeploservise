@@ -37,6 +37,7 @@ struct PushRegistration {
 struct PushAudience {
   let user: Int
   let organization: Int?
+  var generation: Int? = nil
 
   func accepts(_ data: [AnyHashable: Any]) -> Bool {
     if let org = data["organization_id"], org as? Int != organization { return false }
@@ -98,7 +99,21 @@ final class NotificationOpens: NSObject, FlutterStreamHandler {
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, FlutterStreamHandler {
   private var pushEvents: FlutterEventSink?
   private var registration = PushRegistration()
-  private var audience: PushAudience?
+  private let audienceLock = NSLock()
+  private var activeAudience: PushAudience?
+  private var audience: PushAudience? {
+    get {
+      audienceLock.lock()
+      defer { audienceLock.unlock() }
+      return activeAudience
+    }
+    set {
+      audienceLock.lock()
+      defer { audienceLock.unlock() }
+      activeAudience = newValue
+    }
+  }
+  private var notifications: FlutterMethodChannel?
   private let opens = NotificationOpens()
   let workLocation = WorkLocation()
 
@@ -136,11 +151,13 @@ final class NotificationOpens: NSObject, FlutterStreamHandler {
     let notifications = FlutterMethodChannel(
       name: "pulse/notifications", binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
+    self.notifications = notifications
     notifications.setMethodCallHandler { [weak self] call, result in
       switch call.method {
       case "session":
         if let args = call.arguments as? [String: Any], let user = args["user"] as? Int {
-          self?.audience = PushAudience(user: user, organization: args["organization"] as? Int)
+          self?.audience = PushAudience(user: user, organization: args["organization"] as? Int,
+                                        generation: args["generation"] as? Int)
         } else {
           self?.audience = nil
         }
@@ -283,12 +300,30 @@ final class NotificationOpens: NSObject, FlutterStreamHandler {
   override func userNotificationCenter(_ center: UNUserNotificationCenter,
                                        willPresent notification: UNNotification,
                                        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+    // The delegate may run off the main queue. A new login can occur before
+    // the Flutter channel is called, even for the same user and organization.
+    let receivedGeneration = audience?.generation
     DispatchQueue.main.async {
-      guard self.audience?.accepts(notification.request.content.userInfo) == true else {
+      let request = notification.request
+      let data = request.content.userInfo
+      guard let audience = self.audience, audience.accepts(data) else {
         completionHandler([])
         return
       }
       completionHandler([.banner, .list, .sound])
+
+      // Only a live hint for the current subscriber. Never enqueue it as a tap
+      // or forward the alert text and the list of other recipients.
+      guard let generation = audience.generation, generation == receivedGeneration,
+            let organization = audience.organization,
+            let id = data["incident_id"] as? Int, id > 0,
+            let type = data["type"] as? String,
+            ["incident_created", "incident_updated", "incident_resolved"].contains(type) else { return }
+      self.notifications?.invokeMethod("foregroundIncident", arguments: [
+        "generation": generation, "user": audience.user, "organization_id": organization,
+        "incident_id": id, "type": type, "event_id": data["event_id"] as? String ?? "",
+        "message_id": "\(request.identifier):\(notification.date.timeIntervalSince1970)",
+      ] as [String: Any])
     }
   }
 
