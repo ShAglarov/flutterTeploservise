@@ -210,6 +210,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   late final BackgroundProcessGate _gate;
   bool _closing = false;
   StreamSubscription<Map<String, dynamic>>? _pushOpens;
+  StreamSubscription<int>? _incidentHints;
   WindowsNotificationService? _windowsNotifications;
   final _pushRoutes = NotificationRoutes();
   int _tapSequence = 0;
@@ -472,6 +473,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     _drainGeneration = null;
     unawaited(_pushOpens?.cancel());
     _pushOpens = null;
+    unawaited(_incidentHints?.cancel());
+    _incidentHints = null;
     _windowsNotifications?.stop();
     _windowsNotifications = null;
     _resetPushNavigation();
@@ -834,6 +837,19 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           (data) => unawaited(_openPush(data, identity, currentSession)),
           onError: (Object error) => logDebug('Уведомления (${error.runtimeType})'),
         );
+        _incidentHints = push.foregroundIncidentIds.listen((id) async {
+          final generation = gate.generation;
+          bool current() => currentSession() && gate.isGenerationCurrent(generation) &&
+              gate.isBackgroundWorkAllowed && !ref.read(isOfflineProvider);
+          if (!current()) return;
+          // A banner must never navigate. The regular stream still owns replay.
+          try {
+            ref.read(realtimeServiceProvider).nudgedReconnect(reason: 'incident_push').ignore();
+            await ref.read(dataSyncServiceProvider).refreshNotifiedIncident(id, current: current);
+          } catch (error) {
+            logDebug('Обновление инцидента по уведомлению отложено (${error.runtimeType})');
+          }
+        }, onError: (Object error) => logDebug('Уведомления инцидентов (${error.runtimeType})'));
         push.start();
         if (!initialOffline) ref.read(workLocationServiceProvider).status().ignore();
       }

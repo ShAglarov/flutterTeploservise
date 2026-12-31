@@ -61,6 +61,8 @@ class _Sync extends Fake implements SyncService, DataSyncService {
 }
 
 class _Push extends Fake implements MobilePushService {
+  @override
+  Stream<int> get foregroundIncidentIds => const Stream.empty();
   final opens = StreamController<Map<String, dynamic>>.broadcast(sync: true);
   @override
   Stream<Map<String, dynamic>> get notificationOpens => opens.stream;

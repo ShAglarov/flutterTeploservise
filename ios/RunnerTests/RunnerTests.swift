@@ -76,6 +76,38 @@ class RunnerTests: XCTestCase {
     XCTAssertFalse(audience.accepts(data))
   }
 
+  func testForegroundIncidentOnlyForCurrentLogin() throws {
+    let audience = PushAudience(user: 3, organization: 10, generation: 7)
+    let payload = Data("""
+      {"aps":{"alert":{"body":"test"}},"organization_id":10,"recipient_ids":[3,4],
+       "incident_id":25,"action_user_id":4,"event_id":"incident-event-8","type":"incident_resolved"}
+      """.utf8)
+    var data = try XCTUnwrap(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
+    let received = audience.foreground(data, receivedGeneration: 7, messageID: "apns-1")
+    XCTAssertTrue(received.show)
+    let hint = try XCTUnwrap(received.incident)
+    XCTAssertEqual(hint["generation"] as? Int, 7)
+    XCTAssertEqual(hint["organization_id"] as? Int, 10)
+    XCTAssertEqual(hint["user"] as? Int, 3)
+    XCTAssertEqual(hint["incident_id"] as? Int, 25)
+    XCTAssertEqual(hint["type"] as? String, "incident_resolved")
+    XCTAssertEqual(hint["event_id"] as? String, "incident-event-8")
+    XCTAssertEqual(hint["message_id"] as? String, "apns-1")
+    XCTAssertEqual(hint.count, 7)
+    let stale = audience.foreground(data, receivedGeneration: 6, messageID: "apns-2")
+    XCTAssertFalse(stale.show)
+    XCTAssertNil(stale.incident)
+    data["type"] = "new_comment"
+    let comment = audience.foreground(data, receivedGeneration: 7, messageID: "apns-3")
+    XCTAssertTrue(comment.show)
+    XCTAssertNil(comment.incident)
+    data["type"] = "incident_created"
+    data["recipient_ids"] = [4]
+    let other = audience.foreground(data, receivedGeneration: 7, messageID: "apns-4")
+    XCTAssertFalse(other.show)
+    XCTAssertNil(other.incident)
+  }
+
   func testNotificationTapBeforeFlutterIsConsumedOnceAndClearedOnLogout() {
     let events = NotificationOpens()
     let now = Date()

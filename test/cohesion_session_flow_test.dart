@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart' show TileProvider;
 import 'package:flutter_map_cache/flutter_map_cache.dart';
@@ -239,15 +240,21 @@ class _Device extends DeviceIdService {
 
 class _Socket extends RealtimeService {
   _Socket(super.storage, super.device);
+  final nudges = <String>[];
   @override
   Future<void> connect() async {}
   @override
-  Future<void> nudgedReconnect({required String reason}) async {}
+  Future<void> nudgedReconnect({required String reason}) async {
+    nudges.add(reason);
+  }
   @override
   Future<void> reconnectNow() async {}
 }
 
 class _Mobile extends Fake implements MobilePushService {
+  final hints = StreamController<int>.broadcast();
+  @override
+  Stream<int> get foregroundIncidentIds => hints.stream;
   @override
   Stream<Map<String, dynamic>> get notificationOpens => const Stream.empty();
   @override
@@ -267,6 +274,14 @@ class _Location extends Fake implements WorkLocationService {
 
 class _Background extends Fake
     implements DataSyncService, SyncService, OfflineCacheService {
+  final incidents = <int>[];
+  bool Function()? valid;
+  @override
+  Future<void> refreshNotifiedIncident(int id, {required bool Function() current}) async {
+    if (current()) incidents.add(id);
+    valid = current;
+  }
+
   @override
   Future<void> start() async {}
   @override
@@ -293,6 +308,9 @@ class _Flow {
   final WidgetTester t;
   final api = _Api();
   final storage = _Storage();
+  final mobile = _Mobile();
+  final background = _Background();
+  late final _Socket socket;
   final databases = <String, AppDatabase>{};
   late final ProviderContainer scope;
   late final ServerManagerNotifier manager;
@@ -353,9 +371,8 @@ class _Flow {
     syncUrl();
     manager.addListener(syncUrl);
     final device = _Device(storage);
-    final socket = _Socket(storage, device);
-    final background = _Background();
-    final mobile = _Mobile();
+    socket = _Socket(storage, device);
+    addTearDown(mobile.hints.close);
     scope = ProviderContainer(
       retry: (_, _) => null,
       overrides: [
@@ -712,6 +729,17 @@ void main() {
       expect(await repo.getPendingChanges(), isEmpty);
       expect((await outbox.getById(message.id))?.status, OutboxStatus.synced);
       expect(access.canSend, isTrue);
+      if (!kIsWeb) {
+        // Баннер без нажатия обновляет данные и оставляет текущий экран.
+        final initial = f.navigator;
+        f.mobile.hints.add(75);
+        await f.frames();
+        expect(f.background.incidents, [75]);
+        expect(f.socket.nudges.where((s) => s == 'incident_push'), hasLength(1));
+        expect(f.navigator, same(initial));
+        expect(f.navigator.canPop(), isFalse);
+        expect(f.background.valid!(), isTrue);
+      }
       await f.palette('007', '$_account · Карточка');
       expect(find.byType(AccountDetailsScreen), findsOneWidget);
       final firstOwner = f.owner;
@@ -741,6 +769,10 @@ void main() {
       expect(api.sent('/users/me').length, reads + 1);
       api.profile = null;
       await f.logout();
+      if (!kIsWeb) {
+        expect(f.background.valid!(), isFalse);
+        expect(f.mobile.hints.hasListener, isFalse);
+      }
       expect(access.canSend, isFalse);
       expect(
         find.text('Сообщение владельца А', skipOffstage: false),
@@ -829,6 +861,11 @@ void main() {
       await f.frames();
       final onlineCalls = api.requests.length;
       await f.login(7, 'test-a');
+      if (!kIsWeb) {
+        f.mobile.hints.add(76);
+        await f.frames();
+        expect(f.background.incidents, [75]);
+      }
       expect(api.requests, hasLength(onlineCalls));
       expect(scope.read(canReadOfflineProvider), isTrue);
       expect(scope.read(canEditOfflineProvider), isFalse);

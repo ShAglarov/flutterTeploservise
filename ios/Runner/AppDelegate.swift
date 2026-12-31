@@ -59,6 +59,23 @@ struct PushAudience {
     }
     return (data["recipient_ids"] as? [Int])?.contains(user) ?? true
   }
+
+  func foreground(_ data: [AnyHashable: Any], receivedGeneration: Int?, messageID: String)
+    -> (show: Bool, incident: [String: Any]?) {
+    guard generation == receivedGeneration, accepts(data) else { return (false, nil) }
+    // A live hint carries no alert text or list of other recipients. It
+    // cannot cause a navigation, even if Flutter is not listening yet.
+    guard let generation, let organization,
+          let id = data["incident_id"] as? Int, id > 0,
+          let type = data["type"] as? String,
+          ["incident_created", "incident_updated", "incident_resolved"].contains(type)
+      else { return (true, nil) }
+    return (true, [
+      "generation": generation, "user": user, "organization_id": organization,
+      "incident_id": id, "type": type, "event_id": data["event_id"] as? String ?? "",
+      "message_id": messageID,
+    ])
+  }
 }
 
 // On cold launch the scene can receive the tap before the Flutter engine starts.
@@ -305,25 +322,19 @@ final class NotificationOpens: NSObject, FlutterStreamHandler {
     let receivedGeneration = audience?.generation
     DispatchQueue.main.async {
       let request = notification.request
-      let data = request.content.userInfo
-      guard let audience = self.audience, audience.accepts(data) else {
+      let action = self.audience?.foreground(
+        request.content.userInfo, receivedGeneration: receivedGeneration,
+        messageID: "\(request.identifier):\(notification.date.timeIntervalSince1970)"
+      )
+      guard let action, action.show else {
         completionHandler([])
         return
       }
       completionHandler([.banner, .list, .sound])
 
-      // Only a live hint for the current subscriber. Never enqueue it as a tap
-      // or forward the alert text and the list of other recipients.
-      guard let generation = audience.generation, generation == receivedGeneration,
-            let organization = audience.organization,
-            let id = data["incident_id"] as? Int, id > 0,
-            let type = data["type"] as? String,
-            ["incident_created", "incident_updated", "incident_resolved"].contains(type) else { return }
-      self.notifications?.invokeMethod("foregroundIncident", arguments: [
-        "generation": generation, "user": audience.user, "organization_id": organization,
-        "incident_id": id, "type": type, "event_id": data["event_id"] as? String ?? "",
-        "message_id": "\(request.identifier):\(notification.date.timeIntervalSince1970)",
-      ] as [String: Any])
+      if let incident = action.incident {
+        self.notifications?.invokeMethod("foregroundIncident", arguments: incident)
+      }
     }
   }
 

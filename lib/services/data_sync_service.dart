@@ -26,6 +26,8 @@ import 'offline_auth_vault_service.dart';
 import 'permission_service.dart';
 import 'realtime_event_bus.dart';
 import 'realtime_service.dart';
+import 'realtime_transport.dart' show httpOnlyExtraKey;
+import 'retry_interceptor.dart' show retrySkipExtraKey;
 import 'device_id_service.dart';
 import 'sync_service.dart';
 import 'tenant_service.dart';
@@ -1074,6 +1076,62 @@ class DataSyncService {
       if (generation == _generation) _recovery.add(null);
     } finally {
       if (generation == _generation && msgId != null) _inFlightMsgIds.remove(msgId);
+    }
+  }
+
+  final _queuedIncidentHints = <int>{};
+
+  /// A foreground notification is only a hint. Read the current record over
+  /// HTTP even when the device still considers a stalled socket connected.
+  /// Never derive status from the alert or advance the replay cursor here.
+  Future<void> refreshNotifiedIncident(int id, {required bool Function() current}) async {
+    final generation = _generation;
+    bool allowed() {
+      if (!_ref.mounted || generation != _generation || !current()) return false;
+      final rights = _ref.read(permissionStateProvider);
+      return rights.hasPermission(PermissionKey.incidentRead) &&
+          rights.hasPermission(PermissionKey.scopeAllIncidents);
+    }
+
+    if (id <= 0 || !allowed() || !_queuedIncidentHints.add(id)) return;
+    var started = false;
+    try {
+      await _serialize(() async {
+        started = true;
+        // A later close or reopen during this read needs one trailing read.
+        _queuedIncidentHints.remove(id);
+        if (!allowed()) return;
+        final access = _ref.read(permissionStateProvider);
+        bool valid() => allowed() && identical(access, _ref.read(permissionStateProvider));
+        final version = _syncRepo.snapshotVersion('incident');
+        final result = await _ref.read(dioProvider).get(
+          '/incidents/$id',
+          options: Options(
+            receiveTimeout: const Duration(seconds: 8),
+            extra: const {
+              httpOnlyExtraKey: true,
+              offlineBypassExtraKey: true,
+              offlineNoStoreExtraKey: true,
+              retrySkipExtraKey: true,
+            },
+          ),
+        );
+        if (!valid() || result.extra[offlineCacheExtraKey] == true) return;
+        final incident = IncidentResponse.fromJson(result.data);
+        if (incident.id != id) return;
+        var saved = false;
+        await _syncRepo.applySnapshotIfCurrent('incident', version, () async {
+          if ((await _syncRepo.pendingIds('incident')).contains(id) || !valid()) return;
+          _syncRepo.invalidateSnapshot('incident');
+          await _syncRepo.upsertIncidents([incident]);
+          saved = true;
+        });
+        if (!saved || !valid()) return;
+        await _invalidateHttp('/incidents');
+        if (valid()) _publishBusEvent(_committedEvent('incident', {'incident': {'$id'}}));
+      }, scopes: const {'incident'});
+    } finally {
+      if (!started) _queuedIncidentHints.remove(id);
     }
   }
 

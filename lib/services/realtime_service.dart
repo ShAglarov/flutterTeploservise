@@ -88,6 +88,11 @@ class RealtimeService {
   );
 
   void _clearSession() {
+    if (_nudgePingCompleter?.isCompleted == false) {
+      _nudgePingCompleter!.complete(false);
+    }
+    _nudgePingCompleter = null;
+    _awaitingHeartbeat = false;
     transport?.detach();
     _early.clear();
     _pendingAckIds.clear();
@@ -199,12 +204,12 @@ class RealtimeService {
   // Prevents Thundering Herd when server flaps (accept → drop → accept → drop).
   Timer? _stableConnectionTimer;
 
-  // ADDED: Server-ping watchdog replaces the old client heartbeat.
-  // The server sends {"type": "ping"} every 30s. We passively monitor
-  // _lastPongReceived and tear down the connection if no ping arrives for 90s.
+  // The server sends {"type": "ping"} every 30s. Keep the passive
+  // watchdog as a fallback alongside the active client heartbeat.
   Timer? _watchdogTimer;
   Timer? _heartbeatTimer; // ADDED: Client-side active heartbeat
   DateTime? _lastPongReceived;
+  bool _awaitingHeartbeat = false;
 
 
 
@@ -244,10 +249,6 @@ class RealtimeService {
   void pauseForGate(BackgroundProcessMode mode) {
     if (_disposed) return;
     dev.log('RealtimeService: ⏸️ Paused by BackgroundProcessGate ($mode)', name: 'WS');
-    if (_nudgePingCompleter?.isCompleted == false) {
-      _nudgePingCompleter!.complete(false);
-    }
-    _nudgePingCompleter = null;
     if (mode == BackgroundProcessMode.login || mode == BackgroundProcessMode.transitioning) {
       // Подключение следующего пользователя не является восстановлением
       // соединения предыдущего. У новой базы свой запуск синхронизации.
@@ -731,6 +732,7 @@ class RealtimeService {
           _sendDevicePong();
           // ADDED: Update watchdog timestamp — server is alive
           _lastPongReceived = DateTime.now();
+          _awaitingHeartbeat = false;
           if (_nudgePingCompleter != null && !_nudgePingCompleter!.isCompleted) {
             _nudgePingCompleter!.complete(true);
           }
@@ -739,6 +741,7 @@ class RealtimeService {
         // ADDED: Handle server JSON pong (response to native pings, if any)
         if (decoded['type'] == 'pong') {
           _lastPongReceived = DateTime.now();
+          _awaitingHeartbeat = false;
           if (_nudgePingCompleter != null && !_nudgePingCompleter!.isCompleted) {
             _nudgePingCompleter!.complete(true);
           }
@@ -921,8 +924,7 @@ class RealtimeService {
     dev.log('RealtimeService: Manually disconnected', name: 'WS');
   }
 
-  // MODIFIED: Faster watchdog. Checks every 15s whether the server
-  // has sent a {"type": "ping"} within the last 45 seconds.
+  // Keep the longer watchdog for desktop pauses and as a fallback.
   void _startWatchdog() {
     _watchdogTimer?.cancel();
     _lastPongReceived = DateTime.now(); // Initialize baseline
@@ -997,9 +999,8 @@ class RealtimeService {
     _queuePong(channel);
   }
 
-  // ADDED: Active Client Heartbeat. Proactively sends a ping every 20s.
-  // This helps keep the TCP connection alive and ensures we get a 'pong' back 
-  // to update the watchdog even if the server is quiet.
+  // After a full interval without a reply, use the next mobile ping as a
+  // short probe. This tolerates slow replies without waiting for the watchdog.
   void _startHeartbeat() {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = Timer.periodic(const Duration(seconds: 15), (timer) {
@@ -1008,6 +1009,13 @@ class RealtimeService {
         return;
       }
 
+      if (AppPlatform.isMobile) {
+        if (_awaitingHeartbeat) {
+          nudgedReconnect(reason: 'mobile_heartbeat').ignore();
+          return;
+        }
+        _awaitingHeartbeat = true;
+      }
       try {
         dev.log('RealtimeService: Sending active client ping', name: 'WS');
         _channel?.sink.add(jsonEncode({'type': 'ping'}));

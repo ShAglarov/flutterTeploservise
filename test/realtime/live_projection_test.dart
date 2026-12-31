@@ -16,6 +16,7 @@ import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/realtime_transport.dart' show httpOnlyExtraKey;
 import 'package:teploservice_flutter/widgets/pending_conflict_dialog.dart';
 import '../offline/fake_adapter.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
@@ -31,6 +32,10 @@ import 'package:teploservice_flutter/services/sync_service.dart';
 final _ref = Provider<Ref>((ref) => ref);
 
 class _Permissions extends PermissionStateNotifier {
+  void incidentScope(bool value) {
+    state = state.copyWith(permissions: {...state.permissions, PermissionKey.scopeAllIncidents: value});
+  }
+
   void allowAccountEdit() {
     state = state.copyWith(permissions: {...state.permissions, PermissionKey.accountUpdate: true});
   }
@@ -395,6 +400,77 @@ void main() {
     expect((await cache.getRecord('account', '7'))?['phone'], '123');
     expect(await cache.getRecord('payment_document', '9'), isNotNull);
     expect(server.calls, ['GET /api/v1/sync/status', 'GET /api/v1/accounts/']);
+  });
+
+  test('Баннер перепроверяет статус по HTTP и не подтверждает события сокета', () async {
+    final rights = container.read(permissionStateProvider.notifier) as _Permissions;
+    final changes = <RealtimeDomainEvent>[];
+    final sub = container.read(realtimeEventBusProvider).onEntity('incident').listen(changes.add);
+    addTearDown(sub.cancel);
+    await repo.upsertIncidents([IncidentResponse.fromJson({'id': 5, 'status': 'open'})]);
+    server.on('GET', '/api/v1/incidents/5', (_) =>
+        const FakeReply(200, {'id': 5, 'status': 'resolved'}));
+    Future<void> refresh() => sync.refreshNotifiedIncident(5, current: () => true);
+    await refresh();
+    rights.incidentScope(true);
+    await sync.refreshNotifiedIncident(5, current: () => false);
+    await sync.refreshNotifiedIncident(-1, current: () => true);
+    expect(server.calls, isEmpty);
+    await Future.wait([refresh(), refresh()]);
+    await Future<void>.delayed(Duration.zero);
+    expect(server.calls, ['GET /api/v1/incidents/5']);
+    final extras = server.requests.single.extra;
+    expect(extras[httpOnlyExtraKey], isTrue);
+    expect(extras[offlineNoStoreExtraKey], isTrue);
+    expect(extras[offlineBypassExtraKey], isTrue);
+    expect((await db.select(db.incidents).getSingle()).status, 'resolved');
+    expect(changes.single.entityIdInt, 5);
+    expect(await repo.getSyncCursor('realtime:row:incident:5'), isNull);
+    expect(ws.ackRequests, isEmpty);
+  });
+
+  test('Завершение во время запроса о создании вызывает одну повторную сверку', () async {
+    (container.read(permissionStateProvider.notifier) as _Permissions).incidentScope(true);
+    Future<void> refresh() => sync.refreshNotifiedIncident(5, current: () => true);
+    late final Future<void> closed;
+    late final Future<void> repeated;
+    server.on('GET', '/api/v1/incidents/5', (_) {
+      if (server.calls.length == 1) {
+        closed = refresh();
+        repeated = refresh();
+        return const FakeReply(200, {'id': 5, 'status': 'open'});
+      }
+      return const FakeReply(200, {'id': 5, 'status': 'resolved'});
+    });
+    await refresh();
+    await Future.wait([closed, repeated]);
+    expect(server.calls, ['GET /api/v1/incidents/5', 'GET /api/v1/incidents/5']);
+    expect((await db.select(db.incidents).getSingle()).status, 'resolved');
+    expect(ws.ackRequests, isEmpty);
+  });
+
+  test('Смена пользователя, отзыв прав и локальная правка при получении баннера', () async {
+    final rights = container.read(permissionStateProvider.notifier) as _Permissions;
+    rights.incidentScope(true);
+    var same = true;
+    final edits = <void Function()>[() => same = false, () => rights.incidentScope(false), () {}];
+    server.on('GET', '/api/v1/incidents/5', (_) {
+      edits.removeAt(0)();
+      return const FakeReply(200, {'id': 5, 'status': 'resolved'});
+    });
+    Future<void> refresh() => sync.refreshNotifiedIncident(5, current: () => same);
+    await refresh();
+    same = true;
+    await refresh();
+    expect(await db.select(db.incidents).get(), isEmpty);
+    rights.incidentScope(true);
+    await repo.upsertIncidents([IncidentResponse.fromJson({'id': 5, 'status': 'open'})]);
+    await repo.updateIncidentOffline(IncidentUpdate(id: 5, title: 'В работе'));
+    await refresh();
+    final saved = await db.select(db.incidents).getSingle();
+    expect(saved.status, 'open');
+    expect(saved.type, 'В работе');
+    expect(await repo.pendingIds('incident'), contains(5));
   });
 
   test('Широкий пакет без ID обновляет журнал и документы только перенесённого ЛС', () async {

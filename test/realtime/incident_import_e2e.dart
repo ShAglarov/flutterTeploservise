@@ -98,6 +98,13 @@ void main() {
     );
     final reader = client('reader');
     final writer = client('writer');
+    final office = env['TEPLO_TEST_OFFICE'] == '1';
+    final grants = office ? (await reader.get('/permissions/me')).data as Map : null;
+    if (office) {
+      expect(grants!['role'], 'OFFICE_WORKER');
+      expect(grants['permissions']['incident.read'], isTrue);
+      expect(grants['permissions']['incident.update'], isFalse);
+    }
     final storage = SecureStorageService();
     final device = _Device(storage, 'reader');
     final writerDb = PeerDeviceDatabase();
@@ -115,7 +122,13 @@ void main() {
         secureStorageServiceProvider.overrideWithValue(storage),
         deviceIdServiceProvider.overrideWithValue(device),
         currentUserIdProvider.overrideWithValue(int.parse(env['TEPLO_TEST_USER']!)),
-        permissionStateProvider.overrideWith(_Rights.new),
+        if (grants == null)
+          permissionStateProvider.overrideWith(_Rights.new)
+        else
+          permissionStateProvider.overrideWithBuild((_, _) => PermissionSnapshot(
+            isLoaded: true,
+            permissions: Map<String, bool>.from(grants['permissions'] as Map),
+          )),
       ],
     );
     final cache = container.read(offlineCacheStoreProvider);
@@ -205,6 +218,71 @@ void main() {
       expect(original.isClosedInApp, isTrue);
       expect(original.boilerHouseId, isNull);
       expect(original.gisAppealStatus, 'В работе');
+
+      if (office) {
+        final beforeCreate = incidentChanges;
+        final created = await writer.post(
+          '/incidents/',
+          data: {
+            'boiler_house_id': boiler,
+            'title': 'Обычный инцидент',
+            'created_at': DateTime.now().toUtc().add(const Duration(seconds: 45)).toIso8601String(),
+            'start_explicit': false,
+          },
+        );
+        expect(created.data['is_scheduled'], isFalse);
+        final id = created.data['id'] as int;
+        await waitFor(beforeCreate + 1, 'Обычный инцидент');
+        expect(container.read(filteredIncidentsProvider).requireValue.single.id, id);
+        final beforeClose = incidentChanges;
+        final elapsed = Stopwatch()..start();
+        await incidents.updateIncident(
+          id,
+          IncidentUpdate(
+            id: id,
+            status: IncidentStatus.resolved,
+            resolvedAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          ifUnmodifiedSince: created.data['updated_at'] as String?,
+        );
+        await waitFor(beforeClose + 1, 'Заверш. 2');
+        expect(find.byKey(ValueKey('incident_card_$id')), findsNothing);
+        expect(container.read(filteredIncidentsProvider).requireValue, isEmpty);
+        expect(container.read(allIncidentsProvider).requireValue.singleWhere((r) => r.id == id).isClosedInApp, isTrue);
+        stdout.writeln('Office journal closed in ${elapsed.elapsedMilliseconds} ms');
+
+        final beforeResume = incidentChanges;
+        final closed = await incidents.getIncident(id);
+        final resumed = await incidents.resumeIncident(id, ifUnmodifiedSince: closed.updatedAt);
+        await waitFor(beforeResume + 1, 'Обычный инцидент');
+        expect(container.read(filteredIncidentsProvider).requireValue.single.id, id);
+        service.disconnect();
+        expect(service.isConnected, isFalse);
+        final stalled = incidentChanges;
+        await incidents.updateIncident(
+          id,
+          IncidentUpdate(
+            id: id,
+            status: IncidentStatus.resolved,
+            resolvedAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          ifUnmodifiedSince: resumed.updatedAt,
+        );
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(container.read(filteredIncidentsProvider).requireValue.single.id, id);
+        final viaPush = Stopwatch()..start();
+        await sync.refreshNotifiedIncident(id, current: () => true);
+        await waitFor(stalled, 'Заверш. 2');
+        expect(service.isConnected, isFalse);
+        expect(container.read(filteredIncidentsProvider).requireValue, isEmpty);
+        stdout.writeln('Office journal catch-up after foreground signal in ${viaPush.elapsedMilliseconds} ms');
+        await service.nudgedReconnect(reason: 'incident_push');
+        await waitFor(stalled + 1, 'Заверш. 2');
+        expect(container.read(incidentFilterProvider).quickFilter, IncidentQuickFilter.active);
+        expect(container.read(filteredIncidentsProvider).requireValue, isEmpty);
+        expect(container.read(allIncidentsProvider).requireValue, hasLength(2));
+        return;
+      }
 
       for (final reconnect in [false, true]) {
         final before = incidentChanges;

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show TargetPlatform, kIsWeb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
@@ -183,6 +183,37 @@ void main() {
     expect(states, [false, true]);
     service.disconnect();
   });
+
+  testWidgets(
+    'mobile: a silent socket is replaced even while the journal stays open',
+    (tester) async {
+      unawaited(service.connect());
+      await tester.pump(Duration.zero);
+      final socket = spawned.single;
+      socket.handshake.complete();
+      await tester.pump(Duration.zero);
+      await tester.pump(const Duration(seconds: 15));
+      expect(socket.sink.frames.where((f) => f['type'] == 'ping'), hasLength(1));
+      socket.incoming.add(jsonEncode({'type': 'pong'}));
+      await tester.pump(Duration.zero);
+      await tester.pump(const Duration(seconds: 15));
+      expect(spawned, hasLength(1));
+      expect(socket.sink.frames.where((f) => f['type'] == 'ping'), hasLength(2));
+      await tester.pump(const Duration(seconds: 15));
+      expect(spawned, hasLength(1));
+      expect(socket.sink.frames.where((f) => f['type'] == 'ping'), hasLength(3));
+      await tester.pump(const Duration(seconds: 4, milliseconds: 100));
+      await tester.pump(Duration.zero);
+      expect(spawned, hasLength(2));
+      expect(socket.sink.closes, 1);
+      spawned.last.handshake.complete();
+      await tester.pump(Duration.zero);
+      expect(service.isConnected, isTrue);
+      service.disconnect();
+    },
+    variant: TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS, TargetPlatform.android}),
+    skip: kIsWeb,
+  );
 
   testWidgets('$platform: old ready cannot detach the next session', (tester) async {
     unawaited(service.connect());
