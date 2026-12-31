@@ -21,6 +21,8 @@ import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
+import 'package:teploservice_flutter/services/location_service.dart';
+import 'package:teploservice_flutter/widgets/paged_house_list.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -133,7 +135,9 @@ void main() {
     );
     final cache = container.read(offlineCacheStoreProvider);
     final sync = container.read(dataSyncServiceProvider);
-    reader.interceptors.add(OfflineCacheInterceptor(() => cache, () => !service.isConnected));
+    var uncertain = false;
+    reader.interceptors.add(OfflineCacheInterceptor(() => cache, () => !service.isConnected,
+        isUncertain: () => uncertain));
     final initial = Completer<void>();
     var incidentChanges = 0;
     transport.bind((scopes, {required recovery, required entityIds, required actionHead}) async {
@@ -156,6 +160,12 @@ void main() {
       }
       await service.connect();
       await initial.future.timeout(const Duration(seconds: 10));
+      if (env['TEPLO_TEST_DIRECTORY'] == '1') {
+        expect(grants!['permissions']['saved_location.read'], isTrue);
+        expect(grants['permissions']['saved_location.delete'], isFalse);
+        await _officeDirectory(tester, container, writer, () => uncertain = true);
+        return;
+      }
       final account = env['TEPLO_TEST_ACCOUNT']!;
       expect(await cache.getRecord('account', account), isNotNull);
       // A device that has opened the payments tab retains a partial cache.
@@ -383,4 +393,76 @@ void main() {
       await db.close();
     }
   });
+}
+
+Future<void> _officeDirectory(
+  WidgetTester tester, ProviderContainer container, Dio writer, VoidCallback deferProbe,
+) async {
+  final locations = container.read(locationServiceProvider);
+  await locations.refreshMapLocations();
+  expect((await locations.directoryCounts())?.activeCount, 5001);
+  // With the first reachability probe outstanding, Drift has one geocoded
+  // point. It cannot answer a query for the entire house directory.
+  deferProbe();
+  tester.view.physicalSize = const Size(393, 852);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  Future<void> open(String query) => tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(
+            slivers: [
+              PagedHouseList(
+                boilerHouseId: null,
+                query: query,
+                itemBuilder: (_, house) => Text(house.name),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+  Future<void> waitFor(String name, {bool exact = false}) async {
+    final elapsed = Stopwatch()..start();
+    final target = exact ? find.text(name) : find.textContaining(name);
+    while (target.evaluate().isEmpty) {
+      if (elapsed.elapsed > const Duration(seconds: 6)) {
+        fail('Каталог офисного сотрудника не показал «$name»');
+      }
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+  }
+
+  await open('');
+  await waitFor('Архивный дом');
+  await open('111');
+  await waitFor('Архивный дом 111', exact: true);
+  expect(find.text('111'), findsNothing);
+  final elapsed = Stopwatch()..start();
+  final result = await writer.post(
+    '/locations/',
+    queryParameters: {'allow_unassigned': true},
+    data: {'name': '111', 'latitude': 42.976, 'longitude': 47.487},
+  );
+  final id = result.data['id'] as int;
+  await waitFor('111', exact: true);
+  expect(find.text('111'), findsOneWidget);
+  stdout.writeln('Office directory updated in ${elapsed.elapsedMilliseconds} ms');
+  expect((await locations.directoryCounts())?.activeCount, 5002);
+  expect((await locations.getSavedLocation(id, requireServer: true)).name, '111');
+  var deletes = 0;
+  container.read(dioProvider).interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+    if (options.method == 'DELETE') deletes++;
+    handler.next(options);
+  }));
+  await expectLater(locations.deleteSavedLocation(id),
+      throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'status', 403)));
+  expect(deletes, 0);
+  expect((await locations.getSavedLocation(id, requireServer: true)).name, '111');
+  await open('');
+  await waitFor('Архивный дом');
+  await tester.pumpWidget(const SizedBox.shrink());
 }
