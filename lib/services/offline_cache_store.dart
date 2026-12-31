@@ -370,6 +370,10 @@ class OfflineCacheStore {
     await _db.transaction(() async {
       await invalidateAllHttp();
       await OfflineBlobStore(_db).clearCache();
+      if (collections.contains(_directory)) {
+        // Includes uncommitted pages and interrupted cleanup after a crash.
+        await _purgeDirectoryPages();
+      }
       if (collections.contains(OfflineCollections.telemetryLatest)) {
         await _db.delete(_db.boilerTelemetryLatestLocal).go();
       }
@@ -544,6 +548,11 @@ class OfflineCacheStore {
 
   /// Реактивный поток записей коллекции из Drift (`CachedRecords`).
   Stream<List<Map<String, dynamic>>> watchRecords(String collection, {int? parentId}) {
+    if (collection == _directory) {
+      // Changes to a private page must not re-read the visible directory.
+      return _directoryPointer().watchSingleOrNull().distinct()
+          .asyncMap((_) => getRecords(collection, parentId: parentId));
+    }
     final q = _db.select(_db.cachedRecords)..where((t) => t.collection.equals(collection));
     if (parentId != null) {
       q.where((t) => t.parentId.equals(parentId));
@@ -559,6 +568,16 @@ class OfflineCacheStore {
       await (_db.delete(
         _db.cachedRecords,
       )..where((r) => r.collection.like('stage:%') & r.savedAt.isSmallerThanValue(abandoned))).go();
+      // A published directory may stay offline for months. Only unreferenced
+      // generations are eligible for the abandoned-stage timeout.
+      final abandonedPages = await _db.customSelect(
+        "SELECT DISTINCT collection FROM cached_records WHERE collection GLOB '$_pages*' AND saved_at < ?",
+        variables: [Variable.withDateTime(abandoned)],
+      ).get();
+      for (final row in abandonedPages) {
+        await discardDirectory(row.read<String>('collection'));
+      }
+      await discardDirectory(null);
       final cutoff = DateTime.now().subtract(httpEntryTtl);
       await (_db.delete(_db.httpCacheEntries)..where((t) => t.savedAt.isSmallerThanValue(cutoff))).go();
       await _db.customStatement(
@@ -596,6 +615,128 @@ class OfflineCacheStore {
     });
   }
 
+  // A directory is a server-derived, read-only snapshot. Each generation
+  // occupies a private collection. The existing PK finds the page by its
+  // highest contact ID, the (collection,parent_id) index counts its rows.
+  static const _directory = OfflineCollections.whatsappDirectory;
+  static const _pointer = '@pages';
+  static const _pages = 'wa-pages:';
+  static String directoryStage(String uuid) => '$_pages$uuid';
+  static String _pageKey(int id) => id.toString().padLeft(20, '0');
+
+  SimpleSelectStatement<$CachedRecordsTable, CachedRecordDb> _directoryPointer() =>
+      _db.select(_db.cachedRecords)..where((t) => t.collection.equals(_directory) & t.recordId.equals(_pointer));
+
+  Future<({String source, int count})?> _generation() async {
+    final pointer = await _directoryPointer().getSingleOrNull();
+    if (pointer == null) return null;
+    final source = _decode(pointer.body)?['source'];
+    if (source is! String || !source.startsWith(_pages) || pointer.parentId == null) {
+      throw const FormatException('Invalid directory generation');
+    }
+    return (source: source, count: pointer.parentId!);
+  }
+
+  Future<void> stageDirectoryPage(String stage, int lastId, List items) async {
+    if (!stage.startsWith(_pages)) throw ArgumentError.value(stage);
+    if (items.isEmpty) return;
+    await putRecords(stage, [OfflineRecord(_pageKey(lastId), {'items': items}, parentId: items.length)]);
+  }
+
+  /// Called inside saveIfCurrent, in the same transaction as the revision.
+  /// Only the pointer changes here, even on an upgrade from individual rows.
+  Future<String?> publishDirectory(String stage, int count) async {
+    if (!stage.startsWith(_pages) || await countServerRecords(stage) != count) {
+      throw StateError('Неполный снимок получателей');
+    }
+    final old = await _generation();
+    await putRecords(_directory, [OfflineRecord(_pointer, {'source': stage}, parentId: count)]);
+    await markWarmed(_directory);
+    return old?.source;
+  }
+
+  Future<void> _purgeDirectoryPages() async {
+    await _db.customUpdate(
+      "DELETE FROM cached_records WHERE collection GLOB '$_pages*'",
+      updates: {_db.cachedRecords},
+    );
+  }
+
+  /// Reclaim a retired generation or legacy rows after the switch. Fence
+  /// every batch in SQL, including when another tab invalidates the alias.
+  Future<void> discardDirectory(String? retired) async {
+    if (retired != null && !retired.startsWith(_pages)) throw ArgumentError.value(retired);
+    const active = "SELECT body FROM cached_records WHERE collection='$_directory' AND record_id='$_pointer'";
+    final legacy = retired == null;
+    final limit = legacy ? 500 : 4;
+    final predicate = legacy
+        ? "record_id >= '0' AND record_id < ':' AND EXISTS ($active)"
+        : "NOT EXISTS ($active AND json_extract(body, '\$.source') = ?)";
+    while (true) {
+      final deleted = await _db.customUpdate(
+        'DELETE FROM cached_records WHERE rowid IN (SELECT rowid FROM cached_records '
+        'WHERE collection = ? AND $predicate LIMIT $limit)',
+        variables: [Variable.withString(retired ?? _directory), if (retired != null) Variable.withString(retired)],
+        updates: {_db.cachedRecords},
+      );
+      if (deleted < limit) return;
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
+  // Never span decoding of the whole address book with a Drift transaction.
+  // Concurrent replacement retries from a single generation. A purge fences
+  // the read even if the old page was already in memory.
+  Future<List<Map<String, dynamic>>> _readDirectory({String? id}) async {
+    final epoch = _epoch;
+    final owner = identity;
+    if (owner != null && owner.org != organizationId) return [];
+    final key = id == null ? null : int.tryParse(id);
+    if (id != null && key == null) return [];
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final active = await _generation();
+      final rows = <Map<String, dynamic>>[];
+      var after = '';
+      final source = active?.source ?? _directory;
+      while (true) {
+        final query = _db.select(_db.cachedRecords)
+          ..where((t) => t.collection.equals(source) & t.recordId.isBiggerThanValue(after))
+          ..orderBy([(t) => OrderingTerm.asc(t.recordId)])
+          ..limit(active == null ? 1000 : 1);
+        if (key != null) {
+          query.where((t) => active == null ? t.recordId.equals(id!) : t.recordId.isBiggerOrEqualValue(_pageKey(key)));
+        }
+        final page = await query.get();
+        if (epoch != _epoch) return [];
+        if (page.isEmpty) break;
+        if (active == null) {
+          rows.addAll([for (final row in page) if (row.recordId != _pointer) ?_decode(row.body)]);
+        } else {
+          final row = page.single;
+          final items = _decode(row.body)?['items'];
+          if (items is! List || items.length != row.parentId) throw const FormatException('Invalid directory page');
+          for (final item in items.cast<Map<String, dynamic>>()) {
+            if (key == null || item['id'] == key) rows.add(item);
+          }
+        }
+        if (key != null) break;
+        after = page.last.recordId;
+        await Future<void>.delayed(Duration.zero);
+      }
+      if (active != await _generation()) continue;
+      if (owner != null) {
+        final storedOwner = await _ownerId();
+        if (storedOwner != null && owner.user != storedOwner) return [];
+      }
+      if (epoch != _epoch) return [];
+      if (active != null && key == null && active.count != rows.length) {
+        throw const FormatException('Incomplete directory');
+      }
+      return rows;
+    }
+    throw StateError('Справочник получателей обновляется');
+  }
+
   /// Pages are staged under a private collection. Readers keep the previous
   /// complete snapshot until the final transaction swaps the entire window.
   Future<void> publishStaged(String stage, String collection, Set<int> dirty) async {
@@ -628,6 +769,7 @@ class OfflineCacheStore {
     Set<int> preserve = const {},
   }) async {
     await _db.transaction(() async {
+      if (collection == _directory && parentId == null && olderThan == null) await _purgeDirectoryPages();
       final del = _db.delete(_db.cachedRecords)
         ..where((t) => t.collection.equals(collection))
         // Записи, созданные без сети (временный отрицательный id), на
@@ -889,6 +1031,7 @@ class OfflineCacheStore {
   }
 
   Future<Map<String, dynamic>?> getRecord(String collection, String id) async {
+    if (collection == _directory) return (await _readDirectory(id: id)).firstOrNull;
     final row = await (_db.select(
       _db.cachedRecords,
     )..where((t) => t.collection.equals(collection) & t.recordId.equals(id))).getSingleOrNull();
@@ -900,6 +1043,10 @@ class OfflineCacheStore {
     int? parentId,
     Iterable<int>? parentIds,
   }) async {
+    if (collection == _directory) {
+      if (parentId != null || parentIds != null) return [];
+      return _readDirectory();
+    }
     final q = _db.select(_db.cachedRecords)..where((t) => t.collection.equals(collection));
     if (parentId != null) q.where((t) => t.parentId.equals(parentId));
     if (parentIds != null) q.where((t) => t.parentId.isIn(parentIds));
@@ -921,6 +1068,18 @@ class OfflineCacheStore {
   /// Число записей с сервера (без созданных без сети) — для сверки с
   /// /sync/status.
   Future<int> countServerRecords(String collection) async {
+    if (collection == _directory) {
+      final active = await _generation();
+      if (active != null) return countServerRecords(active.source);
+    }
+    if (collection.startsWith(_pages)) {
+      final records = _db.cachedRecords;
+      final count = records.parentId.sum();
+      return (await (_db.selectOnly(records)
+            ..addColumns([count])
+            ..where(records.collection.equals(collection)))
+          .getSingle()).read(count) ?? 0;
+    }
     final equipmentTable = switch (collection) {
       OfflineCollections.boilerEquipment => _db.boilerEquipmentUnitsLocal.actualTableName,
       OfflineCollections.equipmentComponent => _db.equipmentComponentsLocal.actualTableName,
@@ -1060,6 +1219,13 @@ class OfflineCacheStore {
 
   /// Возвращает время сохранения записи в коллекции (для бейджа актуальности).
   Future<DateTime?> collectionSavedAt(String collection, {String? recordId}) async {
+    if (collection == _directory) {
+      final pointer = await _directoryPointer().getSingleOrNull();
+      if (pointer != null) {
+        if (recordId != null && await getRecord(collection, recordId) == null) return null;
+        return pointer.savedAt;
+      }
+    }
     final q = _db.select(_db.cachedRecords)..where((t) => t.collection.equals(collection));
     if (recordId != null) {
       q.where((t) => t.recordId.equals(recordId));
