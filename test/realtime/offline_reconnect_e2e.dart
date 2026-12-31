@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
@@ -37,6 +38,7 @@ import 'package:teploservice_flutter/services/reconnect_sync.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'peer_device_database.dart';
 
 class _Loopback extends LiveTestWidgetsFlutterBinding {
@@ -89,6 +91,13 @@ class _Reader {
       databaseProvider.overrideWithValue(db),
       realtimeTransportProvider.overrideWithValue(transport),
       permissionStateProvider.overrideWith(_Rights.new),
+      currentOrganizationProvider.overrideWithBuild((_, _) => number('TEST_ORG')),
+      offlineIdentityProvider.overrideWithBuild((_, _) => (
+        org: number('TEST_ORG'),
+        user: number('READER_ID'),
+        suffix: '_reconnect_reader',
+        folder: 'reconnect_reader',
+      )),
     ],
   );
   late final service = RealtimeService(SecureStorageService(), device);
@@ -242,6 +251,11 @@ void main() {
       );
       final reader = _Reader();
       addTearDown(reader.dispose);
+      // Mirror login on device two. A guest must not read the cashier ledger.
+      expect(await reader.cache.ownsCashierData(number('READER_ID')), isFalse);
+      await reader.cache.ensureOwner(number('READER_ID'));
+      expect(await reader.cache.ownsCashierData(number('READER_ID')), isTrue);
+      expect(await reader.cache.ownsCashierData(actor.userId), isFalse);
       await reader.open();
       await reader.until({'payment_document'});
       await reader.prime();
