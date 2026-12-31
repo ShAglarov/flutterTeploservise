@@ -265,6 +265,77 @@ void main() {
     expect((await client.connect())['after'], 1);
   });
 
+  test('Серии ПД при занятом Drift обходят прежний сигнал ЛС без повторов и раннего ACK', () async {
+    SharedPreferences.setMockInitialValues({});
+    final journal = _Journal()..changes.add({'action_log': ['1']});
+    final client = _Client(journal, 42);
+    addTearDown(client.close);
+    client.transport.bind(client.data.applyCommittedScopes, onPriority: client.data.refreshPriority);
+    expect(client.container.read(isOfflineProvider), isFalse);
+    const path = '/payment-documents/9/details';
+    await client.cache.putHttp('doc', path, 'old', 200);
+    await client.cache.putHttp('billing', '/billing/periods', 'old', 200);
+    await client.cache.putHttp('other', '/incidents/1', 'keep', 200);
+    await client.connect();
+    final remote = <RealtimeDomainEvent>[];
+    final sub = client.container.read(realtimeEventBusProvider).remoteEvents.listen(remote.add);
+    addTearDown(sub.cancel);
+    final busy = Completer<void>();
+    final release = Completer<void>();
+    final transaction = client.db.transaction(() async {
+      await client.db.customSelect('SELECT 1').get();
+      busy.complete();
+      await release.future;
+    });
+    await busy.future;
+    final page = client.deliver(journal.page(0));
+    void hint(int seq, String type, List<String>? ids, {int org = _org, int user = 42}) {
+      client.transport.handle({
+        ...journal.page(0),
+        'type': 'priority',
+        'organization_id': org,
+        'user_id': user,
+        'through': seq,
+        'effects': {type: ids},
+      });
+    }
+    try {
+      hint(2, 'account', ['7']);
+      await Future<void>.delayed(Duration.zero);
+      expect(remote.single.entityType, 'account');
+      final token = client.cache.version(path);
+      hint(3, 'payment_document', ['999'], org: _org + 1);
+      hint(3, 'payment_document', ['999'], user: 43);
+      for (var seq = 3; seq <= 12; seq++) {
+        hint(seq, 'payment_document', ['$seq']);
+      }
+      hint(12, 'payment_document', ['999']);
+      await Future<void>.delayed(Duration.zero);
+      expect(remote, hasLength(2));
+      expect(remote.last.affectedIds, [for (var id = 3; id <= 12; id++) id]);
+      expect(client.cache.version(path), isNot(token));
+      hint(13, 'payment_document', ['13']);
+      hint(14, 'payment_document', null);
+      hint(15, 'payment_document', ['15']);
+      await Future<void>.delayed(Duration.zero);
+      expect(remote, hasLength(3));
+      expect(remote.last.affectedIds, isNull);
+      expect(remote.every((e) => e.entityData == null), isTrue);
+      expect(client.outgoing.where((f) => f['type'] == 'applied'), isEmpty);
+      expect(client.bus, isEmpty);
+    } finally {
+      release.complete();
+      await transaction;
+      expect((await page)['applied_through'], 1);
+    }
+    expect(await client.cache.getHttp('doc'), isNull);
+    expect(await client.cache.getHttp('billing'), isNull, reason: 'добавлено только сигналом ПД');
+    expect((await client.cache.getHttp('other'))?.body, 'keep');
+    expect(client.bus, ['action_log']);
+    expect(remote.map((e) => e.entityType), ['account', 'payment_document', 'payment_document', 'action_log']);
+    expect((await client.connect())['after'], 1);
+  });
+
   test('Снимок 84 областей SQLite v3 доходит до шины Flutter', () async {
     SharedPreferences.setMockInitialValues({});
     // Synthetic hub.allowed output for all capture tables, all three photo

@@ -192,6 +192,51 @@ void main() {
     expect(frames.last['applied_through'], 1);
   });
 
+  test('Два занятых чтения ПД оставляют один ограниченный буфер до смены сессии', () async {
+    final page = Completer<void>();
+    final first = Completer<void>();
+    final second = Completer<void>();
+    final seen = <Set<String>?>[];
+    socket.bind(
+      (_, {required recovery, required entityIds, required actionHead}) => page.future,
+      onPriority: (scopes, ids, current) async {
+        seen.add(ids['payment_document']);
+        if (seen.length == 1) await first.future;
+        if (seen.length == 2) await second.future;
+      },
+    );
+    socket.handle(_ready);
+    await _tick();
+    socket.handle(_changes());
+    void hint(int seq) => socket.handle({
+      ..._ready,
+      'type': 'priority',
+      'epoch': 'stream',
+      'through': seq,
+      'effects': {
+        'payment_document': ['$seq'],
+      },
+    });
+    hint(2);
+    hint(3);
+    await _tick();
+    for (var seq = 4; seq <= 110; seq++) {
+      hint(seq);
+    }
+    await _tick();
+    expect(seen, [{'2'}, {'3'}]);
+    second.complete();
+    await _tick();
+    expect(seen, [{'2'}, {'3'}, null], reason: 'больше 100 ID требуют общего обновления');
+    hint(111);
+    socket.detach();
+    first.complete();
+    page.complete();
+    await _tick();
+    expect(seen, hasLength(3));
+    expect(frames.where((f) => f['type'] == 'applied'), isEmpty);
+  });
+
   test('diagnostics distinguish disabled replay, waiting and catch-up', () async {
     socket.handle({..._ready, 'replay': false});
     expect(socket.diagnostics.phase, ReplayPhase.disabled);

@@ -492,19 +492,49 @@ class OfflineCacheStore {
   /// Вызывается при получении WS-события, чтобы кэш GET-ответов не отдавал устаревшие данные.
   Future<void> invalidateHttpByPathPrefix(String pathPrefix) => invalidateHttpPrefixes([pathPrefix]);
 
+  Future<void> _clearHttp(Set<String> unique) async {
+    final paths = unique.where((p) => !unique.any((other) => p != other && p.startsWith('$other/')));
+    await (_db.delete(
+      _db.httpCacheEntries,
+    )..where((t) => paths.map((path) => t.path.like('$path%')).reduce((a, b) => a | b))).go();
+  }
+
+  // Only speculative server reads may join an eviction waiting for Drift.
+  // The first hint owns the transaction. Freeze its paths as soon as the
+  // transaction starts so a later hint always queues before its new GET.
+  Set<String>? _waitingHintPaths;
+
+  Future<void> _clearReadHint(Set<String> paths) async {
+    final waiting = _waitingHintPaths;
+    if (waiting != null) {
+      waiting.addAll(paths);
+      return;
+    }
+    _waitingHintPaths = paths;
+    try {
+      await _db.transaction(() async {
+        _waitingHintPaths = null;
+        await _clearHttp(paths);
+      });
+    } finally {
+      if (identical(_waitingHintPaths, paths)) _waitingHintPaths = null;
+    }
+  }
+
   /// Fence every affected request before yielding, then scan the HTTP cache once.
   /// [onFenced] can start a network read once the DELETE is queued. Local
-  /// readers and replay must still await this future, including any failure.
-  Future<void> invalidateHttpPrefixes(Iterable<String> prefixes, {void Function()? onFenced}) async {
+  /// readers and replay must still await their own eviction, including errors.
+  Future<void> invalidateHttpPrefixes(
+    Iterable<String> prefixes, {
+    void Function()? onFenced,
+    bool readHint = false,
+  }) async {
     final unique = prefixes.toSet();
     if (unique.isEmpty) return;
     for (final root in unique.map(_root).toSet()) {
       _versions[root] = (_versions[root] ?? 0) + 1;
     }
-    final paths = unique.where((p) => !unique.any((other) => p != other && p.startsWith('$other/')));
-    final clearing = (_db.delete(
-      _db.httpCacheEntries,
-    )..where((t) => paths.map((path) => t.path.like('$path%')).reduce((a, b) => a | b))).go();
+    final clearing = readHint ? _clearReadHint(unique) : _clearHttp(unique);
     try {
       onFenced?.call();
     } finally {
