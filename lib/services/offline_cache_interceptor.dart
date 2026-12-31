@@ -22,6 +22,9 @@ const offlineCacheExtraKey = 'offline_cache';
 /// The caller publishes all pages atomically. Reads from cache are still allowed.
 const deferSnapshotSaveKey = 'defer_snapshot_save';
 
+/// Только открытая страница ПД и её сводка. Запись копии не задерживает показ.
+const paymentWindowReadKey = 'payment_window_read';
+
 /// Когда кэшированный ответ был получен с сервера (ISO 8601).
 const offlineCacheSavedAtExtraKey = 'offline_cache_saved_at';
 
@@ -89,6 +92,8 @@ class OfflineCacheInterceptor extends Interceptor {
   /// Ответы крупнее этого не сохраняются (символы JSON).
   static const _maxBodyChars = 32 * 1024 * 1024;
   static const _snapshotKey = 'offline_cache_snapshot';
+  static const _paymentKey = 'payment_window_owner';
+  final _paymentReads = <String, _PaymentRead>{};
   static final _caseCard = RegExp(r'^/legal-cases/account/([0-9]+)(?:/new-cycle|/decision-file)?$');
 
   static DioException decisionUnavailable(RequestOptions request, {bool denied = false}) {
@@ -134,8 +139,23 @@ class OfflineCacheInterceptor extends Interceptor {
     } else if (read && _shouldStore(path)) {
       options.extra[_snapshotKey] = _store().version(path);
     }
+    if (read && options.extra[paymentWindowReadKey] == true &&
+        (path == '/payment-documents' || path == '/payment-documents/statistics') &&
+        options.responseType == ResponseType.json && options.extra[deferSnapshotSaveKey] != true &&
+        ListRevalidation.of(options) == null) {
+      final owner = _PaymentRead(path, options.baseUrl, cacheKey(options), _store(),
+          sessionKey?.call(), options.extra[_snapshotKey]!);
+      options.extra[_paymentKey] = owner;
+    }
+    // Повтор после сетевой ошибки сохраняет первоначальную сессию и версию.
+    final payment = options.extra[_paymentKey] as _PaymentRead?;
+    if (payment != null && !_canDeliver(payment, options)) {
+      return handler.reject(_denied(options));
+    }
     final uncertain = isUncertain?.call() == true;
-    if (read && !bypass && (offline || uncertain)) {
+    // При восстановлении сети не ждём освобождения Drift до отправки
+    // запроса ПД. Быстрая попытка сохраняет обычный возврат к копии при сбое.
+    if (read && !bypass && (offline || (uncertain && payment == null))) {
       final cached = await lookup(options);
       if (cached != null) return handler.resolve(cached);
     }
@@ -146,6 +166,7 @@ class OfflineCacheInterceptor extends Interceptor {
       if (local != null) return handler.resolve(local);
     }
     if (!offline || bypass) {
+      if (payment != null && read) _paymentReads[payment.key] = payment;
       // The connection can fail between two pings even while Wi-Fi stays
       // connected. Limit only the first attempt of ordinary interactive reads.
       // A cache miss can retry with the original timeout on a reachable server.
@@ -160,7 +181,7 @@ class OfflineCacheInterceptor extends Interceptor {
           options.connectTimeout = fast;
         }
         if (options.responseType == ResponseType.json && receive != null &&
-            receive > fast && receive <= const Duration(seconds: 30)) {
+            receive > fast && (receive <= const Duration(seconds: 30) || (uncertain && payment != null))) {
           options.extra[retryReceiveTimeoutKey] = receive;
           options.receiveTimeout = fast;
         }
@@ -258,6 +279,23 @@ class OfflineCacheInterceptor extends Interceptor {
       }
       return;
     }
+    final payment = options.extra[_paymentKey] as _PaymentRead?;
+    if (payment != null) {
+      if (!_canDeliver(payment, options)) {
+        _finishPayment(payment);
+        throw _denied(options);
+      }
+      if (response.statusCode == 200 && response.extra[offlineCacheExtraKey] != true &&
+          options.extra[offlineNoStoreExtraKey] != true && options.extra[deferSnapshotSaveKey] != true &&
+          response.data is Map && (payment.path.endsWith('/statistics') || response.data['items'] is List)) {
+        // До первого await фиксируем JSON без ссылок на изменяемые строки
+        // экрана. Заголовки запроса и токен доступа не попадают в задачу.
+        unawaited(_savePayment(payment, response.data));
+      } else {
+        _finishPayment(payment);
+      }
+      return;
+    }
     if (isActive?.call() == false) return;
     if (const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(options.method) &&
         _initialLists.any((p) => path == p || path.startsWith('$p/'))) {
@@ -313,6 +351,8 @@ class OfflineCacheInterceptor extends Interceptor {
     if (options.extra[offlineSkipFallbackExtraKey] == true) {
       return handler.next(err);
     }
+    final payment = options.extra[_paymentKey] as _PaymentRead?;
+    if (payment != null) _finishPayment(payment);
     if (options.method.toUpperCase() == 'GET' && isNetworkError(err)) {
       final cached = await lookup(options);
       if (cached != null) return handler.resolve(cached);
@@ -326,6 +366,84 @@ class OfflineCacheInterceptor extends Interceptor {
       }
     }
     handler.next(err);
+  }
+
+  DioException _denied(RequestOptions options) => DioException.requestCancelled(
+    requestOptions: options, reason: 'Изменился доступ к документам', stackTrace: StackTrace.current,
+  );
+
+  bool _sameReader(_PaymentRead read) => isActive?.call() != false &&
+      sessionKey?.call() == read.session && identical(_store(), read.store) &&
+      canRead?.call(read.path) != false;
+
+  bool _canDeliver(_PaymentRead read, RequestOptions options) =>
+      options.method == 'GET' && options.cancelToken?.isCancelled != true &&
+      read.baseUrl == options.baseUrl && read.key == cacheKey(options) && _sameReader(read);
+
+  void _finishPayment(_PaymentRead read) {
+    if (identical(_paymentReads[read.key], read)) _paymentReads.remove(read.key);
+  }
+
+  Future<void> _savePayment(_PaymentRead read, Object body) async {
+    bool current() => identical(_paymentReads[read.key], read) && _sameReader(read) &&
+        read.token == read.store.version(read.path);
+    try {
+      if (!current()) return;
+      final encoded = jsonEncode(body);
+      if (encoded.length > _maxBodyChars) return;
+      await read.store.saveIfCurrent(read.path, read.token, () async {
+        if (!current()) throw const _ObsoleteList();
+        if (read.path == '/payment-documents') {
+          final rows = OfflineResolver.paymentDocRecords(jsonDecode(encoded)['items'] as List);
+          final complete = await _saveDocuments(read.store, rows);
+          if (!current()) throw const _ObsoleteList();
+          // Сохраняем остальные строки, но не устаревший HTTP-ответ целиком.
+          if (!complete) return;
+        }
+        await read.store.putHttp(read.key, read.path, encoded, 200);
+        if (!current()) throw const _ObsoleteList();
+      });
+    } on _ObsoleteList {
+      // Смена прав, новый запрос или WS во время записи откатывают обе копии.
+    } catch (error) {
+      logDebug('Копия окна ПД не сохранена: ${error.runtimeType}');
+    } finally {
+      _finishPayment(read);
+    }
+  }
+
+  // Две выборки с разными фильтрами могут содержать один и тот же документ.
+  // Сверяем только ключи страницы, без сканирования истории всего дома.
+  Future<bool> _saveDocuments(OfflineCacheStore store, List<OfflineRecord> rows) async {
+    if (rows.isEmpty) return true;
+    var complete = true;
+    const collection = OfflineCollections.paymentDocument;
+    final pending = await store.pendingMutationIds(collection);
+    final db = store.database;
+    for (var start = 0; start < rows.length; start += 200) {
+      final page = {for (final row in rows.skip(start).take(200)) row.id: row};
+      final total = page.length;
+      page.removeWhere((id, _) => pending.contains(int.tryParse(id)));
+      if (page.isEmpty) {
+        complete = false;
+        continue;
+      }
+      final local = await (db.select(db.cachedRecords)
+            ..where((r) => r.collection.equals(collection))
+            ..where((r) => r.recordId.isIn(page.keys)))
+          .get();
+      for (final record in local) {
+        final data = jsonDecode(record.body);
+        final old = DateTime.tryParse('${data['updated_at']}');
+        final incoming = DateTime.tryParse('${page[record.recordId]!.json['updated_at']}');
+        if (data['_local_pending'] == true || old != null && (incoming == null || old.isAfter(incoming))) {
+          page.remove(record.recordId);
+        }
+      }
+      if (page.length != total) complete = false;
+      await store.putRecords(collection, page.values.toList());
+    }
+    return complete;
   }
 
   bool _shouldStore(String path) {
@@ -449,6 +567,18 @@ class OfflineCacheInterceptor extends Interceptor {
   }
 
   Future<Response?> lookup(RequestOptions options) async {
+    final payment = options.extra[_paymentKey] as _PaymentRead?;
+    if (payment == null) return _lookup(options);
+    if (!_canDeliver(payment, options)) return null;
+    final cached = await _lookup(options);
+    if (cached != null) {
+      _finishPayment(payment);
+      if (!_canDeliver(payment, options) || payment.token != payment.store.version(payment.path)) return null;
+    }
+    return cached;
+  }
+
+  Future<Response?> _lookup(RequestOptions options) async {
     try {
       final store = _store();
       final path = normalizePath(options);
@@ -604,6 +734,16 @@ class OfflineCacheInterceptor extends Interceptor {
         .join('&');
     return 'GET $host${normalizePath(options)}?$query';
   }
+}
+
+class _PaymentRead {
+  _PaymentRead(this.path, this.baseUrl, this.key, this.store, this.session, this.token);
+  final String path;
+  final String baseUrl;
+  final String key;
+  final OfflineCacheStore store;
+  final Object? session;
+  final Object token;
 }
 
 /// Маркер сохраняется в extra при повторе с новым JWT. В отличие от ключа
