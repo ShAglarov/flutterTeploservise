@@ -144,6 +144,17 @@ class LocationService {
 
   // MARK: - Saved Location Methods
 
+  // Drift can contain just the geocoded points of a large directory. During
+  // a connectivity probe that subset must not become the last page of an
+  // online search. Confirmed offline reads keep their ordinary local path.
+  Options? _directoryOptions({bool requireServer = false}) {
+    if (!requireServer && _online?.call() != true) return null;
+    return Options(
+      extra: const {offlineNoStoreExtraKey: true},
+      headers: const {'Cache-Control': 'no-store, no-cache'},
+    );
+  }
+
   Future<int> countSavedLocations({
     bool useCache = true,
     HouseBuildingKind? houseKind,
@@ -154,7 +165,7 @@ class LocationService {
       'use_cache': useCache,
       if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
       'gis_house_kind': ?houseKind?.filterCode,
-    });
+    }, options: _directoryOptions());
     if (session != TenantService.sessionGeneration) {
       throw StateError('Session changed during house count');
     }
@@ -177,7 +188,7 @@ class LocationService {
         'off_balance': unassignedOnly && _hasRso ? 'all' : 'exclude',
       }, options: Options(
         // Offline reads must reflect current Drift rows, including local edits.
-        extra: const {deferSnapshotSaveKey: true},
+        extra: {deferSnapshotSaveKey: true, if (_online?.call() == true) offlineNoStoreExtraKey: true},
         headers: const {'Cache-Control': 'no-store, no-cache'},
       ));
       if (session != TenantService.sessionGeneration) {
@@ -228,10 +239,7 @@ class LocationService {
           if (query != null && query.isNotEmpty) 'q': query,
           'gis_house_kind': ?houseKind?.filterCode,
         },
-        options: requireServer ? Options(
-          extra: const {offlineNoStoreExtraKey: true},
-          headers: const {'Cache-Control': 'no-store, no-cache'},
-        ) : null,
+        options: _directoryOptions(requireServer: requireServer),
       );
       if (session != TenantService.sessionGeneration) {
         throw StateError('Session changed during location count');
@@ -393,7 +401,7 @@ class LocationService {
       // silently drop lower IDs that score below the previous page.
       if (query.trim().isEmpty) 'after_id': afterId,
       'limit': limit,
-    });
+    }, options: _directoryOptions());
     if (session != TenantService.sessionGeneration) {
       throw StateError('Session changed during map search');
     }
@@ -438,7 +446,7 @@ class LocationService {
       // снятые дома. Фильтруем на сервере до пагинации. Активный дом
       // может быть без котельной даже у РСО после ручного возврата.
       'off_balance': unassignedOnly && _hasRso ? 'all' : 'exclude',
-    });
+    }, options: _directoryOptions());
     if (session != TenantService.sessionGeneration) {
       throw StateError('Session changed during house search');
     }
@@ -455,7 +463,8 @@ class LocationService {
 
   Future<SavedLocationResponse> getSavedLocation(int id, {bool requireServer = false}) async {
     final version = _syncRepository.snapshotVersion('saved_location');
-    final response = await _dio.get('/locations/$id');
+    final response = await _dio.get('/locations/$id',
+        options: requireServer ? _directoryOptions(requireServer: true) : null);
     final result = SavedLocationResponse.fromJson(response.data);
     if (result.id != id) throw const FormatException('Unexpected saved_location id');
     if (response.extra[offlineCacheExtraKey] == true) {

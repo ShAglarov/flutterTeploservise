@@ -159,7 +159,9 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
   Widget build(BuildContext context) {
     ref.listen(locationServiceProvider, (_, _) => setState(_reset));
     ref.listen(canFetchHousesProvider, (_, ready) {
-      if (ready && _houses.isEmpty) setState(_reset);
+      // Offline pages may contain only a few map points. Their length and
+      // last ID cannot be used to continue paging the complete directory.
+      if (ready) setState(_reset);
     });
     // Keep every raw row for skip, afterId and repeated-page checks.
     final visible = MapHouseRows(_houses, widget.registry);
