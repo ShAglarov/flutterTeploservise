@@ -631,7 +631,13 @@ void main() {
           await t.pumpAndSettle();
           expect(await sent, 1);
         }
-        await t.tap(find.text('Сохранить').first);
+        // Все поля формы теперь смонтированы сразу, включая нижнюю кнопку.
+        final save = find.descendant(
+          of: find.byType(AppBar),
+          matching: find.text('Сохранить'),
+        ).hitTestable();
+        expect(save, findsOneWidget);
+        await t.tap(save);
         await t.pumpAndSettle();
         if (cancelled) {
           expect(find.byType(AccountFormScreen), findsOneWidget);
