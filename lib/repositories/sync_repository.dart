@@ -13,6 +13,9 @@ import '../models/management_company_models.dart';
 import '../models/boiler_house_models.dart';
 import '../models/location_models.dart';
 import '../models/location_directory.dart';
+import '../models/permission_key.dart';
+import '../providers/offline_edit_permission.dart';
+import '../services/permission_service.dart';
 import '../models/heating_network_models.dart';
 import '../models/equipment_models.dart';
 import '../utils/heating_network_geometry.dart';
@@ -33,6 +36,9 @@ final syncRepositoryProvider = Provider<SyncRepository>((ref) {
   final db = ref.watch(databaseProvider);
   final repository = SyncRepository(
     db,
+    canQueueHouseEdit: () => ref.mounted &&
+        ref.read(permissionStateProvider).allowsAction(PermissionKey.savedLocationUpdate) &&
+        ref.read(canEditOfflineProvider),
     isRsoOnly: ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.isRsoOnly)),
   );
   ref.onDispose(() => repository._retired = true);
@@ -171,7 +177,8 @@ class SyncRepository {
   final AppDatabase _db;
   final bool _isRsoOnly;
 
-  SyncRepository(this._db, {bool? isRsoOnly})
+  final bool Function()? canQueueHouseEdit;
+  SyncRepository(this._db, {bool? isRsoOnly, this.canQueueHouseEdit})
       : _isRsoOnly = isRsoOnly ?? TenantService.currentOrganizationFunction.isRsoOnly;
 
   bool _retired = false;
@@ -202,6 +209,13 @@ class SyncRepository {
 
   void _ensureActive() {
     if (_retired) throw StateError('Сессия загрузки данных завершена');
+  }
+
+  void _verifyHouseQueueAccess() {
+    _ensureActive();
+    if (canQueueHouseEdit?.call() == false) {
+      throw StateError('Нет права на изменение домов без сети');
+    }
   }
 
   // Snapshot tokens are registered before a GET. A later realtime mutation
@@ -2044,6 +2058,7 @@ class SyncRepository {
     String? houseKind,
   }) => _db.transaction(() async {
     final entity = isHouse ? 'saved_location' : 'boiler_house';
+    if (isHouse && offlineUpdate != null) _verifyHouseQueueAccess();
     if (offlineUpdate == null && (await _idsWithPendingEdits(entity)).contains(id)) return;
     final version = updatedAt == null ? null : DateTime.tryParse(updatedAt);
     final data = Value(jsonEncode(additionalData));
@@ -2106,6 +2121,7 @@ class SyncRepository {
         await enqueueChange(entityType: entity, entityId: id, actionType: 'update',
             payload: {...offlineUpdate, '_building_nodes': moved, '_building_segments': attached.toList()},
             baseVersion: baseVersion);
+        if (isHouse) _verifyHouseQueueAccess();
       }
     }
     final ring = parseBoilerBuildingPolygon(additionalData);
@@ -2332,7 +2348,7 @@ class SyncRepository {
     required Map<String, dynamic> payload,
     required String? baseVersion,
   }) => transaction(() async {
-    _ensureActive();
+    _verifyHouseQueueAccess();
     await enqueueChange(
       entityType: 'saved_location',
       entityId: local.id,
@@ -2343,7 +2359,7 @@ class SyncRepository {
     // Фильтр входящих данных в upsertSavedLocations пропустил бы наш же дом.
     // Снимок из открытой формы может не содержать последних фотографий.
     await _upsertLocationPage([local], replacePhotos: false);
-    _ensureActive();
+    _verifyHouseQueueAccess();
     invalidateSnapshot('saved_location');
   });
 

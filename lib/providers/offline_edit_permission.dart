@@ -8,8 +8,10 @@ import 'user_presence_provider.dart';
 
 /// Кэш не привязан к ProviderContainer. Пока загружается новый профиль,
 /// в памяти ещё могут быть данные предыдущего сотрудника или организации.
-APIUserResponse? cachedOfflineUserForOwner(Ref ref) {
-  final owner = ref.watch(offlineIdentityProvider);
+APIUserResponse? cachedOfflineUserForOwner(Ref ref) =>
+    cachedOfflineUser(ref.watch(offlineIdentityProvider));
+
+APIUserResponse? cachedOfflineUser(OfflineIdentity owner) {
   final cached = UserCacheService.current;
   if (cached == null || cached.id != owner.user) return null;
   if (cached.organizationId != null && cached.organizationId != owner.org) {

@@ -4,6 +4,7 @@ import '../utils/heating_network_geometry.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/offline_identity.dart';
 import '../models/location_models.dart';
 import '../models/location_directory.dart';
 import '../models/incident_models.dart';
@@ -11,6 +12,7 @@ import '../repositories/sync_repository.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import 'background_process_gate.dart';
+import 'house_write_access.dart';
 import 'base_api_service.dart';
 import 'offline_cache_service.dart';
 import 'realtime_event_bus.dart';
@@ -34,13 +36,14 @@ final locationServiceProvider = Provider<LocationService>((ref) {
     syncRepository,
     hasRso: ref.watch(currentOrganizationFunctionProvider).hasRso,
     online: online,
+    permitted: (key) => ref.mounted && ref.read(permissionStateProvider).allowsAction(key),
     // Loading a map must not trigger a new /users/me request. Before the
     // profile listener starts, use the same local profile as offline login.
     locationCache: () async {
       if (!online()) return null;
       final allowed = ref.exists(canReadOfflineProvider)
           ? ref.read(canReadOfflineProvider)
-          : UserCacheService.canUseOfflineRead(UserCacheService.current);
+          : UserCacheService.canUseOfflineRead(cachedOfflineUser(ref.read(offlineIdentityProvider)));
       if (!allowed) return null;
       await ref.read(permissionStateProvider.notifier).restoreCached();
       if (!online()) return null;
@@ -78,6 +81,7 @@ class LocationService {
   final SnapshotLoader<_MapSnapshot> _mapFlight;
   final Future<OfflineCacheService?> Function()? _locationCache;
   final bool Function()? _online;
+  final bool Function(String)? _permitted;
   Timer? _countTimer;
   int _countGeneration = 0;
 
@@ -87,11 +91,13 @@ class LocationService {
     bool? hasRso,
     Future<OfflineCacheService?> Function()? locationCache,
     bool Function()? online,
+    bool Function(String)? permitted,
     Duration singleFlightTtl = const Duration(seconds: 3),
     DateTime Function()? clock,
   }) : _hasRso = hasRso ?? TenantService.currentOrganizationFunction.hasRso,
        _locationCache = locationCache,
        _online = online,
+       _permitted = permitted,
        _mapFlight = SnapshotLoader(
           _syncRepository,
           'saved_location',
@@ -476,8 +482,9 @@ class LocationService {
     SavedLocationCreate location, {
     bool allowUnassigned = false,
   }) async {
-    final response = await _dio.post(
-      '/locations/',
+    final response = await sendHouseWrite(
+      _dio, 'POST', '/locations/',
+      permitted: _permitted,
       data: location.toJson(),
       queryParameters: {if (allowUnassigned) 'allow_unassigned': true},
     );
@@ -518,8 +525,9 @@ class LocationService {
     String? ifUnmodifiedSince,
     String? idempotencyKey,
   }) async {
-    final response = await _dio.put(
-      '/locations/$id',
+    final response = await sendHouseWrite(
+      _dio, 'PUT', '/locations/$id',
+      permitted: _permitted,
       data: update.toJson(),
       options: offlineWriteOptions(
         idempotencyKey: idempotencyKey,
@@ -544,8 +552,9 @@ class LocationService {
     int locationId, {
     bool force = false,
   }) async {
-    final response = await _dio.post(
-      '/locations/$locationId/detect-building-footprint',
+    final response = await sendHouseWrite(
+      _dio, 'POST', '/locations/$locationId/detect-building-footprint',
+      permitted: _permitted,
       queryParameters: {'force': force},
     );
     final updated = SavedLocationResponse.fromJson(
@@ -563,8 +572,9 @@ class LocationService {
     required int boilerHouseId,
     String? ifUnmodifiedSince,
   }) async {
-    final response = await _dio.patch(
-      '/locations/$id/boiler-house',
+    final response = await sendHouseWrite(
+      _dio, 'PATCH', '/locations/$id/boiler-house',
+      permitted: _permitted,
       data: {'boiler_house_id': boilerHouseId},
       options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
     );
@@ -588,8 +598,9 @@ class LocationService {
     String? reason,
   }) async {
     final trimmedReason = reason?.trim();
-    final response = await _dio.post(
-      '/locations/$id/off-balance',
+    final response = await sendHouseWrite(
+      _dio, 'POST', '/locations/$id/off-balance',
+      permitted: _permitted,
       data: {
         'is_off_balance': isOffBalance,
         if (trimmedReason != null && trimmedReason.isNotEmpty)
@@ -611,8 +622,9 @@ class LocationService {
     String? idempotencyKey,
   }) async {
     try {
-      await _dio.delete(
-        '/locations/$id',
+      await sendHouseWrite(
+        _dio, 'DELETE', '/locations/$id',
+        permitted: _permitted,
         queryParameters: {
           'device_id': 'del-${DateTime.now().millisecondsSinceEpoch}',
           if (force) 'force': true,
@@ -639,7 +651,9 @@ class LocationService {
     List<int> ids, {
     bool force = false,
   }) async {
-    final response = await _dio.post('/locations/bulk-delete',
+    final response = await sendHouseWrite(
+      _dio, 'POST', '/locations/bulk-delete',
+      permitted: _permitted,
       data: {
         'location_ids': ids,
         'force': force,
@@ -682,8 +696,9 @@ class LocationService {
     bool dryRun = false,
     bool force = false,
   }) async {
-    final response = await _dio.post(
-      '/locations/delete-unlinked',
+    final response = await sendHouseWrite(
+      _dio, 'POST', '/locations/delete-unlinked',
+      permitted: _permitted,
       data: {'dry_run': dryRun, 'force': force},
     );
     final result = response.data as Map<String, dynamic>;
@@ -711,8 +726,9 @@ class LocationService {
     required int toLocationId,
     required int fromLocationId,
   }) async {
-    final response = await _dio.post(
-      '/locations/$toLocationId/transfer-accounts',
+    final response = await sendHouseWrite(
+      _dio, 'POST', '/locations/$toLocationId/transfer-accounts',
+      permitted: _permitted,
       data: {'from_location_id': fromLocationId},
     );
     invalidateAllLocationsCache();
@@ -727,8 +743,9 @@ class LocationService {
     required int targetId,
     required String deviceId,
   }) async {
-    final response = await _dio.post(
-      '/locations/merge',
+    final response = await sendHouseWrite(
+      _dio, 'POST', '/locations/merge',
+      permitted: _permitted,
       data: {'source_id': sourceId, 'target_id': targetId},
       queryParameters: {'device_id': deviceId},
     );
@@ -866,8 +883,9 @@ class LocationService {
   // MARK: - Batch Methods
 
   Future<List<SavedLocationResponse>> batchCreateSavedLocations(List<SavedLocationCreate> locations) async {
-    final response = await _dio.post(
-      '/locations/batch-create',
+    final response = await sendHouseWrite(
+      _dio, 'POST', '/locations/batch-create',
+      permitted: _permitted,
       data: locations.map((e) => e.toJson()).toList(),
     );
     final results = (response.data as List)

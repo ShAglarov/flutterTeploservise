@@ -12,6 +12,8 @@ import '../utils/import_registry_name.dart';
 import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 import 'base_api_service.dart';
+import 'house_write_access.dart';
+import 'permission_service.dart';
 
 /// Массовое создание лицевых счетов — по домам и из файла.
 ///
@@ -19,7 +21,11 @@ import 'base_api_service.dart';
 /// экрана (настройки и карточка дома), а Dio-запросы внутри виджета
 /// пришлось бы дублировать.
 final accountsBulkServiceProvider = Provider<AccountsBulkService>((ref) {
-  return AccountsBulkService(ref.watch(dioProvider), offline: () => ref.read(offlineBulkAccountsProvider));
+  return AccountsBulkService(
+    ref.watch(dioProvider),
+    offline: () => ref.read(offlineBulkAccountsProvider),
+    permitted: (key) => ref.mounted && ref.read(permissionStateProvider).allowsAction(key),
+  );
 });
 
 /// Дом-кандидат на создание счетов.
@@ -375,7 +381,9 @@ class AccountsBulkService {
 
   final OfflineBulkAccounts Function()? offline;
 
-  AccountsBulkService(this._dio, {this.offline});
+  final bool Function(String)? permitted;
+
+  AccountsBulkService(this._dio, {this.offline, this.permitted});
 
   /// Для разбора, предпросмотра и записи используем одну версию таблицы.
   /// Лимит совпадает с MAX_APARTMENTS_FILE в API.
@@ -680,8 +688,9 @@ class AccountsBulkService {
   /// кнопкой «Копировать из…». Дома котельных и дома со счетами не
   /// трогает.
   Future<DedupeResult> dedupeLocations({bool dryRun = true}) async {
-    final response = await _dio.post(
-      '/locations/dedupe',
+    final response = await sendHouseWrite(
+      _dio, 'POST', '/locations/dedupe',
+      permitted: permitted,
       queryParameters: {'dry_run': dryRun},
       options: Options(receiveTimeout: _long),
     );

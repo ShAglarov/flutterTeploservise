@@ -13,6 +13,7 @@ import '../utils/network_errors.dart';
 import '../utils/delivery_retry.dart';
 import '../providers/connectivity_provider.dart';
 import 'base_api_service.dart';
+import 'house_write_access.dart';
 import 'queue_authorization.dart';
 import 'offline_billing.dart';
 import 'offline_cache_interceptor.dart';
@@ -499,14 +500,22 @@ class OutboxSyncService {
     }
     if ((state == 'unknown' || state == 'processing') && payload['replay'] == true &&
         age < automaticReplayWindow && _current(item) && (canReplay?.call() ?? true)) {
-      await _dio.request(item.endpoint, data: payload['body'], options: Options(
+      final permission = houseWritePermission(item.method, item.endpoint);
+      bool allowed() => _current(item) && (canReplay?.call() ?? true) &&
+          (permission == null || _allowMutation == null || _allowMutation({'permission': permission}) == true);
+      if (!allowed()) {
+        await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
+            lastErrorRu: 'Права изменились. Сверьте состояние дома, запрос повторно не отправлен.');
+        return _OutboxOutcome.failedNeedsReview;
+      }
+      await guardDelivery(_dio, null, () => _dio.request(item.endpoint, data: payload['body'], options: Options(
         method: item.method,
         headers: {
           'Idempotency-Key': item.idempotencyKey, 'X-Offline-Write': '1',
           'If-Unmodified-Since': ?payload['version'],
         },
         extra: const {offlineReplayExtraKey: true, retrySkipExtraKey: true},
-      ));
+      )), permission: permission == null ? null : allowed);
       await _repository.finishForeground(item);
       return _OutboxOutcome.synced;
     }
