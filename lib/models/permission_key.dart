@@ -221,7 +221,7 @@ class PermissionKey {
 
   /// Остались в старых назначениях и истории. Отдельных действий в Pulse нет.
   static const legacyOnly = <String>{
-    boilerHouseImport, managementCompanyImport, incidentApprove, reportApprove,
+    boilerHouseImport, managementCompanyImport, incidentApprove, reportCreate, reportApprove,
     operationLogRead, operationLogUpdate, syncManage,
   };
 
