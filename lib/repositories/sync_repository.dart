@@ -173,6 +173,35 @@ typedef ChatDelivery = ({
   bool canCorrect,
 });
 
+/// Connection-local staging. Use the same Drift companions and SQL type
+/// conversions as point writes, without notifying readers of the live table.
+class _LocationStage {
+  _LocationStage(this.db, this.table)
+      : name = 'temp.houses_${const Uuid().v4().replaceAll('-', '')}',
+        context = GenerationContext.fromDb(db);
+
+  final AppDatabase db;
+  final String table;
+  final String name;
+  final GenerationContext context;
+  final columns = <String>[];
+  late final String _insert;
+
+  Future<void> create() => db.customStatement('CREATE TABLE $name AS SELECT * FROM $table WHERE 0');
+  Future<void> drop() => db.customStatement('DROP TABLE IF EXISTS $name');
+
+  void add(Batch batch, Insertable<Object> row) {
+    final values = row.toColumns(false);
+    if (columns.isEmpty) {
+      columns.addAll(values.keys);
+      _insert = 'INSERT INTO $name (${columns.join(',')}) VALUES (${List.filled(columns.length, '?').join(',')})';
+    }
+    batch.customStatement(_insert, [
+      for (final key in columns) (values[key] as Variable).mapToSimpleValue(context),
+    ]);
+  }
+}
+
 class SyncRepository {
   final AppDatabase _db;
   final bool _isRsoOnly;
@@ -2441,59 +2470,159 @@ class SyncRepository {
     });
   }
 
-  /// Keep all pages in the same Drift transaction. A nested transaction
-  /// per page wakes map subscriptions on every released savepoint.
+  /// Decode and bind large snapshots in bounded, private batches. A command
+  /// can use Drift between them and sees the old directory until publication.
   Future<bool> applyLocationPagesIfCurrent(
     int version,
     int pageCount,
     Future<({List<SavedLocationResponse> items, List<int> deleted})> Function(int) loadPage,
     Future<void> Function() finish, {
     required bool delta,
-  }) => applySnapshotIfCurrent('saved_location', version, () async {
+    Future<void> Function()? beforeChunk,
+  }) async {
+    const scope = 'saved_location';
     _ensureActive();
-    final dirty = delta ? await pendingIds('saved_location') : await _idsWithPendingEdits('saved_location');
-    for (var i = 0; i < pageCount; i++) {
-      final page = await loadPage(i);
-      // Skipping a conflicted row and advancing the delta cursor would
-      // permanently lose the server change. Retry from the old checkpoint.
-      if (delta &&
-          dirty.isNotEmpty &&
-          (page.items.any((row) => dirty.contains(row.id)) || page.deleted.any(dirty.contains))) {
-        throw const SnapshotSuperseded('saved_location');
-      }
-      if (page.deleted.isNotEmpty) {
-        await _deleteLocationChanges(page.deleted);
-      }
-      await _writeLocationRows(page.items, dirty);
+    if (snapshotVersion(scope) != version) return false;
+    if (pageCount <= 1) {
+      final page = pageCount == 1 ? await loadPage(0) : null;
+      return applySnapshotIfCurrent(scope, version, () async {
+        _ensureActive();
+        if (page != null) {
+          final dirty = delta ? await pendingIds(scope) : await _idsWithPendingEdits(scope);
+          if (delta && (page.items.any((row) => dirty.contains(row.id)) || page.deleted.any(dirty.contains))) {
+            throw const SnapshotSuperseded(scope);
+          }
+          if (page.deleted.isNotEmpty) await _deleteLocationChanges(page.deleted);
+          await _writeLocationRows(page.items, dirty);
+        }
+        await finish();
+        _ensureActive();
+      });
     }
-    await finish();
-    _ensureActive();
-  });
+
+    final houses = _LocationStage(_db, _db.savedLocations.actualTableName);
+    final photos = _LocationStage(_db, _db.housePhotos.actualTableName);
+    final removed = <int>[];
+    final resetPhotos = <int>[];
+    try {
+      await houses.create();
+      await photos.create();
+      for (var i = 0; i < pageCount; i++) {
+        final page = await loadPage(i);
+        removed.addAll(page.deleted);
+        for (var start = 0; start < page.items.length; start += 200) {
+          await beforeChunk?.call();
+          _ensureActive();
+          if (snapshotVersion(scope) != version) return false;
+          final end = (start + 200).clamp(0, page.items.length);
+          await _db.batch((batch) {
+            for (var j = start; j < end; j++) {
+              final loc = page.items[j];
+              houses.add(batch, _locationRow(loc));
+              if (loc.photos == null) continue;
+              resetPhotos.add(loc.id);
+              for (final photo in loc.photos!) {
+                photos.add(batch, _locationPhoto(loc.id, photo));
+              }
+            }
+          });
+        }
+      }
+      await beforeChunk?.call();
+      return await applySnapshotIfCurrent(scope, version, () async {
+        _ensureActive();
+        // Re-read the queue under the publication lock, including edits made
+        // while staging. Never skip a delta and move its cursor.
+        final dirty = delta ? await pendingIds(scope) : await _idsWithPendingEdits(scope);
+        if (delta && removed.any(dirty.contains)) throw const SnapshotSuperseded(scope);
+        if (removed.isNotEmpty) await _deleteLocationChanges(removed);
+        await _publishLocations(houses, photos, resetPhotos, dirty, delta: delta);
+        await finish();
+        _ensureActive();
+      });
+    } finally {
+      await Future.wait([houses.drop(), photos.drop()]);
+    }
+  }
+
+  Future<void> _publishLocations(
+    _LocationStage houses,
+    _LocationStage photos,
+    List<int> resetPhotos,
+    Set<int> dirty, {
+    required bool delta,
+  }) async {
+    if (houses.columns.isEmpty) return;
+    final excluded = [Variable.withString(jsonEncode(dirty.toList()))];
+    const pending = 'SELECT value FROM json_each(?)';
+    if (dirty.isNotEmpty) {
+      final skipped = await _db.customUpdate(
+        'DELETE FROM ${houses.name} WHERE backend_id IN ($pending)', variables: excluded,
+      );
+      if (delta && skipped > 0) throw const SnapshotSuperseded('saved_location');
+    }
+    final fields = houses.columns.join(',');
+    final mutable = houses.columns.where((c) => c != 'backend_id');
+    final changes = mutable.map((c) => '$c=excluded.$c').join(',');
+    final changed = mutable.map((c) => 'saved_locations.$c IS NOT excluded.$c').join(' OR ');
+    // Keep local primary keys, tariffs and links omitted by compact responses.
+    // Avoid rewriting unchanged rows on a large full refresh.
+    await _db.customUpdate(
+      'INSERT INTO saved_locations ($fields) SELECT $fields FROM ${houses.name} WHERE 1 '
+      'ON CONFLICT(backend_id) DO UPDATE SET $changes WHERE $changed',
+      updates: {_db.savedLocations},
+    );
+    if (resetPhotos.isNotEmpty) {
+      await _db.customUpdate(
+        'DELETE FROM house_photos WHERE backend_id > 0 AND house_id IN ($pending)',
+        variables: [Variable.withString(jsonEncode(resetPhotos.where((id) => !dirty.contains(id)).toList()))],
+        updates: {_db.housePhotos},
+      );
+    }
+    if (photos.columns.isNotEmpty) {
+      final fields = photos.columns.join(',');
+      await _db.customUpdate(
+        'INSERT OR REPLACE INTO house_photos ($fields) SELECT $fields FROM ${photos.name} '
+        'WHERE house_id NOT IN ($pending)',
+        variables: excluded, updates: {_db.housePhotos},
+      );
+    }
+  }
 
   /// Only explicit tombstones can remove rows from a partial snapshot.
   /// A repeated delete is valid if a websocket event arrived first.
   Future<void> _deleteLocationChanges(List<int> ids) async {
-    final photos = _db.housePhotos;
-    final affected = _db.affectedHouses;
-    final unsentPhoto = _db.selectOnly(photos)
-      ..addColumns([photos.backendId])
-      ..where(photos.houseId.isIn(ids) & photos.backendId.isSmallerOrEqualValue(0))
-      ..limit(1);
-    final localIncident = _db.selectOnly(affected)
-      ..addColumns([affected.incidentId])
-      ..where(affected.savedLocationId.isIn(ids) & affected.incidentId.isSmallerThanValue(0))
-      ..limit(1);
-    if (await unsentPhoto.getSingleOrNull() != null || await localIncident.getSingleOrNull() != null) {
-      throw const SnapshotSuperseded('saved_location');
-    }
-    await _db.batch((batch) {
-      // OfflineResolver falls back to an older HTTP detail if its Drift
-      // row is missing. Remove that copy even after a websocket deletion.
-      batch.deleteWhere(_db.httpCacheEntries, (t) => t.path.isIn(ids.map((id) => '/locations/$id')));
-      batch.deleteWhere(affected, (t) => t.savedLocationId.isIn(ids));
-      batch.deleteWhere(photos, (t) => t.houseId.isIn(ids));
-      batch.deleteWhere(_db.savedLocations, (t) => t.backendId.isIn(ids));
-    });
+    const removed = 'SELECT value FROM json_each(?)';
+    final args = [Variable.withString(jsonEncode(ids))];
+    await _protectLocalHouseLinks(removed, args);
+    // Keep bulk tombstones below SQLite's parameter limit, even across many
+    // pages. Offline detail lookups must not revive the deleted house.
+    await _db.customUpdate(
+      "DELETE FROM http_cache_entries WHERE path IN (SELECT '/locations/' || value FROM json_each(?))",
+      variables: args, updates: {_db.httpCacheEntries},
+    );
+    await _db.customUpdate(
+      'DELETE FROM affected_houses WHERE saved_location_id IN ($removed)',
+      variables: args, updates: {_db.affectedHouses},
+    );
+    await _db.customUpdate(
+      'DELETE FROM house_photos WHERE house_id IN ($removed)',
+      variables: args, updates: {_db.housePhotos},
+    );
+    await _db.customUpdate(
+      'DELETE FROM saved_locations WHERE backend_id IN ($removed)',
+      variables: args, updates: {_db.savedLocations},
+    );
+  }
+
+  Future<void> _protectLocalHouseLinks(String removed, List<Variable> args) async {
+    final local = await _db.customSelect(
+      'SELECT 1 FROM (SELECT house_id AS id FROM house_photos WHERE backend_id <= 0 '
+      'UNION ALL SELECT saved_location_id FROM affected_houses WHERE incident_id < 0) '
+      'WHERE id IN ($removed) LIMIT 1',
+      variables: args,
+    ).getSingleOrNull();
+    if (local != null) throw const SnapshotSuperseded('saved_location');
   }
 
   /// До v39 в кеше не было номеров ГИС. Берём их из уже открытой
@@ -2535,6 +2664,76 @@ class SyncRepository {
     }
   }
 
+  SavedLocationsCompanion _locationRow(SavedLocationResponse loc) => SavedLocationsCompanion(
+        isStub: const Value(false),
+        backendId: Value(loc.id),
+        locationUUID: Value(loc.locationUUID),
+        name: Value(loc.name),
+        latitude: Value(loc.latitude),
+        longitude: Value(loc.longitude),
+        managementCompany: Value(loc.managementCompanyId),
+        managementCompanyName: Value(loc.managementCompanyName),
+        boilerHouseId: Value(loc.boilerHouseId),
+        floors: Value(loc.floors),
+        residentsCount: Value(loc.residentsCount),
+        rooms: Value(loc.rooms),
+        totalArea: Value(loc.totalArea),
+        yearBuilt: Value(loc.yearBuilt),
+        fiasHouseGuid: Value(loc.fiasHouseGuid),
+        fiasAOGuid: Value(loc.fiasAOGuid),
+        accounts: Value(loc.accountsCount),
+        providesHeating: Value(loc.providesHeating ?? false),
+        providesHotWater: Value(loc.providesHotWater ?? false),
+        heatLoadHeatingGcalH: Value(loc.heatLoadHeatingGcalH),
+        heatLoadDhwGcalH: Value(loc.heatLoadDhwGcalH),
+        updatedAt: Value(
+            loc.updatedAt != null ? DateTime.tryParse(loc.updatedAt!) : null),
+        // Характеристики и ГИС: без них кэш терял введённое вручную.
+        cadastralNumber: Value(loc.cadastralNumber),
+        commissioningDate: Value(loc.commissioningDate != null
+            ? DateTime.tryParse(loc.commissioningDate!)
+            : null),
+        stoveType: Value(loc.stoveType),
+        housingType: Value(loc.housingType),
+        entrancesCount: Value(loc.entrancesCount),
+        nonlivingCount: Value(loc.nonlivingCount),
+        nonlivingArea: Value(loc.nonlivingArea),
+        gisOktmo: Value(loc.gisOktmo),
+        gisState: Value(loc.gisState),
+        gisLifecycleStage: Value(loc.gisLifecycleStage),
+        undergroundFloors: Value(loc.undergroundFloors),
+        gisTimezone: Value(loc.gisTimezone),
+        gisCulturalHeritage: Value(loc.gisCulturalHeritage),
+        gisFederalProperty: Value(loc.gisFederalProperty),
+        gisMunicipalProperty: Value(loc.gisMunicipalProperty),
+        gisHostelType: Value(loc.gisHostelType),
+        gisStatus: Value(loc.gisStatus),
+        isOffBalance: Value(loc.isOffBalance ?? false),
+        offBalanceReason: Value(loc.offBalanceReason),
+        offBalanceManual: Value(loc.offBalanceManual ?? false),
+        offBalanceSince: Value(loc.offBalanceSince),
+        gisHouseKind: Value(loc.gisHouseKind),
+        gisUniqueNumber: Value(loc.gisUniqueNumber),
+        additionalDataJson: Value(
+          loc.additionalData != null && loc.additionalData!.isNotEmpty
+              ? jsonEncode(loc.additionalData)
+              : null,
+        ),
+      );
+
+  HousePhotosCompanion _locationPhoto(int id, PhotoInfo photo) => HousePhotosCompanion.insert(
+        backendId: Value(photo.id),
+        url: Value(photo.url),
+        thumbnailUrl: Value(photo.thumbnailUrl),
+        createdAt: DateTime.tryParse(photo.createdAt ?? '') ?? DateTime.now(),
+        fileName: photo.url.split('/').last.isEmpty
+            ? 'photo.jpg'
+            : photo.url.split('/').last,
+        id: photo.id.toString(),
+        sha256: '',
+        houseId: Value(id),
+      );
+
   Future<void> _upsertLocationPage(
     List<SavedLocationResponse> locations, {
     bool replacePhotos = true,
@@ -2554,62 +2753,7 @@ class SyncRepository {
             t.houseId.isIn(resetPhotos) & t.backendId.isBiggerThanValue(0));
       }
       for (final loc in locations) {
-        final companion = SavedLocationsCompanion(
-          isStub: const Value(false),
-          backendId: Value(loc.id),
-          locationUUID: Value(loc.locationUUID),
-          name: Value(loc.name),
-          latitude: Value(loc.latitude),
-          longitude: Value(loc.longitude),
-          managementCompany: Value(loc.managementCompanyId),
-          managementCompanyName: Value(loc.managementCompanyName),
-          boilerHouseId: Value(loc.boilerHouseId),
-          floors: Value(loc.floors),
-          residentsCount: Value(loc.residentsCount),
-          rooms: Value(loc.rooms),
-          totalArea: Value(loc.totalArea),
-          yearBuilt: Value(loc.yearBuilt),
-          fiasHouseGuid: Value(loc.fiasHouseGuid),
-          fiasAOGuid: Value(loc.fiasAOGuid),
-          accounts: Value(loc.accountsCount),
-          providesHeating: Value(loc.providesHeating ?? false),
-          providesHotWater: Value(loc.providesHotWater ?? false),
-          heatLoadHeatingGcalH: Value(loc.heatLoadHeatingGcalH),
-          heatLoadDhwGcalH: Value(loc.heatLoadDhwGcalH),
-          updatedAt: Value(
-              loc.updatedAt != null ? DateTime.tryParse(loc.updatedAt!) : null),
-          // Характеристики и ГИС: без них кэш терял введённое вручную.
-          cadastralNumber: Value(loc.cadastralNumber),
-          commissioningDate: Value(loc.commissioningDate != null
-              ? DateTime.tryParse(loc.commissioningDate!)
-              : null),
-          stoveType: Value(loc.stoveType),
-          housingType: Value(loc.housingType),
-          entrancesCount: Value(loc.entrancesCount),
-          nonlivingCount: Value(loc.nonlivingCount),
-          nonlivingArea: Value(loc.nonlivingArea),
-          gisOktmo: Value(loc.gisOktmo),
-          gisState: Value(loc.gisState),
-          gisLifecycleStage: Value(loc.gisLifecycleStage),
-          undergroundFloors: Value(loc.undergroundFloors),
-          gisTimezone: Value(loc.gisTimezone),
-          gisCulturalHeritage: Value(loc.gisCulturalHeritage),
-          gisFederalProperty: Value(loc.gisFederalProperty),
-          gisMunicipalProperty: Value(loc.gisMunicipalProperty),
-          gisHostelType: Value(loc.gisHostelType),
-          gisStatus: Value(loc.gisStatus),
-          isOffBalance: Value(loc.isOffBalance ?? false),
-          offBalanceReason: Value(loc.offBalanceReason),
-          offBalanceManual: Value(loc.offBalanceManual ?? false),
-          offBalanceSince: Value(loc.offBalanceSince),
-          gisHouseKind: Value(loc.gisHouseKind),
-          gisUniqueNumber: Value(loc.gisUniqueNumber),
-          additionalDataJson: Value(
-            loc.additionalData != null && loc.additionalData!.isNotEmpty
-                ? jsonEncode(loc.additionalData)
-                : null,
-          ),
-        );
+        final companion = _locationRow(loc);
 
         final existingLocalId = existingIdByBackend[loc.id];
         if (existingLocalId != null) {
@@ -2630,18 +2774,7 @@ class SyncRepository {
           for (final photo in loc.photos!) {
             batch.insert(
               _db.housePhotos,
-              HousePhotosCompanion.insert(
-                backendId: Value(photo.id),
-                url: Value(photo.url),
-                thumbnailUrl: Value(photo.thumbnailUrl),
-                createdAt: DateTime.tryParse(photo.createdAt ?? '') ?? DateTime.now(),
-                fileName: photo.url.split('/').last.isEmpty
-                    ? 'photo.jpg'
-                    : photo.url.split('/').last,
-                id: photo.id.toString(),
-                sha256: '',
-                houseId: Value(loc.id),
-              ),
+              _locationPhoto(loc.id, photo),
               mode: InsertMode.insertOrReplace,
             );
           }
@@ -3466,7 +3599,11 @@ class SyncRepository {
 
   /// Remove local saved locations that no longer exist on the server.
   /// Called after a full GET /locations/ refresh to reconcile stale data.
-  Future<void> reconcileSavedLocations(List<int> serverIds, {bool mapOnly = false}) async {
+  Future<void> reconcileSavedLocations(
+    List<int> serverIds, {
+    bool mapOnly = false,
+    bool protectLocalLinks = false,
+  }) async {
     // Send one compact ID array to SQLite. Returning the full table of
     // IDs as Drift rows caused a long pause at the very end of a refresh.
     final pending = await pendingIds('saved_location');
@@ -3480,6 +3617,7 @@ class SyncRepository {
       return;
     }
     await _db.transaction(() async {
+      if (protectLocalLinks) await _protectLocalHouseLinks(stale, args);
       // Исчезновение с карты не подтверждает удаление дома из реестра.
       if (!mapOnly) {
         await _db.customUpdate(

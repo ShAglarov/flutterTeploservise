@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
-import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -13,6 +12,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/database/connection_native.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
@@ -142,7 +142,11 @@ void main() {
     final transport = RealtimeTransport(() => org);
     final service = RealtimeService(storage, device, transport: transport);
     reader.httpClientAdapter = RealtimeAdapter(reader.httpClientAdapter, transport);
-    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    // Match the native reader. A shared in-memory connection hides early
+    // notifications from a savepoint before the outer transaction commits.
+    final cacheDirectory = await Directory.systemTemp.createTemp('pulse_boiler_map_');
+    addTearDown(() => cacheDirectory.delete(recursive: true));
+    final db = AppDatabase.forTesting(openNativeCache(File('${cacheDirectory.path}/reader.db')));
 
     final writerStorage = _Storage(env['TEPLO_TEST_WRITER']!);
     final writerDevice = _Device(writerStorage, 'writer');
