@@ -591,6 +591,28 @@ void main() {
   }
 
   testWidgets(
+    'История сохраняет страницу без событий и догоняет прерванный запрос один раз',
+    (t) async {
+      final bank = _Bank();
+      await bank.show(t, const QrReviewScreen());
+      await _history(t, bank);
+      await _tap(t, find.text('Движение № 17'));
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(bank.history, [0, 50]);
+      await _holdRefresh(t, bank);
+      await _tap(t, find.text('Движение № 17'));
+      bank.hold!.complete();
+      await t.pumpAndSettle();
+      expect(bank.history, [0, 50, 50]);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(bank.history, [0, 50, 50, 50]);
+      expect(find.text('Страница 50 · ответ 4'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     '2.15 Несколько изменений под проводкой обновляют ту же страницу истории один раз',
     (t) async {
       final bank = _Bank();
