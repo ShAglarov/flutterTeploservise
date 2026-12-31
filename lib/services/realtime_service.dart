@@ -197,6 +197,9 @@ class RealtimeService {
   }
 
   bool _hadSuccessfulConnection = false;
+  // A worker can answer pings while its change hub is unavailable. Recycle
+  // at most once until the journal confirms recovery or a new login starts.
+  _SocketOwner? _recycledForReplay;
   int _retryCount = 0;
   Timer? _reconnectTimer;
 
@@ -308,6 +311,11 @@ class RealtimeService {
     }
 
     if (!_keepConnection(generation) || _isBackgroundAllowed?.call() == false) return;
+    if (alive && reason == 'short_mobile_resume') {
+      // iOS may have retained the TCP connection but lost the worker's
+      // change subscription. Long resumes already request replay in main.
+      await transport?.resume();
+    }
     if (!alive) {
       dev.log(
         'RealtimeService: 💀 nudgedReconnect($reason) — no pong in ${_nudgePingTimeout.inSeconds}s, recycling zombie socket',
@@ -1018,6 +1026,19 @@ class RealtimeService {
       }
       try {
         dev.log('RealtimeService: Sending active client ping', name: 'WS');
+        final socket = transport;
+        if (socket != null) {
+          if (socket.replayActive && socket.diagnostics.phase == ReplayPhase.subscribed) {
+            _recycledForReplay = null;
+          }
+          socket.checkSubscription(
+            onStalled: _recycledForReplay == _owner ? null : () {
+              _recycledForReplay = _owner;
+              _handleDisconnect();
+            },
+          );
+          if (!_isConnected) return;
+        }
         _channel?.sink.add(jsonEncode({'type': 'ping'}));
       } catch (e) {
         dev.log('RealtimeService: Heartbeat failed to send: $e', name: 'WS');
