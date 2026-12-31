@@ -25,7 +25,7 @@ typedef PriorityRefresh = Future<void> Function(
   bool Function() current,
 );
 
-enum _HintLane { access, map, incidents, network, other }
+enum _HintLane { access, map, incidents, network, billing, other }
 
 _HintLane _hintLane(Map effects) {
   // Keep the entire commit together. Slow map reads must not delay a
@@ -36,6 +36,9 @@ _HintLane _hintLane(Map effects) {
   if (effects.containsKey('incident')) return _HintLane.incidents;
   if (effects.keys.any(const {'saved_location', 'boiler_house'}.contains)) return _HintLane.map;
   if (effects.keys.any(networkScopes.contains)) return _HintLane.network;
+  if (effects.keys.any(const {'payment_document', 'cashier_operation', 'cashier_shift', 'account'}.contains)) {
+    return _HintLane.billing;
+  }
   return _HintLane.other;
 }
 

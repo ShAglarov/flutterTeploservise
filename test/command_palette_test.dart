@@ -439,6 +439,23 @@ void main() {
     expect(f.requests, isEmpty);
   });
 
+  testWidgets('Касса доступна в поиске только после получения серверного ID ЛС', (tester) async {
+    f.accountFields = {'id': -42};
+    await f.start(tester, {PermissionKey.accountRead});
+    await f.keyboard(tester);
+    await f.enter(tester, '007');
+    expect(find.text('ЛС 007 · Касса'), findsNothing);
+    expect(find.text('ЛС 007 · Карточка'), findsNothing);
+    await tester.tap(find.text('ЛС 007 · Ожидает синхронизации'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Касса станет доступна'), findsOneWidget);
+    expect(f.requests.map((request) => request.path), ['/accounts/']);
+    f.accountFields = {'id': 42};
+    await f.keyboard(tester);
+    await f.enter(tester, '007');
+    expect(find.text('ЛС 007 · Касса'), findsOneWidget);
+  });
+
   testWidgets('ЛС и ПУ, отмена старого поиска и отзыв прав', (tester) async {
     await f.start(tester, {PermissionKey.accountRead, PermissionKey.meterRead});
     await f.keyboard(tester);

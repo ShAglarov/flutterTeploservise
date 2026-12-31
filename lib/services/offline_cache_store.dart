@@ -493,16 +493,23 @@ class OfflineCacheStore {
   Future<void> invalidateHttpByPathPrefix(String pathPrefix) => invalidateHttpPrefixes([pathPrefix]);
 
   /// Fence every affected request before yielding, then scan the HTTP cache once.
-  Future<void> invalidateHttpPrefixes(Iterable<String> prefixes) async {
+  /// [onFenced] can start a network read once the DELETE is queued. Local
+  /// readers and replay must still await this future, including any failure.
+  Future<void> invalidateHttpPrefixes(Iterable<String> prefixes, {void Function()? onFenced}) async {
     final unique = prefixes.toSet();
     if (unique.isEmpty) return;
     for (final root in unique.map(_root).toSet()) {
       _versions[root] = (_versions[root] ?? 0) + 1;
     }
     final paths = unique.where((p) => !unique.any((other) => p != other && p.startsWith('$other/')));
-    await (_db.delete(
+    final clearing = (_db.delete(
       _db.httpCacheEntries,
     )..where((t) => paths.map((path) => t.path.like('$path%')).reduce((a, b) => a | b))).go();
+    try {
+      onFenced?.call();
+    } finally {
+      await clearing;
+    }
   }
 
   /// Реактивный поток записей коллекции из Drift (`CachedRecords`).

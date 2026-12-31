@@ -160,6 +160,38 @@ void main() {
     expect(session(), isFalse);
   });
 
+  test('Сверка справочника в фоне не задерживает новое начисление в ПД', () async {
+    final page = Completer<void>();
+    final directory = Completer<void>();
+    final seen = <Set<String>>[];
+    socket.bind(
+      (_, {required recovery, required entityIds, required actionHead}) => page.future,
+      onPriority: (scopes, ids, current) async {
+        seen.add(scopes);
+        if (scopes.contains('whatsapp_directory')) await directory.future;
+      },
+    );
+    socket.handle(_ready);
+    await _tick();
+    socket.handle(_changes());
+    for (final (seq, effects) in [
+      (2, {'whatsapp_directory': null}),
+      (3, {'payment_document': ['42'], 'cashier_operation': ['15']}),
+    ]) {
+      socket.handle({..._ready, 'type': 'priority', 'epoch': 'stream', 'through': seq, 'effects': effects});
+    }
+    await _tick();
+    expect(seen, [
+      {'whatsapp_directory'},
+      {'payment_document', 'cashier_operation'},
+    ]);
+    expect(socket.diagnostics.applied, 0);
+    directory.complete();
+    page.complete();
+    await _tick();
+    expect(frames.last['applied_through'], 1);
+  });
+
   test('diagnostics distinguish disabled replay, waiting and catch-up', () async {
     socket.handle({..._ready, 'replay': false});
     expect(socket.diagnostics.phase, ReplayPhase.disabled);

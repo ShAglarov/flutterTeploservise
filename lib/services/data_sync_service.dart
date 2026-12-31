@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'dart:developer' as dev;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/offline_identity.dart';
+import '../providers/connectivity_provider.dart';
 import '../repositories/sync_repository.dart';
 import '../models/api_models.dart';
 import '../models/incident_models.dart';
@@ -1150,6 +1151,18 @@ class DataSyncService {
     'incident': PermissionKey.incidentRead,
   };
 
+  // Keep the commit together, including any accompanying action log. Only
+  // online readers may start before Drift finishes removing stale responses.
+  bool _canStartBillingReads(Set<String> scopes) =>
+      !_unverifiedChange &&
+      scopes.any(const {'payment_document', 'account', 'cashier_operation', 'cashier_shift'}.contains) &&
+      !scopes.any(const {
+        'system', 'all', 'user_permission', 'user', 'user_location', 'organization', 'session_event',
+      }.contains) &&
+      // Background replay must not start a connectivity monitor to send a hint.
+      _ref.exists(isOfflineProvider) && !_ref.read(isOfflineProvider) &&
+      _ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
+
   /// Read current values from the authenticated API while a previous page
   /// is blocked. No mutation, replay marker, financial calculation or ACK.
   Future<void> refreshPriority(
@@ -1175,16 +1188,18 @@ class DataSyncService {
     bool valid() => active() && identical(grants, _ref.read(permissionStateProvider));
     final bus = _ref.read(realtimeEventBusProvider);
     final cache = _ref.read(offlineCacheStoreProvider);
+    final events = {for (final scope in scopes) scope: _committedEvent(scope, ids)};
+    void notify() {
+      if (valid()) events.values.forEach(bus.publishForRemoteReaders);
+    }
+    final early = _canStartBillingReads(scopes);
     if (reset) {
       await cache.invalidateAllHttp();
     } else {
-      await cache.invalidateHttpPrefixes(scopes.expand(realtimeHttpPrefixes));
+      await cache.invalidateHttpPrefixes(scopes.expand(realtimeHttpPrefixes), onFenced: early ? notify : null);
     }
     if (!valid()) return;
-    final events = {for (final scope in scopes) scope: _committedEvent(scope, ids)};
-    for (final event in events.values) {
-      bus.publishForRemoteReaders(event);
-    }
+    if (!early) notify();
     // Drift-only map readers need fresh rows. A broad or restricted change
     // has no reliable point IDs and will be rebuilt by ordered replay.
     final pool = RealtimeRefreshPool(() {}, limit: 2);
@@ -1358,13 +1373,14 @@ class DataSyncService {
 
     final full = scopes.isEmpty || scopes.contains('all') || scopes.contains('system');
     final store = _ref.read(offlineCacheStoreProvider);
+    final early = onInvalidated != null && _canStartBillingReads(scopes);
     if (full) {
       await store.invalidateAllHttp();
     } else {
-      await store.invalidateHttpPrefixes(scopes.expand(realtimeHttpPrefixes));
+      await store.invalidateHttpPrefixes(scopes.expand(realtimeHttpPrefixes), onFenced: early ? onInvalidated : null);
     }
     ensureActive();
-    onInvalidated?.call();
+    if (!early) onInvalidated?.call();
     final installed = await store.installedProjections(scopes, full: full);
     // This derived address book may contain hundreds of thousands of rows.
     // A changed house must not hold the next incident behind its last page.
