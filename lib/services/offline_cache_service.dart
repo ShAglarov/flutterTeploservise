@@ -892,7 +892,7 @@ class OfflineCacheService {
           if (!mapEquals(saved, await _locationCheckpoint())) {
             throw const SnapshotSuperseded(_locationScope);
           }
-          if (!delta) await _repository.reconcileSavedLocations(ids);
+          if (!delta) await _repository.reconcileSavedLocations(ids, protectLocalLinks: true);
           if (manifest.revision != null &&
               (delta || !(await _repository.pendingIds(_locationScope)).any((id) => id > 0))) {
             final local = await _storedLocationIds();
@@ -909,6 +909,13 @@ class OfflineCacheService {
           checkCurrent();
         },
         delta: delta,
+        beforeChunk: () async {
+          // A form may need Drift before its first POST. Yield even if the
+          // scheduler cannot see it yet, but progress under sustained traffic.
+          await Future<void>.delayed(Duration.zero);
+          await _priority?.yieldToCommands(maxWait: const Duration(milliseconds: 25));
+          checkCurrent();
+        },
       );
       if (!installed) throw const SnapshotSuperseded(_locationScope);
     } finally {

@@ -60,12 +60,12 @@ class RequestPriority {
 
   /// Call between chunks, outside a transaction. The current live operation
   /// must never wait for itself, even inside runBackgroundReads.
-  Future<void> yieldToCommands() async {
+  Future<void> yieldToCommands({Duration? maxWait}) async {
     if (_inLive || _commands == 0 || _closed) return;
     // Not a network slot. An already active page may itself yield before
     // local work, and must not wait behind another page needing that slot.
     final idle = _idle ??= Completer<void>();
-    await idle.future.timeout(fairInterval, onTimeout: () {});
+    await idle.future.timeout(maxWait != null && maxWait < fairInterval ? maxWait : fairInterval, onTimeout: () {});
   }
 
   bool _isBackground(RequestOptions options) {
