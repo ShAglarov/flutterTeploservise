@@ -13,11 +13,13 @@ import 'incident_access.dart';
 import 'incident_feed.dart';
 import '../models/permission_key.dart';
 import '../repositories/sync_repository.dart';
+import '../services/background_process_gate.dart';
 import '../services/boiler_house_service.dart';
 import '../services/heating_network_service.dart';
 import '../services/location_service.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_scopes.dart';
 import '../services/tenant_service.dart';
 import '../utils/directory_search.dart';
 import '../utils/app_logger.dart';
@@ -258,6 +260,63 @@ class MapData extends _$MapData {
       }, onError: localReadFailed);
     }, fireImmediately: true);
 
+    // В большом справочнике Drift хранит только часть домов. Инцидент
+    // может прийти до точки, а страница адресов сама карту не заполняет.
+    // Дадим событию дома прийти первым и запросим только недостающие записи.
+    Timer? pointTimer;
+    var missingPoints = <int>{};
+    bool canLoadPoints() => owner.mounted && identity.user != null &&
+        owner.read(canReadIncidentsProvider) && owner.read(canFetchHousesProvider) &&
+        owner.read(backgroundProcessGateProvider).isBackgroundWorkAllowed;
+    final points = RealtimeRefreshPool(() {
+      if (!canLoadPoints()) throw const SnapshotSuperseded('saved_location');
+    }, limit: 2);
+    void checkIncidentHouses(List<IncidentResponse> incidents) {
+      if (incidents.isEmpty || !canLoadPoints()) {
+        pointTimer?.cancel();
+        pointTimer = null;
+        missingPoints.clear();
+        return;
+      }
+      if (pointTimer != null) return;
+      late final Timer timer;
+      pointTimer = timer = Timer(const Duration(milliseconds: 200), () async {
+        await _fetching;
+        if (pointTimer != timer) return;
+        pointTimer = null;
+        if (!canLoadPoints()) return;
+        // LEFT JOIN отличает отсутствие записи от снятого с баланса дома
+        // или адреса без координат. Фильтры экрана не влияют на запрос.
+        final missing = <int>{
+          for (final incident in state.incidents)
+            if (incident.isActiveNow)
+              for (final house in incident.affectedHouseDetails ?? const <AffectedHouseDetail>[])
+                if (house.savedLocation == null && house.savedLocationId > 0) house.savedLocationId,
+        };
+        // Не повторяем запросы на каждом изменении Drift. Массовую загрузку
+        // оставляем синхронизации, как и для точечных событий saved_location.
+        final ids = missing.difference(missingPoints).take(12);
+        missingPoints = missing;
+        if (ids.isEmpty) return;
+        try {
+          await points.each(ids, (id) async {
+            if (!state.locationIdsWithIncidents.contains(id) ||
+                state.locations.any((h) => h.id == id)) {
+              return;
+            }
+            try {
+              await owner.read(locationServiceProvider).getSavedLocation(id, requireServer: true);
+            } catch (e) {
+              logDebug('[MapData] Incident house unavailable: ${e.runtimeType}');
+            }
+          });
+        } on SnapshotSuperseded {
+          // Доступ или сеанс изменился, оставшиеся чтения больше не нужны.
+        }
+      });
+    }
+    ref.onDispose(() => pointTimer?.cancel());
+
     // Меняем только слой инцидентов. Карте не нужны тексты чатов.
     StreamSubscription<List<IncidentResponse>>? incSub;
     var revision = 0;
@@ -273,6 +332,7 @@ class MapData extends _$MapData {
         _applyBatchUpdate((s) => revision != current ? s : _withRecomputedHighlights(
           s.copyWith(incidents: incidents, isLoading: s.isLoading && _fetching != null),
         ));
+        checkIncidentHouses(incidents);
       }, onError: localReadFailed);
     }
     subscribeIncidents(ref.read(canReadIncidentsProvider));
@@ -280,6 +340,7 @@ class MapData extends _$MapData {
       subscribeIncidents(allowed);
       if (!allowed) {
         state = _withRecomputedHighlights(state.copyWith(incidents: const []));
+        checkIncidentHouses(const []);
         return;
       }
       await _fetching;
@@ -332,6 +393,7 @@ class MapData extends _$MapData {
     // Догружаем пропущенные данные, не сбрасывая уже показанные инциденты.
     if (identity.user != null) {
       ref.listen(canFetchHousesProvider, (_, ready) async {
+        checkIncidentHouses(state.incidents);
         if (!ready) return;
         await _fetching;
         if (owner.mounted && !syncRepo.hasInstalledSnapshot('saved_location')) {
