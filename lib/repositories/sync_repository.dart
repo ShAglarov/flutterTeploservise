@@ -1165,6 +1165,13 @@ class SyncRepository {
     }
 
     final payload = create.toJson();
+    final now = DateTime.now();
+    final createdAt = DateTime.tryParse(create.createdAt ?? '') ?? now;
+    // До подтверждения используем то же правило, что и сервер. Поздняя
+    // синхронизация не должна сдвинуть начало обычного инцидента.
+    final startedAt = create.startedAt != null
+        ? DateTime.parse(create.startedAt!)
+        : IncidentCreate.automaticStart(createdAt, now);
     final localUUID = const Uuid().v4();
     payload['local_uuid'] = localUUID;
 
@@ -1183,8 +1190,8 @@ class SyncRepository {
           severity: Value(incidentSeverityCode(create.severity)),
           resourceHotWaterStopped: Value(create.resourceHotWaterStopped == 1),
           resourceHeatingStopped: Value(create.resourceHeatingStopped == 1),
-          createdAt: Value(DateTime.tryParse(create.createdAt ?? '') ?? DateTime.now()),
-          startedAt: Value(create.startedAt != null ? DateTime.parse(create.startedAt!) : DateTime.now()),
+          createdAt: Value(createdAt),
+          startedAt: Value(startedAt),
           finishedAt: Value(create.finishedAt != null ? DateTime.tryParse(create.finishedAt!) : null),
           lastLocalEditAt: Value(DateTime.now()),
           assignedTo: Value(create.assignedTo),
@@ -1476,6 +1483,9 @@ class SyncRepository {
         changes['finished_at'] = null;
         changes['auto_resolve_on_finish'] = false;
       }
+      // Ручное планирование после сохранения в очередь меняет и признак
+      // старта. К уже отправленному POST и отдельному PUT его не добавляем.
+      if (update.startedAt != null) changes['start_explicit'] = true;
       if (await mergeIntoPendingCreate('incident', id, changes)) return;
 
       await enqueueChange(

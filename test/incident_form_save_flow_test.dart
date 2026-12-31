@@ -320,6 +320,15 @@ void main() {
         }
         await tester.pumpAndSettle();
         final form = container.read(incidentFormControllerProvider(null).notifier);
+        expect(find.text('По времени создания'), findsOneWidget);
+        form.updateStartedAt(DateTime.now().add(const Duration(days: 1)));
+        await tester.pumpAndSettle();
+        final reset = find.byTooltip('Вернуть начало по времени создания');
+        await tester.ensureVisible(reset);
+        await tester.pumpAndSettle();
+        await tester.tap(reset);
+        await tester.pumpAndSettle();
+        expect(find.text('По времени создания'), findsOneWidget);
         if (!fromHouse) form.toggleHouse(house.id);
         // The profile can change after the form was populated with RSO data.
         form.updateBoilerHouse(7);
@@ -329,6 +338,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(f.local.queuedCreates, hasLength(fromHouse ? 1 : 2));
         final request = f.local.queuedCreates.last;
+        expect(request.startExplicit, isFalse);
+        expect(request.startedAt, isNull);
         expect(request.title, 'Инцидент по дому: ${house.name}');
         expect(request.affectedHouseIds, [house.id]);
         expect(request.boilerHouseId, org.hasRso ? 7 : null);

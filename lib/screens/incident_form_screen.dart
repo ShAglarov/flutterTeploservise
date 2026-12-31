@@ -1071,7 +1071,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     leading: IosSquircleIcon(icon: Icons.play_arrow_rounded, color: AppTheme.orange(context), size: 32),
                     title: Text('Время начала', style: TextStyle(color: secondaryColor, fontSize: 12.5)),
                     subtitle: Text(
-                      state.startedAt != null ? DateFormat('dd.MM.yyyy HH:mm').format(state.startedAt!) : 'Сейчас',
+                      state.startedAt != null
+                          ? DateFormat('dd.MM.yyyy HH:mm').format(state.startedAt!)
+                          : state.id == null ? 'По времени создания' : 'Сейчас',
                       style: TextStyle(
                         color: state.startedAt != null && state.startedAt!.isAfter(DateTime.now())
                           ? AppTheme.orange(context)
@@ -1081,7 +1083,21 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                           : FontWeight.w500,
                       ),
                     ),
-                    trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(90), size: 20),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (state.id == null && state.startedAt != null)
+                          IosCircleIconButton(
+                            icon: Icons.close_rounded,
+                            iconColor: AppTheme.red(context),
+                            size: 28,
+                            iconSize: 16,
+                            tooltip: 'Вернуть начало по времени создания',
+                            onPressed: controller.useAutomaticStart,
+                          ),
+                        Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(90), size: 20),
+                      ],
+                    ),
                     onTap: () async {
                       final initialDate = state.startedAt ?? DateTime.now();
                       final date = await showDatePicker(

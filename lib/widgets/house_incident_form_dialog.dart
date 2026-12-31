@@ -89,13 +89,15 @@ class _HouseIncidentFormDialogState
   ///
   /// Заголовок и тумблеры ресурсов форма подставляет сама при открытии,
   /// поэтому «введено» — это изменённый тип, описание или назначенный
-  /// исполнитель. Иначе подтверждение выскакивало бы на каждом закрытии
+  /// исполнитель либо выбранные сроки. Иначе подтверждение выскакивало бы на каждом закрытии
   /// пустой формы.
   Future<bool> _confirmLeave(IncidentFormState state) async {
     final preset = 'Инцидент по дому: ${widget.house.name}';
     final dirty = state.description.trim().isNotEmpty ||
         (state.title.isNotEmpty && state.title != preset) ||
-        state.assignedTo != null;
+        state.assignedTo != null ||
+        state.startedAt != null ||
+        state.finishedAt != null;
     if (!dirty) return true;
 
     return showIosConfirmDialog(
@@ -392,15 +394,26 @@ class _HouseIncidentFormDialogState
                         // ─── Начало (startedAt) — может быть в будущем для запланированных ───
                         _buildRow(
                           'Начало',
-                          DateFormat('dd.MM.yyyy HH:mm')
-                              .format(state.startedAt ?? state.createdAt),
+                          state.startedAt == null
+                              ? 'По времени создания'
+                              : DateFormat('dd.MM.yyyy HH:mm').format(state.startedAt!),
+                          valueLines: 3,
                           icon: Icons.play_arrow_rounded,
                           iconColor: green,
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: cs.onSurface.withAlpha(95),
-                            size: 20,
-                          ),
+                          trailing: state.startedAt == null
+                              ? Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: cs.onSurface.withAlpha(95),
+                                  size: 20,
+                                )
+                              : IosCircleIconButton(
+                                  icon: Icons.close_rounded,
+                                  iconColor: AppTheme.red(context),
+                                  size: 28,
+                                  iconSize: 16,
+                                  tooltip: 'Вернуть начало по времени создания',
+                                  onPressed: controller.useAutomaticStart,
+                                ),
                           onTap: () async {
                             final initialDate =
                                 state.startedAt ?? state.createdAt;
@@ -934,6 +947,7 @@ class _HouseIncidentFormDialogState
     required IconData icon,
     required Color iconColor,
     bool valueIsMuted = false,
+    int valueLines = 1,
     Widget? trailing,
     VoidCallback? onTap,
   }) {
@@ -969,7 +983,7 @@ class _HouseIncidentFormDialogState
                           fontSize: 14.5,
                         ),
                         textAlign: TextAlign.right,
-                        maxLines: 1,
+                        maxLines: valueLines,
                         overflow: TextOverflow.ellipsis,
                       ),
               ),

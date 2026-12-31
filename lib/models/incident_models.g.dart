@@ -402,6 +402,7 @@ IncidentCreate _$IncidentCreateFromJson(
       ?.map((e) => (e as num).toInt())
       .toList(),
   supplyFullyStopped: json['supply_fully_stopped'] as bool?,
+  startExplicit: json['start_explicit'] as bool?,
   startedAt: json['started_at'] as String?,
   finishedAt: json['finished_at'] as String?,
   autoResolveOnFinish: json['auto_resolve_on_finish'] as bool?,
@@ -450,6 +451,7 @@ Map<String, dynamic> _$IncidentCreateToJson(IncidentCreate instance) =>
       'created_at': instance.createdAt,
       'inactive_boiler_numbers': instance.inactiveBoilerNumbers,
       'supply_fully_stopped': instance.supplyFullyStopped,
+      'start_explicit': ?instance.startExplicit,
       'started_at': instance.startedAt,
       'finished_at': instance.finishedAt,
       'auto_resolve_on_finish': instance.autoResolveOnFinish,

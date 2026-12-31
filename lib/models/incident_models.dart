@@ -680,6 +680,11 @@ class IncidentCreate {
   final String? createdAt;
   final List<int>? inactiveBoilerNumbers;
   final bool? supplyFullyStopped;
+
+  /// true — время выбрано вручную, в том числе задним числом.
+  /// Старые команды хранятся без признака. Не меняем их при повторной отправке.
+  @JsonKey(includeIfNull: false)
+  final bool? startExplicit;
   final String? startedAt;
   final String? finishedAt;
   final bool? autoResolveOnFinish;
@@ -718,6 +723,7 @@ class IncidentCreate {
     this.createdAt,
     this.inactiveBoilerNumbers,
     this.supplyFullyStopped,
+    this.startExplicit,
     this.startedAt,
     this.finishedAt,
     this.autoResolveOnFinish,
@@ -741,6 +747,10 @@ class IncidentCreate {
     this.equipmentUnitImpacts,
     this.equipmentDefects,
   });
+
+  /// Дата создания сама по себе не планирует старт. Часы устройства могут спешить.
+  static DateTime automaticStart(DateTime createdAt, DateTime now) =>
+      createdAt.isAfter(now) ? now : createdAt;
 
   factory IncidentCreate.fromJson(Map<String, dynamic> json) => _$IncidentCreateFromJson(json);
   Map<String, dynamic> toJson() => _$IncidentCreateToJson(this);

@@ -140,8 +140,8 @@ class IncidentFormController extends _$IncidentFormController {
     return IncidentFormState(
       id: null,
       boilerHouseId: null,
+      // Пока сотрудник не задал начало, его определяет сервер по created_at.
       createdAt: DateTime.now(),
-      startedAt: DateTime.now(),
     );
   }
 
@@ -1139,6 +1139,11 @@ class IncidentFormController extends _$IncidentFormController {
     if (fromServer) _savedStart = time;
     state = state.copyWith(startedAt: time);
   }
+
+  void useAutomaticStart() {
+    if (state.id == null) state = state.copyWith(startedAt: null);
+  }
+
   void updateFinishedAt(DateTime? time, {bool fromServer = false}) {
     if (fromServer) _savedFinish = time;
     // Убрали время завершения → авто-завершению нечего ждать. Тумблер в UI
@@ -1375,7 +1380,9 @@ class IncidentFormController extends _$IncidentFormController {
     // становится просроченным и (при авто-завершении) закрывается в тот же
     // момент, в который создан. Для пользователя это выглядит как «инцидент
     // исчез сразу после сохранения».
-    final effectiveStart = state.startedAt ?? state.createdAt;
+    final effectiveStart = state.startedAt ?? (state.id == null
+        ? IncidentCreate.automaticStart(state.createdAt, DateTime.now())
+        : state.createdAt);
     if (state.finishedAt != null && !state.finishedAt!.isAfter(effectiveStart)) {
       debugPrint('🔘 [save] FAIL: finishedAt=${state.finishedAt} <= start=$effectiveStart');
       state = state.copyWith(
@@ -1513,7 +1520,8 @@ class IncidentFormController extends _$IncidentFormController {
           assignedTo: state.assignedTo,
           notificationConfig: state.notificationConfig,
           createdAt: state.createdAt.toUtc().toIso8601String(),
-          startedAt: (state.startedAt ?? state.createdAt).toUtc().toIso8601String(),
+          startExplicit: state.startedAt != null,
+          startedAt: state.startedAt?.toUtc().toIso8601String(),
           finishedAt: state.finishedAt?.toUtc().toIso8601String(),
           autoResolveOnFinish: state.autoResolveOnFinish,
           inactiveBoilerNumbers: hasBoilerHouse && state.inactiveBoilers.isNotEmpty
