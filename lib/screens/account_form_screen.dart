@@ -67,6 +67,8 @@ class AccountFormScreen extends ConsumerStatefulWidget {
 class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     with RealtimeScreenMixin<AccountFormScreen> {
   final _formKey = GlobalKey<FormState>();
+  final _fieldFocus = <TextEditingController, FocusNode>{};
+  bool _showErrors = false;
   late final OfflineAccounts _accounts;
   final _session = TenantService.sessionGeneration;
 
@@ -310,6 +312,9 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   @override
   void dispose() {
     _conflictCtrl?.dispose();
+    for (final node in _fieldFocus.values) {
+      node.dispose();
+    }
     for (final c in [
       _number, _fio, _address, _phone, _email, _area, _livingArea,
       _heatedArea, _residents, _rooms, _jku, _els, _cadastral, _serviceType,
@@ -336,7 +341,25 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
 
   Future<void> _save() async {
     if (_conflictCtrl?.hasWarning == true) return;
-    if (!_formKey.currentState!.validate()) return;
+    final errors = _formKey.currentState!.validateGranularly();
+    if (errors.isNotEmpty) {
+      if (!_showErrors) setState(() => _showErrors = true);
+      final first = errors.first;
+      final field = first.widget;
+      if (field is TextFormField) _fieldFocus[field.controller]?.requestFocus();
+      // Сначала Flutter прокручивает к каретке. Затем показываем всё
+      // поле вместе с подсказкой под ним, в том числе при крупном шрифте.
+      await WidgetsBinding.instance.endOfFrame;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !first.mounted || !first.hasError) return;
+      await Scrollable.ensureVisible(
+        first.context,
+        alignment: 0.35,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+      return;
+    }
     setState(() => _saving = true);
     try {
       final service = ref.read(locationServiceProvider);
@@ -653,11 +676,14 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
       ),
       body: Form(
         key: _formKey,
+        autovalidateMode: _showErrors ? AutovalidateMode.always : AutovalidateMode.disabled,
         child: Center(
           child: IosAdaptiveBody(
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-              children: [
+              // Form проверяет только смонтированные поля. Все разделы
+              // короткой формы нужны и при сохранении из верхней панели.
+              children: [Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (widget.locationName != null) _buildHouseBadge(cs),
             if (premiseTitle != null)
               Text(premiseTitle, style: Theme.of(context).textTheme.titleMedium),
@@ -850,6 +876,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
             _header('Площади и проживающие'),
             _card([
               _field(_area, 'Общая площадь',
+                  required: gisAccountAreaError(null, _accountType) != null,
+                  stackOnNarrow: true,
                   validator: (v) => gisAccountAreaError(v, _accountType),
                   icon: Icons.square_foot, iconColor: Colors.blue,
                   suffix: 'м²', number: true),
@@ -1021,7 +1049,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               _hint(_isEditing
                   ? 'Нет права на изменение лицевых счетов'
                   : 'Нет права на создание лицевых счетов'),
-          ],
+              ])],
             ),
           ),
         ),
@@ -1088,19 +1116,28 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
       'Приостановлен' => _readableOrange(context),
       _ => placeholderColor,
     };
+    Future<void> pickStatus() async {
+      final picked = await _pickOne(
+        title: 'Статус счёта',
+        current: _status ?? '',
+        emptyLabel: 'Не указан',
+        options: [for (final s in _statuses) _Option(s, s)],
+      );
+      if (!mounted || picked == null) return;
+      setState(() => _status = picked.isEmpty ? null : picked);
+      _conflictCtrl?.markDirty('status');
+    }
+
+    if (MediaQuery.sizeOf(context).width < 380 ||
+        MediaQuery.textScalerOf(context).scale(14) >= 18) {
+      return _buildValueRow(
+        Icons.toggle_on_outlined, Colors.amber, 'Статус', _status ?? 'Не указан',
+        isEmpty: _status == null,
+        onTap: pickStatus,
+      );
+    }
     return InkWell(
-      onTap: () async {
-        final picked = await _pickOne(
-          title: 'Статус счёта',
-          current: _status ?? '',
-          emptyLabel: 'Не указан',
-          options: [for (final s in _statuses) _Option(s, s)],
-        );
-        if (picked != null) {
-          setState(() => _status = picked.isEmpty ? null : picked);
-          _conflictCtrl?.markDirty('status');
-        }
-      },
+      onTap: pickStatus,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
@@ -2043,6 +2080,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     );
     final inputField = TextFormField(
       controller: controller,
+      focusNode: _fieldFocus.putIfAbsent(controller, FocusNode.new),
       maxLines: maxLines,
       textAlign: stacked ? TextAlign.left : TextAlign.right,
       keyboardType: number
@@ -2063,6 +2101,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
             ? const EdgeInsets.symmetric(horizontal: 12, vertical: 11)
             : const EdgeInsets.symmetric(vertical: 10),
         border: stacked ? null : InputBorder.none,
+        errorMaxLines: 5,
         errorStyle: const TextStyle(fontSize: 12, height: 1.25),
       ),
       onChanged: (_) {
