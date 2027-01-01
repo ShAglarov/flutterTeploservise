@@ -83,6 +83,7 @@ class _Api extends FinanceApi {
   final List<_Json> pages = [];
   final List<_Json> overviewFilters = [];
   Completer<void>? holdNextPage;
+  Completer<void>? holdOverview;
   int? failure;
   int total = 1;
   _Json entry = _entry;
@@ -107,6 +108,10 @@ class _Api extends FinanceApi {
     switch (path) {
       case '/journal/overview':
         overviewFilters.add({...?query});
+        if (holdOverview case final wait?) {
+          holdOverview = null;
+          await wait.future;
+        }
         return {
           'organization_name': 'УК Заря',
           'today': '2026-03-05',
@@ -1055,6 +1060,61 @@ void main() {
   }
 
   group('Обновления финансового журнала', () {
+    for (final width in [393.0, 1100.0]) {
+      testWidgets('Позиция кассы при обновлении обзора на ширине $width', (
+        tester,
+      ) async {
+        final sync = JournalTestSync();
+        final api = _Api();
+        List<_Json> accounts(int cents) => [
+          for (int i = 1; i <= 7; i++)
+            {
+              ..._account,
+              'name': 'Касса $i',
+              'id': i,
+              'balance_cents': cents + i,
+            },
+        ];
+        api.overview = {'accounts': accounts(200000)};
+        await _show(
+          tester,
+          const OverviewScreen(),
+          api,
+          width: width,
+          sync: sync,
+        );
+        final target = find.text('Касса 5');
+        await tester.scrollUntilVisible(
+          target,
+          160,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await Scrollable.ensureVisible(tester.element(target), alignment: .6);
+        await tester.pumpAndSettle();
+        final start = tester.getCenter(target);
+        final reply = api.holdOverview = Completer<void>();
+        sync.changed();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(api.holdOverview, isNull);
+        expect(api.overviewFilters, hasLength(2));
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        final during = tester.getCenter(target);
+        api.overview = {'accounts': accounts(200100)};
+        reply.complete();
+        await tester.pumpAndSettle();
+        expect(find.text(formatMoney(200105)), findsWidgets);
+        expect(api.overviewFilters, hasLength(2));
+        expect(
+          during,
+          start,
+          reason: 'При ожидании платежа счёт должен остаться под пальцем',
+        );
+        expect(tester.getCenter(target), start);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+      });
+    }
+
     testWidgets(
       'Обзор сохраняет выбранный в календаре период и получает новые итоги',
       (tester) async {

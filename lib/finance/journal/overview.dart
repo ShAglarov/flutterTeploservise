@@ -67,6 +67,17 @@ class _OverviewState extends _ReadState<_Overview> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Доходы и расходы'),
+        // Добавление строки перед уже прокрученными элементами меняет
+        // их индексы. Держим индикатор вне списка даже во время ожидания.
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(4),
+          child: SizedBox(
+            height: 4,
+            child: loading && data != null
+                ? const LinearProgressIndicator()
+                : null,
+          ),
+        ),
         actions: [
           ?createButton(),
           refreshButton(),
@@ -293,7 +304,6 @@ class _OverviewState extends _ReadState<_Overview> {
     ];
     return [
       FinanceSyncBar(api: api, keys: readKeys),
-      if (loading) const LinearProgressIndicator(),
       if (error != null) _Failure(error!, refresh),
       Wrap(
         spacing: 10,
