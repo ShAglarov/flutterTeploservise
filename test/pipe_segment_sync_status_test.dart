@@ -8,6 +8,48 @@ import 'package:teploservice_flutter/providers/network_editor_controller.dart';
 import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_sheet.dart';
 
 void main() {
+  testWidgets(
+    'Статус участка занимает отдельную строку только на узком экране',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(800, 600);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: PipeSegmentSheet(
+                segment: PipeSegmentModel(
+                  localUuid: 'draft',
+                  startNodeLocalUuid: 'start',
+                  endNodeLocalUuid: 'end',
+                  coordinates: [LatLng(42.98, 47.5), LatLng(42.981, 47.501)],
+                  calculatedLengthM: 110,
+                ),
+                canWrite: true,
+                isNewSegment: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      Rect length() => t.getRect(find.textContaining('Трасса: '));
+      Rect status() => t.getRect(find.text('Не сохранён'));
+      expect(status().left, greaterThan(length().right));
+      expect(
+        status().center.dy,
+        inInclusiveRange(length().top, length().bottom),
+      );
+
+      t.view.physicalSize = const Size(390, 844);
+      await t.pumpAndSettle();
+      expect(status().top, greaterThanOrEqualTo(length().bottom));
+      expect(status().right, lessThanOrEqualTo(390));
+      expect(t.takeException(), isNull);
+    },
+  );
+
   for (final offline in [false, true]) {
     final mode = offline ? 'без связи' : 'онлайн';
     testWidgets(

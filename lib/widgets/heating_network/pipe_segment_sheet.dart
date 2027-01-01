@@ -1200,23 +1200,31 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          Text(
-                            'Трасса: ${PipeSegmentModel.formatLengthMeters(effLen)} м'
-                            '${previewModel.isManualLength ? ' (вруч.)' : ''}'
-                            ' • $_pipeCount-тр: ${PipeSegmentModel.formatLengthMeters(singlePipeLen)} м'
-                            '${age != null ? ' • Возраст: $age л.' : ''}',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                          if (syncLabel != null)
-                            Text(
-                              syncLabel,
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                color: switch (widget.segment.syncStatus) {
-                                  'failed' || 'conflict' => theme.colorScheme.error,
-                                  _ => theme.colorScheme.primary,
-                                },
+                          // В неподвижной шапке занимаем ещё одну строку только
+                          // когда статус не умещается рядом с длиной трассы.
+                          Wrap(
+                            spacing: 12,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                'Трасса: ${PipeSegmentModel.formatLengthMeters(effLen)} м'
+                                '${previewModel.isManualLength ? ' (вруч.)' : ''}'
+                                ' • $_pipeCount-тр: ${PipeSegmentModel.formatLengthMeters(singlePipeLen)} м'
+                                '${age != null ? ' • Возраст: $age л.' : ''}',
+                                style: theme.textTheme.bodySmall,
                               ),
-                            ),
+                              if (syncLabel != null)
+                                Text(
+                                  syncLabel,
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color: switch (widget.segment.syncStatus) {
+                                      'failed' || 'conflict' => theme.colorScheme.error,
+                                      _ => theme.colorScheme.primary,
+                                    },
+                                  ),
+                                ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
