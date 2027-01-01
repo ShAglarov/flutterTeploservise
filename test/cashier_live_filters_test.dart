@@ -33,6 +33,7 @@ void main() {
   late bool assigned;
   late bool second;
   late bool removed;
+  late bool missingHeader;
   Completer<void>? blocked;
   String? delayed;
   int reads(String path) => requests.where((r) => r.path == path).length;
@@ -93,7 +94,7 @@ void main() {
   }
 
   Future<void> start(WidgetTester t, Widget page) async {
-    assigned = second = removed = false;
+    assigned = second = removed = missingHeader = false;
     requests = [];
     blocked = null;
     delayed = null;
@@ -131,9 +132,10 @@ void main() {
                 data: data,
                 statusCode: 200,
                 headers: Headers.fromMap({
-                  CashierAttribution.header: [
-                    CashierAttribution.signature(req.queryParameters),
-                  ],
+                  if (!missingHeader)
+                    CashierAttribution.header: [
+                      CashierAttribution.signature(req.queryParameters),
+                    ],
                 }),
               ),
             );
@@ -196,6 +198,33 @@ void main() {
       'entity_type': 'cashier_operation',
       'action_type': 'reload',
     }),
+  );
+
+  testWidgets(
+    'ПД поясняют неподтверждённый фильтр, ручной повтор сохраняет оба условия',
+    (t) async {
+      await start(t, const PaymentDocumentsScreen());
+      final before = reads(_pd);
+      missingHeader = true;
+      await select(t);
+      await tick(t);
+      expect(reads(_pd), before + 1);
+      expect(
+        find.text(
+          'Сервер не подтвердил фильтр по кассе или кассиру. Обновите список.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Операция отменена'), findsNothing);
+      expect(find.textContaining('30,30', findRichText: true), findsNothing);
+      missingHeader = false;
+      await tap(t, find.text('Повторить'));
+      final query = requests.lastWhere((r) => r.path == _pd).queryParameters;
+      expect(query['cashier_id'], 8);
+      expect(query['cash_account_id'], 11);
+      expect(reads(_pd), before + 2);
+      expect(find.textContaining('30,30', findRichText: true), findsWidgets);
+    },
   );
 
   for (final (label, page, path) in <(String, Widget, String)>[

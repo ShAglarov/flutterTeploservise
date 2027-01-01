@@ -60,9 +60,7 @@ class CashierAttribution {
 
   static void verify(Map query, String? actual) {
     if (filtered(query) && signature(query) != actual) {
-      throw StateError(
-        'Сервер не подтвердил фильтр кассовых оплат. Обновите отчёт.',
-      );
+      throw CashierFilterMismatch();
     }
   }
 
@@ -106,4 +104,15 @@ class CashierAttribution {
     }
     return registerLabel(row);
   }
+}
+
+/// No operator, account, query or response data may appear in this message.
+final class CashierFilterMismatch extends StateError {
+  CashierFilterMismatch()
+    : super(
+        'Сервер не подтвердил фильтр по кассе или кассиру. Обновите список.',
+      );
+
+  @override
+  String toString() => message;
 }

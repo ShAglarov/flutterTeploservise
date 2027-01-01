@@ -191,6 +191,7 @@ String formatPaymentExportError(Object error) {
     case DioExceptionType.connectionError:
       return 'Нет связи с сервером. Проверьте подключение к интернету.';
     case DioExceptionType.cancel:
+      if (error.error is CashierFilterMismatch) return ErrorMessageMapper.map(error);
       return 'Экспорт отменён.';
     case DioExceptionType.unknown:
     case DioExceptionType.badResponse:

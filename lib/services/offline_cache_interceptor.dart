@@ -282,18 +282,27 @@ class OfflineCacheInterceptor extends Interceptor {
       return;
     }
     final payment = options.extra[_paymentKey] as _PaymentRead?;
-    if (options.method == 'GET' && path.startsWith('/payment-documents') &&
-        (response.statusCode ?? 0) == 200 && CashierAttribution.filtered(options.queryParameters) &&
-        response.headers.value(CashierAttribution.header) != CashierAttribution.signature(options.queryParameters)) {
-      if (payment != null) _finishPayment(payment);
-      // A server predating cashier filters may silently return the full list.
+    if (payment != null && !_canDeliver(payment, options)) {
+      _finishPayment(payment);
       throw _denied(options);
     }
-    if (payment != null) {
-      if (!_canDeliver(payment, options)) {
-        _finishPayment(payment);
-        throw _denied(options);
+    if (options.method == 'GET' && path.startsWith('/payment-documents') &&
+        response.statusCode == 200 && CashierAttribution.filtered(options.queryParameters)) {
+      final values = response.headers[CashierAttribution.header];
+      // Never display or cache an unconfirmed selection, even if the server
+      // returned a successful status. This is not a network retry or a logout.
+      try {
+        CashierAttribution.verify(options.queryParameters, values?.singleOrNull);
+      } on CashierFilterMismatch catch (mismatch) {
+        if (payment != null) _finishPayment(payment);
+        final error = DioException.requestCancelled(
+          requestOptions: options, reason: mismatch, stackTrace: StackTrace.current,
+        );
+        error.stringBuilder = (_) => mismatch.message;
+        throw error;
       }
+    }
+    if (payment != null) {
       if (response.statusCode == 200 && response.extra[offlineCacheExtraKey] != true &&
           options.extra[offlineNoStoreExtraKey] != true && options.extra[deferSnapshotSaveKey] != true &&
           response.data is Map && (payment.path.endsWith('/statistics') || response.data['items'] is List)) {

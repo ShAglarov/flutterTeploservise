@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../models/cashier_attribution.dart';
 import '../services/request_trace.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart'
@@ -100,6 +101,9 @@ class ErrorMessageMapper {
       case DioExceptionType.badCertificate:
         return secureConnectionError;
       case DioExceptionType.cancel:
+        if (err.error case final CashierFilterMismatch error) {
+          return error.message;
+        }
         return 'Операция отменена';
       case DioExceptionType.unknown:
         final inner = err.error;
