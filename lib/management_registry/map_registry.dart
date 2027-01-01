@@ -346,6 +346,13 @@ const _collection = 'registry_map_v1';
 /// A family isolates even the previous AsyncValue while a new login is loading.
 final _stream = StreamProvider.autoDispose
     .family<RegistryMapSnapshot?, OfflineIdentity>((ref, identity) async* {
+      // An async generator can start after a session change removed its listener.
+      bool current() =>
+          ref.mounted &&
+          ref.read(offlineIdentityProvider) == identity &&
+          ref.read(currentOrganizationProvider) == identity.org &&
+          readsRegistryMap(ref.read(permissionStateProvider));
+      if (!current()) return;
       final cache = ref.watch(offlineCacheStoreProvider);
       final offline = ref.watch(isOfflineProvider);
       final service = ref.watch(registryServiceProvider);
@@ -366,8 +373,12 @@ final _stream = StreamProvider.autoDispose
       // follow-up, and cannot overwrite a newer response with an older one.
       final wake = StreamController<void>();
       bool pending = false;
+      Timer? retry;
+      bool retriedUnavailable = false;
       void refresh() {
         if (pending || !ref.mounted) return;
+        retry?.cancel();
+        retry = null;
         pending = true;
         wake.add(null);
       }
@@ -398,6 +409,7 @@ final _stream = StreamProvider.autoDispose
       );
       ref.onDispose(() {
         timer.cancel();
+        retry?.cancel();
         events.cancel();
         wake.close();
       });
@@ -411,6 +423,7 @@ final _stream = StreamProvider.autoDispose
             (query) => service.get('/changes', query: query, token: token),
           );
           if (!ref.mounted) return;
+          retriedUnavailable = false;
           if (result['unchanged'] == true && saved != null) {
             yield RegistryMapSnapshot(saved);
           } else {
@@ -433,6 +446,18 @@ final _stream = StreamProvider.autoDispose
               await cache.deleteRecord(_collection, id);
             } catch (_) {}
           } else {
+            // RegistryService disables transport retries. After a temporary
+            // outage retry one complete read from the last published cursor.
+            // A live event supersedes this retry and uses the same queue.
+            if (error.response?.statusCode == 503 &&
+                !pending &&
+                !retriedUnavailable &&
+                error.response?.headers['retry-after'] == null) {
+              retriedUnavailable = true;
+              retry = Timer(const Duration(seconds: 2), () {
+                if (!token.isCancelled && current()) refresh();
+              });
+            }
             yield saved == null
                 ? null
                 : RegistryMapSnapshot(saved, cached: true);

@@ -100,8 +100,23 @@ class QueueAuthorization {
   }
 
   Future<bool> _verify(int generation) async {
+    // Обе очереди ждут один и тот же допуск. Если зависла проверка
+    // профиля, освобождаем и ожидающих whenIdle. Уже отправленные
+    // изменения не прерываем и без нового допуска не повторяем.
+    final cancelled = Completer<bool>();
+    void cancel() {
+      if (!cancelled.isCompleted) cancelled.complete(false);
+    }
+
+    final subscription = _gate.modeChanges.listen((_) {
+      if (!_gate.isGenerationCurrent(generation)) cancel();
+    }, onDone: cancel);
     try {
-      if (await _refresh() &&
+      final allowed = await Future.any<bool>([
+        _refresh(),
+        cancelled.future,
+      ]).timeout(const Duration(seconds: 45), onTimeout: () => false);
+      if (allowed &&
           _gate.isGenerationCurrent(generation) &&
           _isCurrent() &&
           _verified()) {
@@ -110,6 +125,8 @@ class QueueAuthorization {
       }
     } catch (error) {
       logDebug('Отправка отложена до проверки доступа: ${error.runtimeType}');
+    } finally {
+      unawaited(subscription.cancel());
     }
     return false;
   }

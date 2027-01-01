@@ -254,6 +254,102 @@ void main() {
     },
   );
 
+  for (final scenario in [
+    'новый снимок',
+    'кэш',
+    'повторный 503',
+    'событие',
+    'отзыв',
+    'смена организации',
+    '403',
+  ]) {
+    testWidgets('Восстановление карты после временной ошибки · $scenario', (
+      tester,
+    ) async {
+      final cache = _Store();
+      final cold = scenario == 'новый снимок';
+      if (!cold) cache.saved['org4'] = _response('missing');
+      final fake = FakeAdapter();
+      final bus = RealtimeEventBus();
+      const root = '/api/v1/management-registry';
+      fake.on(
+        'GET',
+        '$root/version',
+        (_) => const FakeReply(200, {'revision': 2}),
+      );
+      final cursors = <String?>[];
+      fake.on('GET', '$root/changes', (request) {
+        cursors.add(request.queryParameters['since'] as String?);
+        if (scenario == '403') return const FakeReply(403);
+        if (cursors.length == 1 || scenario == 'повторный 503') {
+          return const FakeReply(503);
+        }
+        return FakeReply(200, _response('match'));
+      });
+      final container = ProviderContainer(
+        overrides: [
+          dioProvider.overrideWithValue(fakeDio(fake)),
+          realtimeEventBusProvider.overrideWithValue(bus),
+          isOfflineProvider.overrideWithValue(false),
+          offlineCacheStoreProvider.overrideWithValue(cache),
+          offlineIdentityProvider.overrideWith(_Identity.new),
+          permissionStateProvider.overrideWith(_Permissions.new),
+        ],
+      );
+      container.read(currentOrganizationProvider.notifier).set(4);
+      final sub = container.listen(registryMapProvider, (_, _) {});
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final since = cold ? null : 'missing';
+      expect(cursors, [since]);
+      if (scenario == '403' || cold) {
+        expect(sub.read(), isNull);
+        expect(cache.saved, isEmpty);
+      } else {
+        expect(sub.read()?.cached, isTrue);
+        expect(cache.saved['org4']?['cursor'], 'missing');
+      }
+
+      if (scenario == 'отзыв') {
+        (container.read(permissionStateProvider.notifier) as _Permissions)
+            .revoke();
+        await tester.pump();
+      } else if (scenario == 'смена организации') {
+        (container.read(offlineIdentityProvider.notifier) as _Identity)
+            .switchTenant();
+        await tester.pump();
+      } else if (scenario == 'событие') {
+        bus.publish(
+          RealtimeDomainEvent.fromActionMap({
+            'entity_type': 'system',
+            'action_type': 'reload',
+          }),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(cursors, [since, since]);
+      }
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(seconds: 30));
+      if (const {'отзыв', 'смена организации', '403'}.contains(scenario)) {
+        expect(cursors, [since]);
+        expect(sub.read(), isNull);
+      } else {
+        expect(cursors, [since, since]);
+        final stillUnavailable = scenario == 'повторный 503';
+        expect(sub.read()?.cached, stillUnavailable);
+        expect(
+          cache.saved['org4']?['cursor'],
+          stillUnavailable ? 'missing' : 'match',
+        );
+      }
+      sub.close();
+      container.dispose();
+      bus.dispose();
+      await tester.pump();
+    });
+  }
+
   testWidgets(
     'Офлайн виден последний снимок без кнопок записи и сетевых обращений',
     (tester) async {

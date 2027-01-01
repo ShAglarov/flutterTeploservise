@@ -12,7 +12,8 @@ bool get _nativeMac => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 /// - держатся на экране 3 секунды ([defaultDuration]) по умолчанию, а при явной
 ///   длительности в [SnackBar.duration] (до 12 с) уважают её и не обрезают
 ///   длинные сообщения;
-/// - при включённом дикторе текст и действие доступны до явного закрытия;
+/// - при доступной навигации дают больше времени на чтение статуса, а
+///   уведомления с действием остаются до явного выбора;
 /// - обычные сообщения заменяются, а уведомления с действием видны по очереди,
 /// - не растягиваются на всю ширину экрана (компактная ширина до 400 px по центру),
 ///   не перекрывают кнопки по бокам;
@@ -45,6 +46,7 @@ typedef _NoticeController =
 class _Notice implements _NoticeController {
   _Notice(this.bar, this._cancel);
   final SnackBar bar;
+  bool get requiresChoice => bar.action != null || bar.persist;
   final void Function(_Notice) _cancel;
   final _reason = Completer<SnackBarClosedReason>();
   @override
@@ -69,6 +71,7 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
 
   static const Duration _flutterDefaultDuration = Duration(milliseconds: 4000);
   static const Duration _maxExplicitDuration = Duration(seconds: 12);
+  static const Duration _accessibleStatusDuration = Duration(seconds: 10);
 
   // В очереди ScaffoldMessenger находится только текущее уведомление.
   // Остальные ждут здесь, чтобы замена обычного сообщения сохраняла действия.
@@ -81,8 +84,8 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
     AnimationStyle? snackBarAnimationStyle,
   }) {
     final notice = _Notice(snackBar, _cancel);
-    if (_active?.bar.action != null) {
-      if (snackBar.action != null) {
+    if (_active?.requiresChoice == true) {
+      if (notice.requiresChoice) {
         _actions.add(notice);
       } else {
         _latest?.complete(SnackBarClosedReason.remove);
@@ -183,9 +186,16 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
       displayDuration = baseDuration;
     }
 
+    // У обычной плашки свой короткий таймер. При включении доступной
+    // навигации он останавливается, даже если статус уже на экране.
+    // Тогда срок отсчитывает общий ScaffoldMessenger. Переход на другой
+    // экран не должен продлевать устаревающий статус синхронизации.
+    final shellDuration = displayDuration < _accessibleStatusDuration
+        ? _accessibleStatusDuration
+        : displayDuration;
     final totalShellDuration =
         _enterDuration +
-        displayDuration +
+        shellDuration +
         _exitDuration +
         const Duration(milliseconds: 200);
 
@@ -203,7 +213,7 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
       duration: totalShellDuration,
       // На Mac решение принимает таймер самого уведомления после ответа
       // AppKit. Второй таймер Scaffold не должен сработать раньше него.
-      persist: hasAction || accessibleNavigation || _nativeMac,
+      persist: hasAction || snackBar.persist || _nativeMac,
       onVisible: snackBar.onVisible,
       content: _SlideDownToastBody(
         content: snackBar.content,
@@ -211,7 +221,7 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
         elevation: snackBar.elevation,
         shape: snackBar.shape,
         action: snackBar.action,
-        accessibleNavigation: accessibleNavigation,
+        manualClose: accessibleNavigation || (!hasAction && snackBar.persist),
         showCloseIcon: snackBar.showCloseIcon,
         closeIconColor: snackBar.closeIconColor,
         enterDuration: _enterDuration,
@@ -230,7 +240,7 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
 class _SlideDownToastBody extends StatefulWidget {
   const _SlideDownToastBody({
     required this.content,
-    required this.accessibleNavigation,
+    required this.manualClose,
     required this.enterDuration,
     required this.displayDuration,
     required this.exitDuration,
@@ -249,7 +259,7 @@ class _SlideDownToastBody extends StatefulWidget {
   final SnackBarAction? action;
   final bool? showCloseIcon;
   final Color? closeIconColor;
-  final bool accessibleNavigation;
+  final bool manualClose;
   final Duration enterDuration;
   final Duration displayDuration;
   final Duration exitDuration;
@@ -272,7 +282,7 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
   void didChangeDependencies() {
     super.didChangeDependencies();
     // Диктор могли включить, когда уже начался отсчёт.
-    if (MediaQuery.accessibleNavigationOf(context) || widget.accessibleNavigation) {
+    if (MediaQuery.accessibleNavigationOf(context) || widget.manualClose) {
       _manualClose = true;
       _hideTimer?.cancel();
     }

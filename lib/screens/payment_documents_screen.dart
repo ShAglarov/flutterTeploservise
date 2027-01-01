@@ -4501,11 +4501,19 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       periodDate = DateTime(now.year, now.month, 1);
     }
 
-    // With no documents yet, the new document may target any active house.
-    final houses = _locations;
     String? selectedName = _selectedLocationName;
-    final paged = houses.isEmpty || houses.length >= DocumentHouseOptions.pageSize ||
-        (selectedLocId != null && !houses.any((h) => h['id'] == selectedLocId));
+    String? accountsError;
+    const accessChanged = 'Доступ изменился. Документ не создан.';
+
+    bool canCreate() =>
+        _readerActive &&
+        identical(dio, ref.read(dioProvider)) &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead) &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate);
+
+    bool canReadDirectory() =>
+        _readerActive &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead);
 
     var initialLoad = selectedLocId != null && widget.accountId == null;
     var accountRequest = 0;
@@ -4514,24 +4522,45 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final request = ++accountRequest;
       setDlg(() {
         loadingAccounts = true;
+        accountsError = null;
         accounts = [];
         selectedAccountId = null;
       });
+      final list = <Map<String, dynamic>>[];
+      String? failure;
       try {
-        final r = await dio.get('/accounts/', queryParameters: {'location_id': locId, 'limit': 1000});
-        if (!ctx.mounted || request != accountRequest) return;
-        final list = (r.data is List ? r.data as List : const [])
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        setDlg(() {
-          accounts = list;
-          loadingAccounts = false;
-        });
-      } catch (_) {
-        if (!ctx.mounted || request != accountRequest) return;
-        setDlg(() => loadingAccounts = false);
+        final ids = <int>{};
+        const pageSize = 1000;
+        while (canCreate()) {
+          final response = await dio.get('/accounts/', queryParameters: {
+            'location_id': locId,
+            'off_balance': 'exclude',
+            'limit': pageSize,
+            'skip': list.length,
+          });
+          if (!ctx.mounted || request != accountRequest) return;
+          if (!canCreate()) break;
+          final rows = response.data;
+          if (rows is! List) throw const FormatException();
+          for (final row in rows) {
+            if (row is! Map || row['id'] is! int || !ids.add(row['id'] as int) ||
+                (row['location_id'] != null && row['location_id'] != locId) ||
+                row['is_off_balance'] == true) {
+              throw const FormatException();
+            }
+            list.add(Map<String, dynamic>.from(row));
+          }
+          if (rows.length < pageSize) break;
+        }
+      } catch (e) {
+        failure = 'Не удалось загрузить лицевые счета. ${ErrorMessageMapper.map(e)}';
       }
+      if (!ctx.mounted || request != accountRequest) return;
+      setDlg(() {
+        loadingAccounts = false;
+        accountsError = canCreate() ? failure : accessChanged;
+        if (accountsError == null) accounts = list;
+      });
     }
 
     await showDialog<void>(
@@ -4562,53 +4591,58 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         subtitle: widget.fio == null ? null : Text(widget.fio!),
                       )
                     else ...[
-                      if (paged)
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.home_rounded),
-                          label: Text(selectedName ?? 'Выберите дом'),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          key: const Key('create_document_house'),
+                          icon: const Icon(Icons.search_rounded),
+                          label: Text(
+                            selectedName ?? 'Выберите дом',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                           onPressed: saving ? null : () async {
-                            if (!ctx.mounted) return;
-                            final house = await (houses.isEmpty
+                            if (!ctx.mounted || !canCreate()) return;
+                            // В фильтре ПД отсутствуют дома без документов. Сам
+                            // справочник требует отдельного права на чтение.
+                            final directory = canReadDirectory();
+                            final house = await (directory
                                 ? pickActiveHouse(ctx)
-                                : pickDocumentHouse(ctx, dio, houses, selectedId: selectedLocId));
-                            if (!ctx.mounted || house == null) return;
+                                : pickDocumentHouse(ctx, dio, _locations, selectedId: selectedLocId));
+                            if (!ctx.mounted || house == null || !canCreate() ||
+                                (directory && !canReadDirectory())) {
+                              return;
+                            }
                             final id = house['id'] as int;
+                            if (id == selectedLocId && selectedAccountId != null) return;
                             setDlg(() {
                               selectedLocId = id;
                               selectedName = house['name']?.toString();
                             });
-                            loadHouseAccounts(ctx, id, setDlg);
+                            await loadHouseAccounts(ctx, id, setDlg);
                           },
-                        )
-                      else
-                        DropdownButtonFormField<int>(
-                        initialValue: selectedLocId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Дом',
-                          isDense: true,
                         ),
-                        items: houses
-                            .map((h) => DropdownMenuItem<int>(
-                                  value: h['id'] as int,
-                                  child: Text(h['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
-                                ))
-                            .toList(),
-                        onChanged: saving ? null : (v) {
-                          if (v != null) {
-                            setDlg(() => selectedLocId = v);
-                            loadHouseAccounts(ctx, v, setDlg);
-                          }
-                        },
                       ),
+                      if (!canReadDirectory())
+                        const Text('Для выбора дома без документов нужен доступ к справочнику домов.'),
                       const SizedBox(height: 12),
                       if (loadingAccounts)
                         const Padding(
                           padding: EdgeInsets.all(8),
                           child: LinearProgressIndicator(),
                         )
-                      else
+                      else if (accountsError != null) ...[
+                        Text(accountsError!, style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+                        TextButton.icon(
+                          onPressed: () => loadHouseAccounts(ctx, selectedLocId!, setDlg),
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('Повторить'),
+                        ),
+                      ] else if (selectedLocId != null && accounts.isEmpty)
+                        const Text('В этом доме нет доступных лицевых счетов. Выберите другой дом или добавьте лицевой счёт.')
+                      else if (accounts.isNotEmpty)
                         DropdownButtonFormField<int>(
+                          key: ValueKey(selectedLocId),
                           initialValue: selectedAccountId,
                           isExpanded: true,
                           decoration: const InputDecoration(
@@ -4663,11 +4697,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     ? null
                     : () async {
                         if (saving || selectedAccountId == null || loadingAccounts) return;
-                        if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate) ||
-                            !identical(dio, ref.read(dioProvider))) {
+                        if (!canCreate()) {
                           Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                            content: Text('Доступ изменился. Документ не создан.'),
+                            content: Text(accessChanged),
                           ));
                           return;
                         }
@@ -4722,6 +4755,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                             );
                             return;
                           }
+                          _loadLocations();
+                          _loadPeriods();
                           _loadDocuments();
                           if (createdId != null) {
                             await Navigator.push(

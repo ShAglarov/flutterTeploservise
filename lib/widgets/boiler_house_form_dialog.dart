@@ -510,8 +510,13 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
   }
 
   Future<void> _save() async {
-    if (_isSaving || _pending != null || !_checkAccess() || !_formKey.currentState!.validate()) return;
+    if (_isSaving || _pending != null || !_checkAccess()) return;
+    if (!_formKey.currentState!.validate()) {
+      Scrollable.ensureVisible(_formKey.currentContext!);
+      return;
+    }
 
+    final name = _addressController.text.trim();
     final isOffline = ref.read(isOfflineProvider);
     final canWrite = ref.read(writeAccessProvider);
 
@@ -566,7 +571,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           dynamic result;
           if (isEditing) {
             final update = BoilerHouseUpdate(
-              address: _addressController.text,
+              address: name,
               latitude: parsedLat,
               longitude: parsedLng,
               siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
@@ -583,7 +588,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           } else {
             final boilerHouse = BoilerHouseCreate(
               boilerHouseUUID: uuid,
-              address: _addressController.text,
+              address: name,
               latitude: parsedLat,
               longitude: parsedLng,
               siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
@@ -627,7 +632,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
       if (saveOffline) {
         // OFFLINE MODE: сохраняем в PendingChangesQueue
         final payload = <String, dynamic>{
-          'name': _addressController.text,
+          'name': name,
           'latitude': parsedLat,
           'longitude': parsedLng,
           'site_number': _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
@@ -654,7 +659,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           await syncRepo.upsertBoilerHouses([
             BoilerHouseResponse(
               id: bh.id,
-              address: _addressController.text,
+              address: name,
               latitude: parsedLat,
               longitude: parsedLng,
               siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
@@ -741,7 +746,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
                     child: IosGlassCard(
                       child: Column(
                         children: [
-                          _buildRow('Название', controller: _addressController, hint: 'Напр.: Котельная №1'),
+                          _buildRow(
+                            'Название',
+                            controller: _addressController,
+                            hint: 'Напр.: Котельная №1',
+                            validator: (value) => (value ?? '').trim().isEmpty
+                                ? 'Укажите название котельной'
+                                : null,
+                          ),
                           _buildDivider(),
                           _buildRow('Широта', controller: _latController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
                           _buildDivider(),
@@ -947,6 +959,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
     TextEditingController? controller,
     String? hint,
     TextInputType? keyboardType,
+    FormFieldValidator<String>? validator,
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -963,11 +976,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
             flex: 3,
             child: TextFormField(
               controller: controller,
+              validator: validator,
+              autovalidateMode: validator == null ? null : AutovalidateMode.onUserInteraction,
               keyboardType: keyboardType,
               textAlign: TextAlign.right,
               style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16, fontWeight: FontWeight.w500),
               decoration: InputDecoration(
                 hintText: hint,
+                errorMaxLines: 3,
                 hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(77)),
                 isDense: true,
                 contentPadding: EdgeInsets.zero,

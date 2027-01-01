@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,12 +7,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_sync.dart';
+import 'package:teploservice_flutter/finance/finance_vault.dart';
+import 'package:teploservice_flutter/finance/finance_vault_memory.dart';
 import 'package:teploservice_flutter/finance/receipts/payment_sources.dart';
 import 'package:teploservice_flutter/finance/receipts/screens.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
 typedef _Json = Map<String, dynamic>;
+
+class _ShiftVault extends VaultStore implements FinanceVault {
+  _ShiftVault() : super(UniqueKey().toString());
+}
 
 const _account = {
   'id': 42,
@@ -140,6 +148,7 @@ class _Api extends FinanceApi {
   bool reportOnly = false;
   bool loseReply = false;
   bool failRead = false;
+  Future<void> Function()? beforeList;
   List<_Json> reviewers = [
     {'id': 6, 'name': 'Бухгалтер'},
   ];
@@ -147,6 +156,7 @@ class _Api extends FinanceApi {
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     reads.add(path);
+    if (path == '/receipts/shifts') await beforeList?.call();
     if (failRead) throw StateError('read failed');
     if (query != null) queryParams = query;
     return switch (path) {
@@ -251,7 +261,7 @@ OfflineOutboxDb _local(int id, String json, {int organization = 1}) =>
 
 Future<void> _show(
   WidgetTester tester,
-  _Api api, {
+  FinanceApi api, {
   List<OfflineOutboxDb> queue = const [],
   List<String> permissions = const [
     'finance.cashier',
@@ -830,6 +840,150 @@ void main() {
 
   bool canSend(WidgetTester tester) =>
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed != null;
+
+  testWidgets(
+    'Назад после открытия смены не показывает ошибку устаревшего списка',
+    (tester) async {
+      final server = _Api(shift: null);
+      final vault = _ShiftVault();
+      final opening = Completer<void>();
+      final oldList = Completer<void>();
+      final onReturn = Completer<void>();
+      var saving = false;
+      var outdated = 0;
+      var returning = false;
+      var checks = 0;
+      final api = FinanceApi(
+        Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (r, handler) async {
+                final path = r.path.substring('/finance'.length);
+                dynamic data;
+                if (path == '/changes') {
+                  data = {'revision': 'one', 'changed': false};
+                } else if (r.method == 'POST') {
+                  saving = true;
+                  await opening.future;
+                  data = await server.post(path, r.data);
+                } else {
+                  data = await server.get(path);
+                  if (path == '/receipts/shifts') {
+                    if (saving && !opening.isCompleted) {
+                      outdated++;
+                      await oldList.future;
+                    } else if (returning) {
+                      checks++;
+                      await onReturn.future;
+                    }
+                  }
+                }
+                handler.resolve(
+                  Response(requestOptions: r, statusCode: 200, data: data),
+                );
+              },
+            ),
+          ),
+      )..enableOffline(vault, org: 1, offline: false, checkRights: () async {});
+      addTearDown(vault.clear);
+      addTearDown(api.close);
+      await _show(tester, api);
+      await _tap(tester, 'Касса № 2');
+      await _tap(tester, 'Открыть смену');
+      await _tap(tester, 'Подтвердить');
+      expect(saving, isTrue);
+      // Список начал читать старую версию до завершения POST.
+      financeSyncFor(api)!.changed();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(outdated, 1);
+      opening.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Смена № 13'), findsOneWidget);
+      oldList.complete();
+      await tester.pumpAndSettle();
+
+      returning = true;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(checks, 1);
+      expect(find.text('Данные изменились. Обновите страницу.'), findsNothing);
+      expect(find.text('Проверить результат'), findsNothing);
+      onReturn.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Касса № 2 · № 13'), findsOneWidget);
+      expect(server.writes.single.$1, '/receipts/shifts');
+      api.close();
+    },
+  );
+
+  for (final change in ['отзыв прав', 'офлайн', 'другая организация']) {
+    testWidgets('Смена версии списка и $change исключают повторный GET', (
+      tester,
+    ) async {
+      final api = _Api();
+      final sync = bind(api);
+      await _show(tester, api);
+      final blocked = Completer<void>();
+      api.beforeList = () async {
+        await blocked.future;
+        throw const FinanceReadInvalidated();
+      };
+      sync.changed();
+      await tester.pump();
+      expect(api.reads, hasLength(2));
+      switch (change) {
+        case 'отзыв прав':
+          sync.revoke();
+        case 'офлайн':
+          sync.offline = true;
+        case 'другая организация':
+          await _show(tester, _Api(shift: null));
+      }
+      blocked.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Касса № 2 · № 13'), findsNothing);
+      expect(api.reads, hasLength(2));
+      expect(api.writes, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Второе изменение списка требует ручного чтения без цикла', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = bind(api);
+    await _show(tester, api);
+    api.beforeList = () async => throw const FinanceReadInvalidated();
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(api.reads, hasLength(3));
+    expect(find.text('Данные изменились. Обновите страницу.'), findsOneWidget);
+    expect(find.text('Касса № 2 · № 13'), findsNothing);
+    api.beforeList = null;
+    await _tap(tester, 'Проверить результат');
+    expect(api.reads, hasLength(4));
+    expect(find.text('Касса № 2 · № 13'), findsOneWidget);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets('Список смен не повторяет отказ в доступе', (tester) async {
+    final api = _Api();
+    final sync = bind(api);
+    await _show(tester, api);
+    final request = RequestOptions(path: '/receipts/shifts');
+    api.beforeList = () async => throw DioException.badResponse(
+      statusCode: 403,
+      requestOptions: request,
+      response: Response(requestOptions: request, statusCode: 403),
+    );
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(api.reads, hasLength(2));
+    expect(find.textContaining('Недостаточно прав'), findsOneWidget);
+    expect(find.text('Касса № 2 · № 13'), findsNothing);
+    expect(api.writes, isEmpty);
+  });
 
   testWidgets('Сохранённая карточка не снимает известную паузу кассы', (
     tester,
