@@ -48,10 +48,12 @@ class _Fixture {
   });
   late final ProviderContainer scope;
   String label = 'Учебный-11';
+  String stamp = '2027-01-01T10:00:00.123456Z';
 
   Map<String, dynamic> get meter => {
     'id': 11,
     'serial_number': label,
+    'updated_at': stamp,
     'status': 'active',
     'meter_kind': 'individual',
     'resources': [
@@ -372,6 +374,130 @@ void main() {
       }
       await f.settle(t);
       expect(f.api.calls, hasLength(before));
+    });
+  }
+
+  for (final status in [401, 403, 503]) {
+    testWidgets('ИПУ. Ответ реестра $status при возвращении связи', (t) async {
+      final f = _Fixture();
+      await f.start(t, const MetersScreen());
+      final before = f.label;
+      f.api.on(
+        'GET',
+        '/api/v1/meters/',
+        (_) => FakeReply(status, {'detail': 'Доступ ограничен'}),
+      );
+      await f.recover(t);
+      expect(f.calls('/meters/'), 2);
+      expect(
+        find.textContaining(before),
+        status == 503 ? findsWidgets : findsNothing,
+      );
+      f.get(
+        '/meters/',
+        () => {
+          'items': [f.meter],
+          'total': 1,
+        },
+      );
+      await f.recover(t);
+      expect(find.textContaining(f.label), findsWidgets);
+      expect(f.calls('/meters/'), 3);
+    });
+  }
+  for (final list in [false, true]) {
+    testWidgets(
+      'ИПУ. Скрываем прибор список=$list сразу после отзыва, после возврата читаем один раз',
+      (t) async {
+        final f = _Fixture();
+        final path = list ? "/meters/" : "/meters/11";
+        await f.start(
+          t,
+          list ? const MetersScreen() : const MeterDetailScreen(meterId: 11),
+        );
+        expect(find.textContaining(f.label), findsWidgets);
+        f.rights.change({});
+        await t.pumpAndSettle();
+        expect(find.textContaining(f.label), findsNothing);
+        f.socket.reconnect.add(null);
+        await f.settle(t);
+        expect(f.calls(path), 1);
+        expect(f.calls('/action-logs/'), 0);
+        f.label = 'Учебный-22';
+        f.rights.change({PermissionKey.meterRead});
+        await t.pumpAndSettle();
+        expect(find.textContaining(f.label), findsWidgets);
+        expect(f.calls(path), 2);
+        expect(f.calls('/action-logs/'), 0);
+      },
+    );
+  }
+  testWidgets('ИПУ. Без версии не удаляем даже с полными правами', (t) async {
+    final f = _Fixture()..stamp = '';
+    await f.start(t, const MeterDetailScreen(meterId: 11));
+    f.rights.change({PermissionKey.meterRead, PermissionKey.meterWrite});
+    await t.pumpAndSettle();
+    final remove = find.widgetWithText(TextButton, 'Удалить');
+    await t.ensureVisible(remove);
+    await t.tap(remove);
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.textContaining('проверить версию'), findsWidgets);
+    expect(f.api.requests.where((r) => r.method != 'GET'), isEmpty);
+  });
+  for (final change in [
+    'отзыв записи',
+    'смена сессии',
+    'новая версия',
+    'конфликт сервера',
+    'успех',
+  ]) {
+    testWidgets('ИПУ. Удаление после подтверждения — $change', (t) async {
+      final f = _Fixture();
+      await f.start(t, const MeterDetailScreen(meterId: 11));
+      f.rights.change({PermissionKey.meterRead, PermissionKey.meterWrite});
+      await t.pumpAndSettle();
+      f.api.on('DELETE', '/api/v1/meters/11', (_) {
+        if (change == 'конфликт сервера') {
+          f.label = 'Паспорт после правки';
+          return const FakeReply(409, {'code': 'conflict'});
+        }
+        return const FakeReply(200, {'id': 11, 'status': 'deleted'});
+      });
+      final remove = find.widgetWithText(TextButton, 'Удалить');
+      await t.ensureVisible(remove);
+      await t.tap(remove);
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      if (change == 'отзыв записи') {
+        f.rights.change({PermissionKey.meterRead});
+      } else if (change == 'смена сессии') {
+        f.scope.read(_session.notifier).change();
+      } else if (change == 'новая версия') {
+        f.stamp = '2027-01-01T10:01:00Z';
+        await f.recover(t);
+      }
+      await t.pumpAndSettle();
+      if (change == 'смена сессии' || change == 'отзыв записи') {
+        expect(find.byType(AlertDialog), findsNothing);
+      }
+      final confirm = find.widgetWithText(FilledButton, 'Удалить');
+      if (confirm.evaluate().isNotEmpty) await t.tap(confirm);
+      await t.pumpAndSettle();
+      final writes = f.api.requests.where((r) => r.method != 'GET').toList();
+      if (change == 'конфликт сервера') {
+        expect(writes.single.method, 'DELETE');
+        expect(f.calls('/meters/11'), 2);
+        expect(find.textContaining('Паспорт после правки'), findsWidgets);
+      } else if (change != 'успех') {
+        expect(writes, isEmpty);
+        expect(find.byType(AlertDialog), findsNothing);
+      } else {
+        expect(writes.single.method, 'DELETE');
+        expect(writes.single.headers['If-Unmodified-Since'], f.stamp);
+        expect(writes.single.headers['Idempotency-Key'], isNotEmpty);
+        expect(find.textContaining(f.label), findsNothing);
+      }
     });
   }
 }

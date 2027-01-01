@@ -16,6 +16,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../database/offline_identity.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/meter_providers.dart';
@@ -23,6 +24,7 @@ import '../../services/list_revalidation.dart';
 import '../../services/meter_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../services/permission_service.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/network_errors.dart';
 import '../../utils/offset_page.dart';
@@ -82,6 +84,23 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   int _loadSeq = 0;
   bool _refreshing = false;
 
+  void _accessChanged() {
+    if (recoveryAccess) {
+      ref.invalidate(meterStatsProvider);
+      _load(reset: true);
+      return;
+    }
+    ++_loadSeq;
+    _listRead?.cancel();
+    _searchDebounce?.cancel();
+    setState(() {
+      _page = const OffsetPage<MeterModel>();
+      _selectedIds.clear();
+      _selectionMode = false;
+      _loading = _loadingMore = _refreshing = false;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -97,8 +116,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       }
     });
 
-    _load(reset: true);
-
     subscribeRecovery(
       canRead: (rights) => rights.hasPermission(PermissionKey.meterRead),
       refresh: () {
@@ -108,10 +125,17 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         }
       },
     );
+    ref.listenManual(tenantSessionProvider, (_, _) => _accessChanged());
+    ref.listenManual(offlineIdentityProvider, (_, _) => _accessChanged());
+    ref.listenManual(permissionStateProvider.select(
+      (rights) => rights.hasPermission(PermissionKey.meterRead),
+    ), (_, _) => _accessChanged());
+    _load(reset: true);
     subscribeRealtime(
       const {'meter', 'meter_value', 'meter_settings', 'meter_gis_batch', 'saved_location', 'account'},
       readsFromServer: true,
       onEvents: (events) {
+        if (!recoveryAccess) return;
         final onlyMeterEvents = !_refreshing && events.isNotEmpty &&
             events.every((e) => e.entityType == 'meter' && !e.isBulkReload);
         if (onlyMeterEvents && _tabController.index < 2) {
@@ -192,6 +216,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   }
 
   Future<void> _load({bool reset = false, bool silent = false, bool recovery = false}) async {
+    if (!recoveryAccess) return;
     if (!reset && (_refreshing || _loading || _loadingMore || !_page.canLoadMore)) {
       return;
     }
@@ -199,7 +224,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     // Перечитывание нескольких страниц после события должно быть цельным.
     final refresh = _listRead = reset && !silent ? ListRevalidation() : null;
     final seq = ++_loadSeq;
-    bool current() => mounted && seq == _loadSeq && (!recovery || recoveryAllowed);
+    bool current() => recoveryAccess && seq == _loadSeq && (!recovery || recoveryAllowed);
     _refreshing = true;
     final target = _page.nextOffset;
     final offset = reset ? 0 : _page.nextOffset;
@@ -271,13 +296,20 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       });
     } catch (e) {
       if (!current()) return;
+      final error = extractMeterError(e);
       setState(() {
         _loading = false;
         _loadingMore = false;
-        if (!reset && isNetworkError(e)) {
+        // Отказ в доступе отменяет прежнюю выборку даже при фоновом чтении.
+        if (error.statusCode == 401 || error.statusCode == 403) {
+          _page = const OffsetPage<MeterModel>();
+          _selectedIds.clear();
+          _selectionMode = false;
+          _error = error.message;
+        } else if (!reset && isNetworkError(e)) {
           _pageUnavailable = true;
         } else if (!silent || _items.isEmpty) {
-          _error = extractMeterError(e).message;
+          _error = error.message;
         }
       });
     } finally {
@@ -345,6 +377,12 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (!recoveryAccess) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Приборы учёта')),
+        body: const Center(child: Text('Нет доступа к приборам учёта')),
+      );
+    }
     final stats = ref.watch(meterStatsProvider).value ?? const MeterStatsModel();
     final perms = ref.watch(permissionStateProvider);
     final canWrite = perms.hasPermission(PermissionKey.meterWrite);

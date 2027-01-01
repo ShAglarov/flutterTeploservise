@@ -37,6 +37,7 @@ class _CashierPermissions extends PermissionStateNotifier {
       PermissionKey.accountRead: true,
       PermissionKey.meterRead: true,
       PermissionKey.meterReadings: true,
+      PermissionKey.actionLogRead: true,
       PermissionKey.accountCreate: true,
     },
   );
