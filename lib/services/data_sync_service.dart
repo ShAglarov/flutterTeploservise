@@ -1163,14 +1163,18 @@ class DataSyncService {
   bool _canStartServerReads(Set<String> scopes) {
     if (_unverifiedChange || scopes.any(const {
       'system', 'all', 'user_permission', 'user', 'user_location', 'organization', 'session_event',
-    }.contains)) return false;
+    }.contains)) {
+      return false;
+    }
     // The paged house list reads the authenticated server, never the map
     // snapshot. An unrelated Drift writer must not hold its first GET.
     final houses = scopes.contains('saved_location') &&
         scopes.every(const {'saved_location', 'action_log'}.contains);
     if (!houses && !scopes.any(const {
       'payment_document', 'account', 'cashier_operation', 'cashier_shift',
-    }.contains)) return false;
+    }.contains)) {
+      return false;
+    }
     // Background replay must not start a connectivity monitor to send a hint.
     if (!_ref.exists(isOfflineProvider) || _ref.read(isOfflineProvider)) return false;
     final rights = _ref.read(permissionStateProvider);
