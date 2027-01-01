@@ -13,6 +13,8 @@ import '../services/location_service.dart';
 import '../services/offline_cache_interceptor.dart' show offlineBypassExtraKey;
 import '../services/permission_service.dart';
 import '../services/realtime_service.dart';
+import '../services/request_priority.dart';
+import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
@@ -27,6 +29,12 @@ import 'account_details_screen.dart';
 import 'cashier_detail_screen.dart';
 import '../utils/directory_search.dart';
 import '../utils/house_row_search.dart';
+
+// Returning a house cannot be deferred. A network interface alone does not
+// confirm that this archive can be changed on the server.
+final _canManageArchiveProvider = Provider.autoDispose((ref) =>
+    ref.watch(canManageHouseProvider) &&
+    ref.watch(serverReachabilityProvider) != ServerReachability.reconnecting);
 
 /// Отдельный раздел «Снятые с баланса».
 ///
@@ -88,13 +96,14 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   String? _selectedLocationName;
   late final _entryScope = ref.read(houseSessionProvider);
   bool get _canManage => mounted && _entryScope == ref.read(houseSessionProvider) &&
-      ref.read(canManageHouseProvider);
+      ref.read(_canManageArchiveProvider);
   bool get _canAssign => _canManage && ref.read(currentOrganizationFunctionProvider).hasRso &&
       ref.read(permissionStateProvider).hasPermission(PermissionKey.boilerHouseRead);
 
   final TextEditingController _searchCtrl = TextEditingController();
   Timer? _searchDebounce;
   Timer? _recovery;
+  bool _waitingForServer = false;
   StreamSubscription<void>? _reconnect;
 
   @override
@@ -107,12 +116,15 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     ref.listenManual(isOfflineProvider, (previous, offline) {
       if (previous == true && !offline) _scheduleRecovery();
     });
+    ref.listenManual(serverReachabilityProvider, (_, next) {
+      if (_waitingForServer && next == ServerReachability.reachable) _scheduleRecovery();
+    });
     _reconnect = ref.read(realtimeServiceProvider).onReconnect.listen((_) => _scheduleRecovery());
     subscribeRealtime(
       const {'saved_location', 'account', 'payment_document', 'cashier_operation'},
       readsFromServer: true,
       onEvents: (_) {
-        if (_recovery?.isActive != true) _loadAll(silent: true);
+        if (!_waitingForServer && _recovery?.isActive != true) _loadAll(silent: true);
       },
     );
   }
@@ -122,7 +134,14 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   void _scheduleRecovery() {
     if (!mounted || _recovery?.isActive == true) return;
     _recovery = Timer(const Duration(milliseconds: 150), () {
+      _waitingForServer = false;
       if (!_canReadArchive || ref.read(isOfflineProvider)) return;
+      // The interface can return before the server. A failed silent GET
+      // leaves the old rows on screen, with no guaranteed later WS event.
+      if (ref.read(serverReachabilityProvider) == ServerReachability.reconnecting) {
+        _waitingForServer = true;
+        return;
+      }
       _loadAll(silent: true, fresh: true);
     });
   }
@@ -167,7 +186,9 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/locations/off-balance/summary', options: _readOptions(fresh));
+      Future<Response<dynamic>> read() => dio.get('/locations/off-balance/summary', options: _readOptions(fresh));
+      // Claim the turn before Dio writes this response to the shared cache.
+      final resp = silent ? await ref.read(requestPriorityProvider).runLive(read) : await read();
       if (fresh && !_canReadArchive) return;
       final data = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
       final rawHouses = (data['houses'] as List?) ?? const [];
@@ -651,7 +672,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         : Color.lerp(orange, Colors.black, 0.36)!;
     final perms = ref.watch(permissionStateProvider);
     final canManage = _entryScope == ref.watch(houseSessionProvider) &&
-        ref.watch(canManageHouseProvider);
+        ref.watch(_canManageArchiveProvider);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final canAssign = canManage && perms.hasPermission(PermissionKey.boilerHouseRead);
 
