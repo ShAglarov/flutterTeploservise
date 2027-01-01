@@ -343,6 +343,11 @@ class _DeskState extends State<_Desk>
                             : () => _edit('record', {
                                 ...account,
                                 'entry_id': item['id'],
+                                'entry_source': item['source'],
+                                'entry_day': report['day'],
+                                'entry_series': (item['delta_cents'] as int) > 0
+                                    ? 'ПКО'
+                                    : 'РКО',
                                 'amount_cents': (item['delta_cents'] as int)
                                     .abs(),
                               }),

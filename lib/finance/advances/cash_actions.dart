@@ -105,16 +105,24 @@ class _CashFormState extends State<_CashForm> with AdvanceEditor<_CashForm> {
   }
 
   Future<void> _scan() async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      message = null;
-    });
+    if (busy || uncertain) return;
+    setState(() => busy = true);
     try {
       final id = await scope.upload('cash');
-      if (mounted && id != null) setState(() => file = id);
+      if (mounted && id != null && id != file) {
+        setState(() {
+          file = id;
+          message = null;
+        });
+      }
     } catch (e) {
-      if (mounted) setState(() => message = _error(e));
+      if (mounted) {
+        setState(() {
+          message = file == null
+              ? _error(e)
+              : '${_error(e)} Выбрана прежняя копия.';
+        });
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -333,6 +341,16 @@ class _CashFormState extends State<_CashForm> with AdvanceEditor<_CashForm> {
                       Text(
                         '${row['series']} № ${row['number']} · ${_date(row['date'])}',
                       ),
+                    if (verb == 'record') ...[
+                      Text(
+                        '${row['entry_series']} · движение № ${row['entry_id']} · ${_date(row['entry_day'])}',
+                      ),
+                      ReceiptHint(
+                        row['entry_source'] == 'transfer'
+                            ? 'При передаче остатка между кассами приложите ПКО и РКО отдельными файлами. После регистрации заменить копию нельзя.'
+                            : 'Сверьте номер и сумму. После регистрации заменить копию нельзя.',
+                      ),
+                    ],
                     if (row['basis'] != null) Text(row['basis']),
                     if (row['amount_cents'] != null)
                       _Line(
@@ -468,8 +486,14 @@ class _CashFormState extends State<_CashForm> with AdvanceEditor<_CashForm> {
                     if (['execute', 'attach', 'record'].contains(verb))
                       _Button(
                         Icons.attach_file,
-                        file == null ? 'Приложить копию' : 'Копия приложена',
-                        busy || uncertain || file != null ? null : _scan,
+                        file == null
+                            ? 'Приложить копию'
+                            : verb == 'record' && !uncertain
+                            ? 'Копия приложена · заменить'
+                            : 'Копия приложена',
+                        busy || uncertain || file != null && verb != 'record'
+                            ? null
+                            : _scan,
                       ),
                     if (busy) const LinearProgressIndicator(),
                     if (message != null)
