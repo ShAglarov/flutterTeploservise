@@ -1119,6 +1119,17 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     final singlePipeLen = previewModel.singlePipeLengthM;
     final age = previewModel.ageYears();
     final readOnly = !widget.canWrite;
+    // У черновика уже стоит pending до первой записи в локальную очередь.
+    // Статус участка не определяет доступность сети.
+    final syncLabel = switch (widget.segment.syncStatus) {
+      'failed' => 'Ошибка отправки',
+      'conflict' => 'Конфликт изменений',
+      _ when widget.isNewSegment => 'Не сохранён',
+      'pending' => 'Ожидает отправки',
+      'syncing' => 'Отправляется',
+      'synced' => null,
+      _ => 'Не синхронизирован',
+    };
 
     return DraggableScrollableSheet(
       initialChildSize: 0.78,
@@ -1196,14 +1207,19 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                             '${age != null ? ' • Возраст: $age л.' : ''}',
                             style: theme.textTheme.bodySmall,
                           ),
+                          if (syncLabel != null)
+                            Text(
+                              syncLabel,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: switch (widget.segment.syncStatus) {
+                                  'failed' || 'conflict' => theme.colorScheme.error,
+                                  _ => theme.colorScheme.primary,
+                                },
+                              ),
+                            ),
                         ],
                       ),
                     ),
-                    if (widget.segment.isPendingSync)
-                      const Chip(
-                        label: Text('Офлайн', style: TextStyle(fontSize: 11)),
-                        visualDensity: VisualDensity.compact,
-                      ),
                   ],
                 ),
               ),
