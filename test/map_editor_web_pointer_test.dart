@@ -17,6 +17,7 @@ void main() {
       const origin = LatLng(42.98, 47.5);
       const mapKey = Key('map');
       const centerKey = Key('editor_pick_map_center');
+      const browseKey = Key('map_pick_center');
       const markerKey = Key('marker');
       const drawing = NetworkEditorState(
         isActive: true,
@@ -98,12 +99,17 @@ void main() {
       }
 
       await mode(const NetworkEditorState());
-      expect(tappable(mapKey), isTrue);
+      checkMapActions();
+      expect(tappable(mapKey), isFalse);
       await activate(mapKey);
+      expect(taps, isEmpty);
+      expect(tappable(browseKey), isTrue);
+      await activate(browseKey);
       expect(taps, [const Offset(400, 300)]);
       taps.clear();
 
       await mode(drawing);
+      expect(find.byKey(browseKey), findsNothing);
       checkMapActions();
       expect(tappable(mapKey), isFalse);
       await activate(mapKey);
@@ -136,11 +142,13 @@ void main() {
       expect(taps.length, 4);
 
       await mode(drawing.copyWith(isBuildingContourClosed: true));
-      expect(tappable(mapKey), isTrue);
+      checkMapActions();
+      expect(tappable(mapKey), isFalse);
       expect(find.byKey(centerKey), findsNothing);
 
       await mode(drawing.copyWith(aimMode: AimInputMode.centerCrosshair));
-      expect(tappable(mapKey), isTrue);
+      checkMapActions();
+      expect(tappable(mapKey), isFalse);
       expect(find.byKey(centerKey), findsNothing);
       for (final tool in [
         NetworkEditorTool.drawBoilerBuilding,
@@ -153,9 +161,12 @@ void main() {
         expect(tappable(mapKey), isFalse);
       }
       await mode(const NetworkEditorState());
-      expect(tappable(mapKey), isTrue);
+      checkMapActions();
+      expect(tappable(mapKey), isFalse);
       expect(find.byKey(centerKey), findsNothing);
       await activate(mapKey);
+      expect(taps.length, 4);
+      await activate(browseKey);
       expect(taps.length, 5);
       expect(taps.last, const Offset(400, 300));
     },

@@ -324,7 +324,10 @@ class MapScreenState extends ConsumerState<MapScreen>
     return Object.hash(
       data.networkNodes.length,
       data.pipeSegments.length,
-      Object.hashAll(data.networkNodes.map((n) => Object.hash(n.localUuid, n.latLng, n.nodeType, n.updatedAt, n.valves.length, n.hasClosedValves, n.syncStatus))),
+      Object.hashAll(data.networkNodes.map((n) => Object.hash(
+        n.localUuid, n.backendId, n.boilerHouseId, n.isDeleted, n.name, n.latLng,
+        n.nodeType, n.updatedAt, n.valves.length, n.hasClosedValves, n.syncStatus,
+      ))),
       Object.hashAll(data.pipeSegments.map((s) => Object.hash(s.localUuid, s.updatedAt, s.contour, s.dnSupplyMm, s.material, s.insulationType, s.layingMethod, s.manualLengthM, s.isDraft, s.syncStatus, s.coordinates.length, s.startNodeLocalUuid, s.endNodeLocalUuid, s.calculatedLengthM, s.coordinates.firstOrNull, s.coordinates.lastOrNull))),
       Object.hashAll(data.emergencySegmentIds),
       Object.hashAll(data.emergencyNodeIds),
@@ -1597,7 +1600,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    if (!canReadNetwork || visibleSegs.isEmpty) {
+    if (!canReadNetwork || !ref.read(mapShowPipesProvider) || visibleSegs.isEmpty) {
       if (_hoveredSegmentUuid != null ||
           _hoveredBoilerHouseId != null ||
           _hoveredHouseId != null) {
@@ -2403,6 +2406,22 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
+  bool _canActivateMapNode(NetworkNodeModel node) {
+    if (!_sameHouseSession) return false;
+    final editor = ref.read(networkEditorProvider);
+    if (!mapAllowsObjectSelection(editor) ||
+        (!editor.isActive && !ref.read(mapShowPipesProvider))) {
+      return false;
+    }
+    return isCurrentMapNode(
+      node,
+      liveNodes: ref.read(mapDataProvider).networkNodes,
+      filterBoilerHouseId: _selectedBoilerHouse?.id,
+      canReadNetwork: ref.read(currentOrganizationFunctionProvider).hasRso &&
+          ref.read(permissionStateProvider).hasPermission(PermissionKey.heatingNetworkRead),
+    );
+  }
+
   void _onMapTap(TapPosition tapPosition, LatLng latLng) {
     if (_isMenuOpen) {
       _closeMenu();
@@ -2606,7 +2625,9 @@ class MapScreenState extends ConsumerState<MapScreen>
     final hitBoiler = hit?.boilerHouse;
     final hitHouse = hit?.house;
 
-    if (canReadNetwork && (data.pipeSegments.isNotEmpty || data.networkNodes.isNotEmpty)) {
+    if (canReadNetwork &&
+        (editorState.isActive || ref.read(mapShowPipesProvider)) &&
+        (data.pipeSegments.isNotEmpty || data.networkNodes.isNotEmpty)) {
       final visibleNodes = _selectedBoilerHouse == null
           ? data.networkNodes
           : data.networkNodes
@@ -3766,9 +3787,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                     hoveredBoilerHouseId: _hoveredBoilerHouseId,
                     hoveredBoilerNodeUuids: hoveredBoilerNodeUuids,
                     emergencyNodeIds: mapVisualData.emergencyNodeIds,
-                    onNodeTap: (node) => _selectNetworkHit(
-                      NetworkHitCandidate.node(distancePx: 0, node: node),
-                    ),
+                    canActivateOnMap: kIsWeb ? _canActivateMapNode : null,
                   );
                 } else {
                   _cachedNetworkPolylines = const [];
@@ -3812,9 +3831,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                       hoveredBoilerHouseId: _hoveredBoilerHouseId,
                       hoveredBoilerNodeUuids: hoveredBoilerNodeUuids,
                       emergencyNodeIds: mapVisualData.emergencyNodeIds,
-                      onNodeTap: (node) => _selectNetworkHit(
-                        NetworkHitCandidate.node(distancePx: 0, node: node),
-                      ),
+                      canActivateOnMap: kIsWeb ? _canActivateMapNode : null,
                     );
                   }
                 }
@@ -4050,14 +4067,10 @@ class MapScreenState extends ConsumerState<MapScreen>
                           ),
                         if ((ref.watch(mapShowPipesProvider) || editorState.isActive) &&
                             _cachedNetworkNodeMarkers.isNotEmpty)
-                          IgnorePointer(
-                            // Выбор узла проходит через общий hit-test карты:
-                            // жест скрытого маркера не должен перехватывать фасад.
-                            ignoring: true,
-                            child: MarkerLayer(
-                              markers: _cachedNetworkNodeMarkers,
-                              rotate: true,
-                            ),
+                          HeatingNetworkNodeLayer(
+                            markers: _cachedNetworkNodeMarkers,
+                            selectionEnabled: mapAllowsObjectSelection(editorState),
+                            web: kIsWeb,
                           ),
                         if (canReadNetwork && _showTemporaryRepairs && _currentMapZoom >= 13.0)
                           IgnorePointer(

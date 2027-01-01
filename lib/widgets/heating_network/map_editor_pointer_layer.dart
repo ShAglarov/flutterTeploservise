@@ -5,15 +5,23 @@ import 'package:flutter_map/flutter_map.dart';
 
 import '../../providers/network_editor_controller.dart';
 
-/// Keep this layer mounted directly under FlutterMap on Web so leaving the
-/// editor restores the original map gestures without remounting the map.
+/// Only the normal picker and the editor's direct selection tool may route
+/// an action by name to the same callback that also handles construction.
+bool mapAllowsObjectSelection(NetworkEditorState editor) =>
+    !editor.isActive ||
+    (editor.tool == NetworkEditorTool.idle &&
+        editor.aimMode == AimInputMode.directTap &&
+        !editor.isSaving);
+
+/// Web: the map itself must never be a viewport-sized accessible button.
+/// Pass real pointer events to FlutterMap and provide explicit centre actions.
 class MapEditorPointerLayer extends StatelessWidget {
   const MapEditorPointerLayer({super.key, required this.editor});
 
   final NetworkEditorState editor;
 
-  static final _all = SemanticsAction.values.toSet();
-  static final _positioned = _all.difference({SemanticsAction.tap});
+  static final _positioned = SemanticsAction.values.toSet()
+    ..remove(SemanticsAction.tap);
 
   bool get _placingPoint =>
       editor.isActive &&
@@ -34,8 +42,10 @@ class MapEditorPointerLayer extends StatelessWidget {
         // Marker detectors, drag/zoom and the editor controls remain independent.
         context
             .findAncestorStateOfType<RawGestureDetectorState>()
-            ?.replaceSemanticsActions(placing ? _positioned : _all);
-        if (!placing || onTap == null) return const SizedBox.shrink();
+            ?.replaceSemanticsActions(_positioned);
+        if ((!placing && !mapAllowsObjectSelection(editor)) || onTap == null) {
+          return const SizedBox.shrink();
+        }
 
         // Give keyboard and screen-reader users an explicit, focusable action
         // instead of the implicit tap at the centre of the entire viewport.
@@ -44,9 +54,17 @@ class MapEditorPointerLayer extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.only(left: 12),
             child: IconButton.filledTonal(
-              key: const ValueKey('editor_pick_map_center'),
-              tooltip: 'Выбрать точку в центре карты',
-              icon: const Icon(Icons.add_location_alt_outlined),
+              key: placing
+                  ? const ValueKey('editor_pick_map_center')
+                  : const ValueKey('map_pick_center'),
+              tooltip: placing
+                  ? 'Выбрать точку в центре карты'
+                  : 'Выбрать объект в центре карты',
+              icon: Icon(
+                placing
+                    ? Icons.add_location_alt_outlined
+                    : Icons.center_focus_strong_outlined,
+              ),
               onPressed: editor.isSaving
                   ? null
                   : () {
