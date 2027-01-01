@@ -106,6 +106,44 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   Timer? _remoteBannerTimer;
   final _panelRevision = ValueNotifier<int>(0);
   ModalRoute<dynamic>? _paymentSheet;
+  final _notices = <VoidCallback>{};
+
+  // The sheet pops on success but the action belongs to the underlying
+  // document. A queued notice may only be closed while it is at the front.
+  void _showOperationNotice(SnackBar Function(VoidCallback?) buildNotice) {
+    if (!_canRead) return;
+    final messenger = ScaffoldMessenger.of(context);
+    var visible = false;
+    var expired = false;
+    var closed = false;
+    late final ScaffoldFeatureController<SnackBar, SnackBarClosedReason> controller;
+
+    void expire() {
+      expired = true;
+      if (!visible || closed) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (messenger.mounted && !closed) controller.close();
+      });
+    }
+
+    controller = messenger.showSnackBar(buildNotice(() {
+      visible = true;
+      if (expired) expire();
+    }));
+    _notices.add(expire);
+    controller.closed.then((_) {
+      closed = true;
+      _notices.remove(expire);
+    });
+  }
+
+  void _closeOperationNotices() {
+    for (final expire in _notices) {
+      expire();
+    }
+    _notices.clear();
+  }
+
   int _detailsRequest = 0;
   int _historyRequest = 0;
   bool _needHistory = false;
@@ -126,6 +164,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   void _markDeleted() {
+    _closeOperationNotices();
     if (_deletedRemotely) return;
     _remoteBannerTimer?.cancel();
     setState(() {
@@ -277,7 +316,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   @override
+  void didUpdateWidget(covariant CashierDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.docId != oldWidget.docId) _closeOperationNotices();
+  }
+
+  @override
   void dispose() {
+    _closeOperationNotices();
     _panelRevision.dispose();
     _remoteBannerTimer?.cancel();
     _outboxSyncSub?.close();
@@ -309,6 +355,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
 
   void _clearOnAccessLoss() {
+    _closeOperationNotices();
     ++_detailsRequest;
     ++_historyRequest;
     _remoteBannerTimer?.cancel();
@@ -855,6 +902,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                               isDocumentDeleted: _deletedRemotely,
                               refreshRequired: _refreshRequired || outbox.needsCheck,
                               retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
+                              showOperationNotice: _showOperationNotice,
                               onOperationSuccess: _refreshAfterSuccess,
                               onConflictReload: _refreshAfterOperation,
                               onOpenReceipt: _openReceiptDialog,
@@ -1305,7 +1353,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                       size: 15, color: AppTheme.accent(context)),
                   const SizedBox(width: 4),
                   Text(
-                    'Обновлено',
+                    _refreshFailed
+                        ? 'Нет свежих данных'
+                        : _refreshRequired ? 'Проверяем…' : 'Обновлено',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -1929,6 +1979,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   isDocumentDeleted: _deletedRemotely,
                   refreshRequired: _refreshRequired || outbox.needsCheck,
                   retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
+                  showOperationNotice: _showOperationNotice,
                   onOperationSuccess: _refreshAfterSuccess,
                   onConflictReload: _refreshAfterOperation,
                   onOpenReceipt: _openReceiptDialog,
