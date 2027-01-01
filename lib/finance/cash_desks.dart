@@ -424,9 +424,7 @@ class _CashDesksState extends ConsumerState<CashDesksScreen>
                     : 'На начало',
                 desk['opening_cents'],
               ),
-            amount('Наличные поступления', desk['income_cents']),
-            if (desk['refund_income_cents'] != 0)
-              amount('Возврат поступлений', desk['refund_income_cents']),
+            ...cashIncomeLines(desk),
             amount('Расходы', desk['expense_cents']),
             if (desk['refund_expense_cents'] != 0)
               amount('Возврат расходов', desk['refund_expense_cents']),
@@ -453,6 +451,7 @@ class _CashDesksState extends ConsumerState<CashDesksScreen>
               ...bankLines(desk),
               amount(
                 'Все поступления кассы за вычетом возвратов',
+                // Gross credits minus reversals already include signed corrections.
                 (desk['income_cents'] as int) -
                     (desk['refund_income_cents'] as int) +
                     (desk['bank_income_cents'] as int) -
@@ -502,6 +501,25 @@ class _CashDesksState extends ConsumerState<CashDesksScreen>
           'В разделе «Кассы и счета» укажите аппарат и ответственных. Перед приёмом наличных откройте смену. Для объединения закройте смены и переведите весь остаток из одной кассы в другую.',
         ),
       accounts,
+    ];
+  }
+
+  List<Widget> cashIncomeLines(_Row desk) {
+    // Older servers and saved snapshots combine cancellations with refunds.
+    final split = desk['cash_movements'] as _Row?;
+    final cash = split ?? desk;
+    final correction = cash['correction_cents'] as int? ?? 0;
+    return [
+      amount(
+        split == null ? 'Поступления и восстановления' : 'Наличные поступления',
+        cash['income_cents'],
+      ),
+      if (correction != 0) amount('Исправления без выдачи', correction),
+      if (cash['refund_income_cents'] != 0)
+        amount(
+          split == null ? 'Возвраты и отмены' : 'Возврат поступлений',
+          cash['refund_income_cents'],
+        ),
     ];
   }
 
