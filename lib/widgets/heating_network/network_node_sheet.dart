@@ -767,7 +767,8 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
     return _source.copyWith(
       updatedAt: _conflictCtrl?.baseVersion,
       nodeType: _nodeType,
-      name: _nameCtrl.text.trim().isEmpty ? _source.name : _nameCtrl.text.trim(),
+      name: _nameCtrl.text.trim(),
+      clearName: _nameCtrl.text.trim().isEmpty,
       condition: _condition,
       valves: _valves,
       equipment: equip,

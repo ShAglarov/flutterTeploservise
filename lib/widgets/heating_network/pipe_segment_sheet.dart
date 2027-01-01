@@ -1070,7 +1070,8 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
 
     return _source.copyWith(
       updatedAt: _conflictCtrl?.baseVersion,
-      name: _nameCtrl.text.trim().isEmpty ? _source.name : _nameCtrl.text.trim(),
+      name: _nameCtrl.text.trim(),
+      clearName: _nameCtrl.text.trim().isEmpty,
       manualLengthM: manualLen,
       clearManualLength: manualLen == null,
       networkRole: _role,
