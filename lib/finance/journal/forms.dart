@@ -663,6 +663,12 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                             children: [
                               for (final item in content)
                                 Padding(
+                                  // При обновлении кассы строка остатка может
+                                  // исчезнуть. Сохраняем поле вместе с фокусом
+                                  // и выделением при смене его места в Column.
+                                  key: item.key == null
+                                      ? null
+                                      : ValueKey(item.key),
                                   padding: const EdgeInsets.only(bottom: 16),
                                   child: item,
                                 ),
