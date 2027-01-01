@@ -155,6 +155,7 @@ class MapScreenState extends ConsumerState<MapScreen>
 
   /// Локальный фильтр «Только с инцидентами» внутри списка домов выбранной котельной
   bool _onlyHousesWithIncidents = false;
+  ({int id, int? previewCount, Future<void> done})? _boilerRefresh;
 
   /// Currently tapped item for the info popup
   dynamic _tappedItem; // BoilerHouseResponse or SavedLocationResponse
@@ -6914,6 +6915,7 @@ class MapScreenState extends ConsumerState<MapScreen>
           sliver: PagedHouseList(
             key: ValueKey((ref.watch(houseSessionProvider), rights.hasPermission(PermissionKey.scopeAllObjects))),
             keepRowsDuringRefresh: rights.hasPermission(PermissionKey.scopeAllObjects),
+            onBoilerRefresh: _trackBoilerRefresh,
             boilerHouseId: hasRso ? _selectedBoilerHouse?.id : null,
             houseKind: kind,
             query: query,
@@ -7987,6 +7989,17 @@ class MapScreenState extends ConsumerState<MapScreen>
   // --------------------------------------------------------------------------
   // Selected Boiler House Glass Header
   // --------------------------------------------------------------------------
+  // A directory summary may arrive while the selected boiler still has
+  // an inert preview. Never pair that preview with a different total.
+  void _trackBoilerRefresh(int id, int? previewCount, Future<void> done) {
+    setState(() => _boilerRefresh = (id: id, previewCount: previewCount, done: done));
+    unawaited(done.then((_) {
+      if (mounted && identical(_boilerRefresh?.done, done)) {
+        setState(() => _boilerRefresh = null);
+      }
+    }));
+  }
+
   int? _directoryHouseCount(
     LocationDirectory directory,
     int? boilerId,
@@ -8006,7 +8019,11 @@ class MapScreenState extends ConsumerState<MapScreen>
         ? directory
         : ref.watch(matchingHouseCountsProvider((query: query, kind: kind))).asData?.value;
     if (totals == null) return null;
-    return boilerId == null ? totals.activeCount : totals.countForBoiler(boilerId);
+    if (boilerId == null) return totals.activeCount;
+    final count = totals.countForBoiler(boilerId);
+    final refresh = _boilerRefresh;
+    if (query.isEmpty && refresh?.id == boilerId && refresh?.previewCount != count) return null;
+    return count;
   }
 
   // The boiler header describes its houses, independent of the address text.

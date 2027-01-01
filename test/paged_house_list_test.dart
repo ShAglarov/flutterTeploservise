@@ -9,6 +9,7 @@ import 'package:teploservice_flutter/providers/house_directory_providers.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/request_priority.dart';
 import 'package:teploservice_flutter/widgets/paged_house_list.dart';
 
 class _LocationPages extends Fake implements LocationService {
@@ -48,6 +49,87 @@ class _LocationPages extends Fake implements LocationService {
 }
 
 void main() {
+  testWidgets('Сигнал карты отменяет старую страницу до её запоздалого ответа', (t) async {
+    final service = _LocationPages()..blockNext = true;
+    final container = ProviderContainer(overrides: [locationServiceProvider.overrideWithValue(service)]);
+    addTearDown(container.dispose);
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                PagedHouseList(
+                  boilerHouseId: 7,
+                  query: '',
+                  itemBuilder: (_, house) => ListTile(title: Text(house.name)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pump(Duration.zero);
+    final stale = service.blocked.single;
+    final bus = container.read(realtimeEventBusProvider);
+    service.blockNext = true;
+    for (var i = 0; i < 10; i++) {
+      bus.publishForRemoteReaders(RealtimeDomainEvent(
+        entityType: 'saved_location',
+        action: RealtimeAction.reload,
+        rawAction: 'reload',
+        affectedIds: const [8],
+        changes: const {'point_reload': true},
+        receivedAt: DateTime.now(),
+      ));
+    }
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 15));
+    stale.$2.complete([
+      SavedLocationResponse(id: 8, name: 'Снятый дом', latitude: 0, longitude: 0, createdAt: ''),
+    ]);
+    await t.pump();
+    expect(find.text('Снятый дом'), findsNothing);
+    expect(stale.$1.isCancelled, isTrue);
+    expect(service.calls, hasLength(2));
+    var resumed = false;
+    unawaited(container.read(requestPriorityProvider).yieldToCommands().then((_) {
+      resumed = true;
+    }));
+    await t.pump();
+    expect(resumed, isFalse);
+
+    final overtaken = service.blocked.last;
+    service.blockNext = true;
+    for (var i = 0; i < 3; i++) {
+      bus.publishForRemoteReaders(RealtimeDomainEvent(
+        entityType: 'saved_location',
+        action: RealtimeAction.delete,
+        rawAction: 'delete',
+        entityIdInt: 8,
+        receivedAt: DateTime.now(),
+      ));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 15));
+    }
+    expect(overtaken.$1.isCancelled, isTrue);
+    expect(resumed, isTrue);
+    expect(service.calls, hasLength(2));
+    await t.pump(const Duration(milliseconds: 60));
+    expect(service.calls, hasLength(3));
+    service.blocked.last.$2.complete([]);
+    await t.pumpAndSettle();
+    overtaken.$2.complete([
+      SavedLocationResponse(id: 8, name: 'Снятый дом', latitude: 0, longitude: 0, createdAt: ''),
+    ]);
+    await t.pumpAndSettle();
+    expect(find.text('Снятый дом'), findsNothing);
+    expect(find.text('Дома не найдены'), findsOneWidget);
+    expect(service.calls, hasLength(3));
+  });
+
   testWidgets('Серия обновлений не продлевает показ устаревших домов и не дублирует GET', (t) async {
     final service = _LocationPages();
     final container = ProviderContainer(
