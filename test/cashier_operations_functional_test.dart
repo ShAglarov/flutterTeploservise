@@ -1,7 +1,8 @@
 import 'dart:async';
-import 'dart:ui' show SemanticsAction;
+import 'dart:ui' show PointerDeviceKind, SemanticsAction;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -68,6 +69,7 @@ class _Fixture {
   Map<String, dynamic>? paymentReply;
   int successes = 0;
   int reloads = 0;
+  Map<String, dynamic>? details;
   bool cap = false;
   bool pending = false;
   Completer<void>? detailsGate;
@@ -115,7 +117,7 @@ class _Fixture {
             return;
           }
           final data = switch (options.path) {
-            '/payment-documents/77/details' => _details(77),
+            '/payment-documents/77/details' => details ?? _details(77),
             '/payment-documents/77/operations' => {'operations': []},
             '/import/xls-details/177' => [],
             '/payment-documents/77/preview-operation' => {
@@ -229,6 +231,58 @@ Future<void> _amount(WidgetTester tester, String value, {int field = 0}) async {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  testWidgets('ПД. AX получает остаток по услуге до перехода к примечанию', (t) async {
+    f.details = {
+      ..._details(77),
+      'services': [
+        {'key': 'heating', 'label': 'Отопление', 'charged': 1.67, 'debt_end': 1.67},
+      ],
+      'totals': {'charged': 1.67, 'debt_end': 1.67},
+      'debt_breakdown': [
+        {'kind': 'period', 'period_date': '2026-09-01', 'amount': 1.67},
+      ],
+    };
+    await f.open(t, full: true, width: 951);
+    t.view.physicalSize = const Size(951, 839);
+    await t.pumpAndSettle();
+    await _tap(t, _key('cashier_service_row_heating'));
+    final amount = _key('cashier_service_amount_field');
+    final chip = find.textContaining('Закрыть долг по услуге');
+    await t.ensureVisible(amount);
+    await t.enterText(amount, '1,00');
+    await t.pump(const Duration(milliseconds: 310));
+    await t.pumpAndSettle();
+    final mouse = defaultTargetPlatform == TargetPlatform.macOS;
+    final press = await t.startGesture(
+      t.getCenter(chip),
+      kind: mouse ? PointerDeviceKind.mouse : PointerDeviceKind.touch,
+    );
+    await t.pump();
+    await press.up();
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(amount).controller!.text, '1.67');
+    expect(f.previews.last.data['amount'], 1.67);
+    if (kIsWeb || !mouse) {
+      expect(t.testTextInput.editingState?['text'], '1.67');
+      expect(t.testTextInput.editingState?['selectionExtent'], 4);
+    }
+    final note = _key('cashier_note_field');
+    await _tap(t, note);
+    final input = find.descendant(of: note, matching: find.byType(EditableText));
+    expect(t.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+    expect(t.widget<TextField>(amount).controller!.text, '1.67');
+    if (kIsWeb && mouse) {
+      // The amount may already have lost focus when the preset is clicked.
+      await t.enterText(amount, '1,00');
+      await _tap(t, note);
+      await _tap(t, chip);
+      expect(t.testTextInput.editingState?['text'], '1.67');
+      await _tap(t, note);
+      expect(t.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+    }
+    expect(f.writes, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.macOS, TargetPlatform.iOS}));
 
   for (final bottom in [false, true]) {
     testWidgets('ПД. Выбор остатка не сдвигает примечание во время расчёта, низ=$bottom', (t) async {
