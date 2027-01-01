@@ -259,6 +259,43 @@ Future<void> _turn(WidgetTester t) async {
 }
 
 void main() {
+  for (final desk in [false, true]) {
+    testWidgets('ПД. Старые итоги скрыты до конца повторной сверки, фильтр=$desk', (t) async {
+      final c = _Client();
+      await c.start(t, list: true);
+      if (desk) await c.selectCashier(t);
+      final updating = find.text('Обновляем итоги…');
+      final count = c.count(_stats);
+      c.version = 2;
+      final old = c.hold(_stats);
+      c.event();
+      await _turn(t);
+      expect(updating, findsOneWidget);
+      final page = c.hold(_pd);
+      c.version = 3;
+      c.event(type: 'cashier_operation', id: 80);
+      await _turn(t);
+      old.complete();
+      await _turn(t);
+      expect(updating, findsOneWidget);
+      final fresh = c.hold(_stats);
+      page.complete();
+      await _turn(t);
+      expect(updating, findsOneWidget);
+      fresh.complete();
+      await t.pumpAndSettle();
+      expect(updating, findsNothing);
+      expect(c.count(_stats), count + 2);
+      expect(
+        find.descendant(
+          of: find.ancestor(of: find.text('Общий долг'), matching: find.byType(IosGlassCard)),
+          matching: find.text('700,00\u00a0₽'),
+        ),
+        findsOneWidget,
+      );
+    });
+  }
+
   for (final failNewStats in [false, true]) {
     testWidgets(
       'ПД. Первая строка поиска не ждёт старые итоги, ошибка новой сводки=$failNewStats',

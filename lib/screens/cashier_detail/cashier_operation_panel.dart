@@ -149,6 +149,21 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   String? _busyUndoRedoAction; // 'undo' | 'redo'
   Timer? _debounce;
   CancelToken? _previewCancel;
+  int _confirmationRevision = 0;
+
+  // Старое нажатие с клавиатуры или из дерева доступности не подтверждает
+  // новый расчёт, другую смену или переход в автономный режим.
+  Object get _confirmation {
+    if (_mode != CashierPanelMode.pay) return (_mode, _confirmationRevision);
+    return (
+      _confirmationRevision,
+      _paymentDate,
+      _paymentMethod,
+      _bankAccountId,
+      ref.read(isOfflineProvider),
+      ref.read(cashierFinanceEnabledProvider) ? ref.read(selectedShiftProvider) : null,
+    );
+  }
 
   @override
   void initState() {
@@ -172,6 +187,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     final docSwitched = widget.details.id != oldWidget.details.id ||
         widget.details.accountId != oldWidget.details.accountId ||
         widget.details.periodDate != oldWidget.details.periodDate;
+    if (docSwitched || (widget.refreshRequired && !oldWidget.refreshRequired)) {
+      _confirmationRevision++;
+    }
     if (docSwitched) {
       _debounce?.cancel();
       _previewCancel?.cancel();
@@ -387,6 +405,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   }
 
   void _schedulePreview({bool immediate = false, bool togglingRounding = false}) {
+    if (_mode == CashierPanelMode.pay) _confirmationRevision++;
     _debounce?.cancel();
     _previewCancel?.cancel();
     // Отменяем сразу, иначе ответ на старую сумму может прийти во время debounce.
@@ -602,6 +621,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   Future<void> _submit({String? overrideUndoRedo}) async {
     if (_busy || widget.refreshRequired || widget.isDocumentDeleted) return;
     if (_checkingPayment(ref.read(isOfflineProvider))) return;
+    if (_mode != CashierPanelMode.undoRedo && _preview?.canApply == false) return;
     if (_mode == CashierPanelMode.correct ? !widget.canUpdate : !widget.canCreate) return;
     if (_mode == CashierPanelMode.pay && ref.read(cashierFinanceEnabledProvider) &&
         ref.read(cashierPausedProvider)) {
@@ -1184,6 +1204,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
     final isOffline = ref.watch(isOfflineProvider);
+    // При возврате связи режим может совпасть с исходным, но подтверждение
+    // до обрыва уже не относится к открытому экрану.
+    ref.listen(isOfflineProvider, (before, after) {
+      if (before != after && _mode == CashierPanelMode.pay) _confirmationRevision++;
+    });
     // Ошибки полей исчезают при правке соответствующего поля. Сообщения о
     // конфликте, сбое сети или записи остаются до следующей попытки.
     final visibleError = _validationError ?? _amountFieldError ?? _noteFieldError;
@@ -1232,12 +1257,15 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     ];
 
     final checkingPayment = _checkingPayment(isOffline);
+    final confirmation = _confirmation;
     final VoidCallback? submit = _mode == CashierPanelMode.undoRedo || checkingPayment ||
             _busy || widget.isDocumentDeleted || widget.refreshRequired ||
             (_mode == CashierPanelMode.pay && (paymentPaused || _allocation != null && isOffline)) ||
             (_preview != null && !_preview!.canApply)
         ? null
-        : () => _submit();
+        : () {
+            if (mounted && confirmation == _confirmation) _submit();
+          };
     final panel = IosGlassCard(
       key: const Key('cashier_operation_panel'),
       padding: const EdgeInsets.all(14),
@@ -1426,25 +1454,28 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           // Кнопка отправки (кроме Undo/Redo — там 2 отдельные кнопки)
           if (_mode != CashierPanelMode.undoRedo) ...[
             const SizedBox(height: 12),
-            FilledButton.icon(
-              key: const Key('cashier_sheet_submit_btn'),
-              onPressed: submit,
-              style: FilledButton.styleFrom(
-                backgroundColor: _mode == CashierPanelMode.pay
-                    ? green
-                    : (_mode == CashierPanelMode.correct ? orange : accent),
-                padding: const EdgeInsets.symmetric(vertical: 13),
-              ),
-              icon: _busy
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : Icon(_submitIcon(), size: 18),
-              label: Text(
-                checkingPayment ? 'Рассчитываем остаток…' : _submitLabel(),
-                style: const TextStyle(fontWeight: FontWeight.w700),
+            KeyedSubtree(
+              key: ValueKey(confirmation),
+              child: FilledButton.icon(
+                key: const Key('cashier_sheet_submit_btn'),
+                onPressed: submit,
+                style: FilledButton.styleFrom(
+                  backgroundColor: _mode == CashierPanelMode.pay
+                      ? green
+                      : (_mode == CashierPanelMode.correct ? orange : accent),
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                ),
+                icon: _busy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : Icon(_submitIcon(), size: 18),
+                label: Text(
+                  checkingPayment ? 'Рассчитываем остаток…' : _submitLabel(),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
               ),
             ),
           ],

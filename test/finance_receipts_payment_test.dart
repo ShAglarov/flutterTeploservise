@@ -590,6 +590,36 @@ void main() {
     });
   }
 
+  testWidgets('Первое подтверждение после восстановления связи относится к новой кнопке', (t) async {
+    final cashier = _Cashier()..allowOffline = true;
+    await cashier.open(t);
+    await t.enterText(find.byType(TextField).first, '7,57');
+    await t.pump(const Duration(milliseconds: 330));
+    await t.pumpAndSettle();
+    final button = _find('cashier_sheet_submit_btn');
+    VoidCallback current() => t.widget<FilledButton>(button).onPressed!;
+    final online = current();
+    await cashier.disconnect(t);
+    online();
+    await t.pumpAndSettle();
+    final offline = current();
+    final context = t.element(find.byType(CashierOperationPanel));
+    cashier.offline = false;
+    ProviderScope.containerOf(context, listen: false).invalidate(isOfflineProvider);
+    await t.pumpAndSettle();
+    online();
+    offline();
+    await t.pumpAndSettle();
+    expect(cashier.writes, isEmpty);
+    expect(
+      await t.runAsync(() => cashier.repo.getUnsyncedForOrganization(7, userId: 3)),
+      isEmpty,
+    );
+    await _tap(t, button);
+    expect(cashier.writes.single.data['shift_id'], 12);
+    expect(cashier.writes.single.data['offline_accepted_cents'], 757);
+  });
+
   testWidgets('Потеря сети после выбора смены сохраняет источник в очереди', (
     tester,
   ) async {
