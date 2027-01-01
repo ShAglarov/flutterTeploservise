@@ -52,6 +52,7 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
         await profile;
         continue;
       }
+      confirmedSession = generation;
       return true;
     }
     return false;
@@ -85,15 +86,13 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
       ]);
       if (!results.first) return false;
 
-      if (!await awaitChecks(generation, gateGeneration, checking))
-        return false;
-      confirmedSession = generation;
-      return true;
+      return awaitChecks(generation, gateGeneration, checking);
     },
     recheck: () async {
       final checking = rightsCheck;
-      if (confirmedSession != session.generation || checking == null)
+      if (confirmedSession != session.generation || checking == null) {
         return false;
+      }
       return awaitChecks(session.generation, gate.generation, checking);
     },
     onVerificationTimeout: () {
@@ -174,8 +173,9 @@ class QueueAuthorization {
     if (_granted != generation ||
         !_gate.isGenerationCurrent(generation) ||
         !_isCurrent() ||
-        _recheck == null)
+        _recheck == null) {
       return Future.value(false);
+    }
     return _verify(generation, recheck: true);
   }
 
