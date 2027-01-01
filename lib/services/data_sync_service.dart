@@ -357,17 +357,20 @@ class DataSyncService {
       _unverifiedChange = false;
     } else if (entityType == 'incident' &&
         event.action != RealtimeAction.delete &&
-        event.entityData?['gis_pretrial_refresh'] == true) {
-      // Общий WS-канал не содержит данных о долге. Читаем только эту карточку
-      // с правами подписчика, до начала транзакции Drift. Повтор не требует GET.
+        (event.entityData?['gis_pretrial_refresh'] == true || _isIncidentHistoryStub(event))) {
+      // A redacted GIS event or historical diff is not a current card. Read
+      // it with this session's permissions before opening a Drift transaction.
       final incidentId = int.tryParse(id ?? '');
       if (incidentId == null || incidentId <= 0) return false;
+      final suppliedId = event.entityData?['id'];
+      if (suppliedId != null && _parseInt(suppliedId) != incidentId) return false;
       if (durable && rowKey != null &&
           ((await _syncRepo.getSyncCursor(rowKey) ?? 0) >= actionId ||
               (await _syncRepo.getSyncCursor('realtime:scope:incident') ?? 0) >= actionId)) {
         return true;
       }
-      event = await _readGisIncidentAction(incidentId, actionData);
+      if (await _syncRepo.protectsMapPoint('incident', incidentId, deleting: true)) return true;
+      event = await _readIncidentAction(incidentId, actionData);
     }
 
     int? chatEpoch;
@@ -439,9 +442,10 @@ class DataSyncService {
         ensureChatCurrent();
         // A v2 echo can arrive after v3 deliberately left the local draft
         // untouched. It must not delete that draft or mark it installed.
-        if (scope == 'saved_location' || scope == 'boiler_house') {
+        if (scope == 'saved_location' || scope == 'boiler_house' || scope == 'incident') {
           final point = _parseInt(id);
-          if (point != null && await _syncRepo.protectsMapPoint(scope, point, deleting: actionType == 'delete')) {
+          if (point != null &&
+              await _syncRepo.protectsMapPoint(scope, point, deleting: actionType == 'delete')) {
             return false;
           }
         }
@@ -498,7 +502,19 @@ class DataSyncService {
     return true;
   }
 
-  Future<RealtimeDomainEvent> _readGisIncidentAction(
+  // Older /sync/incremental servers reconstructed deleted cards from
+  // ActionLog.changes. The status may be a stringified old/new delta.
+  // Limit this check to the legacy shapes. Full live events stay local.
+  static bool _isIncidentHistoryStub(RealtimeDomainEvent event) {
+    if (event.action != RealtimeAction.create && event.action != RealtimeAction.update) return false;
+    final data = event.entityData;
+    if (data == null || !data.containsKey('id')) return false;
+    const fields = {'id', 'title', 'boiler_house_id', 'status'};
+    return (data.length == 1 || data.containsKey('status') || data['title'] == null) &&
+        data.keys.every(fields.contains);
+  }
+
+  Future<RealtimeDomainEvent> _readIncidentAction(
     int id,
     Map<String, dynamic> action,
   ) async {
@@ -508,8 +524,12 @@ class DataSyncService {
         options: Options(extra: const {offlineNoStoreExtraKey: true}),
       );
       final data = response.data;
-      if (response.extra[offlineCacheExtraKey] == true || data == null || data['id'] != id) {
-        throw StateError('Не удалось обновить обращение ГИС ЖКХ');
+      if (response.extra[offlineCacheExtraKey] == true ||
+          response.statusCode != 200 ||
+          data == null ||
+          data['id'] != id ||
+          data.length == 1) {
+        throw StateError('Не удалось обновить инцидент');
       }
       return RealtimeDomainEvent.fromActionMap({
         ...action,
@@ -518,9 +538,11 @@ class DataSyncService {
       });
     } on DioException catch (e) {
       // Между рассылкой и чтением карточку могли удалить или закрыть доступ.
-      if (!_unavailable(e) || (await _syncRepo.pendingIds('incident')).contains(id)) rethrow;
+      if (!_unavailable(e)) rethrow;
+      // The write transaction checks again for local edits made during GET.
       return RealtimeDomainEvent.fromActionMap({
         ...action,
+        'entity_id': id,
         'action_type': 'delete',
         'entity_data': {'id': id},
       });
@@ -536,7 +558,7 @@ class DataSyncService {
   ) async {
     switch (entityType) {
       case 'incident':
-        await _handleIncident(actionType, entityIdRaw, entityData);
+        await _handleIncident(actionType, entityIdRaw ?? domainEvent.entityId, entityData);
         await _invalidateHttp('/incidents');
         break;
       case 'boiler_house':
