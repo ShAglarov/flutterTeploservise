@@ -143,6 +143,9 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal>
       // Версию, основание и сумму не подменяем без согласия кассира.
       _stale = const [
         'payment_id',
+        'cashier_name',
+        'account_name',
+        'cash_register',
         'version',
         'entry_id',
         'method',
@@ -225,6 +228,12 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal>
             bank ? 'Безналичная оплата' : 'Наличные',
             tone: bank ? ReceiptTone.bank : ReceiptTone.cash,
           ),
+          if (!bank && row['cashier_name'] != null)
+            Text('Кассир · ${row['cashier_name']}'),
+          if (!bank && row['account_name'] != null)
+            Text('Касса · ${row['account_name']}'),
+          if (!bank && row['cash_register'] != null)
+            Text('Аппарат · ${row['cash_register']}'),
           if (offline) const Text('Для подтверждения нужна связь с сервером.'),
           if (denied)
             const Text('Изменились права. Откройте оплату заново.')

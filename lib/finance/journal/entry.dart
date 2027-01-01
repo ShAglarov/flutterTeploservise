@@ -96,6 +96,7 @@ class _EntryPageState extends _ReadState<_EntryPage> {
         'supplier_name': 'Поставщик',
       'contract_number': 'Номер договора',
       'cashier_name': 'Кассир',
+      'bank_income_desk_name': 'Безналично в отчёте кассы',
       'reference': 'Основание',
       'reason': 'Причина',
       'counterparty': 'Контрагент',
@@ -111,6 +112,8 @@ class _EntryPageState extends _ReadState<_EntryPage> {
       'sender': 'Передал',
       'recipient': row['source'] == 'transfer' ? 'Принял' : 'Получатель',
       'from_account': 'Откуда',
+      'from_cash_register': 'Аппарат передающей кассы',
+      'to_cash_register': 'Аппарат принимающей кассы',
       'to_account': 'Куда',
     };
     final available = !loading && error == null;

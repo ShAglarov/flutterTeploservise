@@ -4,6 +4,7 @@ import '../repositories/offline_outbox_repository.dart';
 import '../utils/gost_qr_builder.dart';
 import '../utils/meter_number.dart';
 import '../utils/money_format.dart';
+import 'cashier_attribution.dart';
 import 'cashier_outbox.dart';
 import 'legal_case_models.dart';
 
@@ -293,6 +294,7 @@ class CashierLedgerEvent {
   final int? reconcileItemId;
   final bool hasReceiptScan;
   final bool isPendingLocal;
+  final CashierAttribution? attribution;
 
   const CashierLedgerEvent({
     required this.kind,
@@ -310,12 +312,14 @@ class CashierLedgerEvent {
     this.reconcileItemId,
     this.hasReceiptScan = false,
     this.isPendingLocal = false,
+    this.attribution,
   });
 
   factory CashierLedgerEvent.fromJson(Map<String, dynamic> j) {
     final recId =
         j['reconcile_item_id'] != null ? _toInt(j['reconcile_item_id']) : null;
     return CashierLedgerEvent(
+      attribution: j['kind'] == 'payment' ? CashierAttribution.fromPayment(j) : null,
       kind: (j['kind'] ?? '').toString(),
       date: j['date']?.toString(),
       label: (j['label'] ?? '').toString(),
@@ -360,6 +364,7 @@ class CashierOperationItem {
   final String? clientCreatedAt;
   final String? clientTxId;
   final bool isPendingLocal;
+  final CashierAttribution? attribution;
   final int? reconcileItemId;
   final bool hasReceiptScan;
 
@@ -389,6 +394,7 @@ class CashierOperationItem {
     this.clientCreatedAt,
     this.clientTxId,
     this.isPendingLocal = false,
+    this.attribution,
     this.reconcileItemId,
     this.hasReceiptScan = false,
   });
@@ -397,6 +403,7 @@ class CashierOperationItem {
     final recId =
         j['reconcile_item_id'] != null ? _toInt(j['reconcile_item_id']) : null;
     return CashierOperationItem(
+      attribution: j['operation_type'] == 'payment' ? CashierAttribution.fromPayment(j) : null,
       paymentId: j['payment_id'] as int?,
       id: _toInt(j['id']),
       operationType: (j['operation_type'] ?? '').toString(),
@@ -1959,6 +1966,7 @@ class ReceiptDataModel {
   final String? txGroupId;
   final String? paymentDate;
   final String? cashierName;
+  final CashierAttribution? acceptedBy;
   final String? accountNumber;
   final String? accountQrInviteToken;
   final String? fio;
@@ -2027,6 +2035,7 @@ class ReceiptDataModel {
     this.txGroupId,
     this.paymentDate,
     this.cashierName,
+    this.acceptedBy,
     this.accountNumber,
     this.accountQrInviteToken,
     this.fio,
@@ -2134,6 +2143,7 @@ class ReceiptDataModel {
       txGroupId: j['tx_group_id']?.toString(),
       paymentDate: j['payment_date']?.toString(),
       cashierName: j['cashier_name']?.toString(),
+      acceptedBy: j['accepted_by'] is Map ? CashierAttribution.fromPayment(j['accepted_by'] as Map) : null,
       accountNumber: j['account_number']?.toString(),
       accountQrInviteToken: rawToken.isNotEmpty ? rawToken : null,
       fio: j['fio']?.toString(),
@@ -2463,6 +2473,7 @@ class ReceiptDataModel {
       receiptNumber: receiptNumber,
       txGroupId: txGroupId,
       paymentDate: paymentDate,
+      acceptedBy: acceptedBy,
       cashierName: (cleaned != null && cleaned.isNotEmpty) ? cleaned : null,
       accountNumber: accountNumber,
       accountQrInviteToken: accountQrInviteToken,

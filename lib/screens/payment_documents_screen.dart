@@ -51,6 +51,7 @@ import '../widgets/payment_document_actions.dart';
 import 'accountant_help_screen.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
+import 'reports/cashier_filters.dart';
 import 'off_balance_screen.dart';
 import 'qr_payments/review_screen.dart';
 import 'receipt_diagnostics_screen.dart';
@@ -427,6 +428,7 @@ String? formatLastPaymentDateRu(String? raw) {
 
 Map<String, dynamic> buildPaymentDocumentsQueryParams({
   int? accountId,
+  CashierAttribution cashier = const CashierAttribution(),
   String? periodDate,
   int? locationId,
   String search = '',
@@ -438,7 +440,7 @@ Map<String, dynamic> buildPaymentDocumentsQueryParams({
   double? minDebt,
   double? maxDebt,
 }) {
-  final params = <String, dynamic>{};
+  final params = <String, dynamic>{...cashier.query};
   if (accountId != null) params['account_id'] = accountId;
   if (periodDate != null) params['period_date'] = periodDate;
   if (locationId != null) params['location_id'] = locationId;
@@ -555,6 +557,29 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   List<Map<String, dynamic>> _locations = [];
 
   // Фильтры долгов
+  CashierAttribution _cashier = const CashierAttribution();
+
+  void _selectCashier(CashierAttribution next) {
+    setState(() {
+      _cashier = next;
+      // Do not display totals or rows from a different selection on failure.
+      _stats = {};
+      _documents = [];
+      _loadedDocIds.clear();
+      _totalCount = 0;
+      _hasMore = false;
+    });
+    _loadDocuments();
+  }
+
+  bool _requiresAllDocuments() {
+    if (!_cashier.active) return false;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Для этой выгрузки сначала сбросьте фильтр кассовых оплат.'),
+    ));
+    return true;
+  }
+
   bool _hasDebt = false;
   bool _hasOverpayment = false;
   bool _hasCourtDecision = false;
@@ -600,7 +625,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Future<void> _exportGisPaymentDocs() async {
-    if (_isGisExporting) return;
+    if (_isGisExporting || _requiresAllDocuments()) return;
     final filters = _buildQueryParams()
       ..remove('account_id')
       ..remove('period_date')
@@ -744,7 +769,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   bool _tryPatchDocumentsInPlace(List<RealtimeDomainEvent> events) {
-    if (_windowLoading || _isLoadingMore || events.isEmpty ||
+    // A summary patch cannot prove which operator took a payment.
+    if (_cashier.active || _windowLoading || _isLoadingMore || events.isEmpty ||
         events.any((e) => e.isBulkReload)) {
       return false;
     }
@@ -906,6 +932,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   void initState() {
     super.initState();
     _listScrollController.addListener(_onListScroll);
+    ref.listenManual(permissionStateProvider, (_, next) {
+      if (_cashier.cashAccountId != null && !canSeeCashAccounts(next) &&
+          next.hasPermission(PermissionKey.accountRead)) {
+        _selectCashier(const CashierAttribution());
+      }
+    });
     ref.listenManual(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.accountRead)),
         (previous, allowed) {
       if (!allowed) {
@@ -919,6 +951,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         _queuedPeriods = _queuedLocations = false;
         setState(() {
           _readRevoked = true;
+          _cashier = const CashierAttribution();
           _documents = [];
           _loadedDocIds.clear();
           _stats = {};
@@ -1003,7 +1036,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         if (!_readerActive) return;
         // В этот момент новое состояние ещё может не попасть в Drift.
         // Не позволяем старой локальной странице заменить ответ по WS.
-        final committed = events.any((e) => e.isBulkReload);
+        final committed = _cashier.active || events.any((e) => e.isBulkReload);
         final locations = committed || events.any((e) => e.entityType == 'saved_location');
         final periods = locations || events.any((e) => e.entityType == 'payment_document' &&
             (e.action == RealtimeAction.create || e.action == RealtimeAction.delete));
@@ -1060,6 +1093,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Map<String, dynamic> _buildQueryParams() => buildPaymentDocumentsQueryParams(
+        cashier: _cashier,
         accountId: widget.accountId,
         periodDate: _selectedPeriod,
         locationId: _selectedLocationId,
@@ -1124,7 +1158,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final response = await dio.get('/payment-documents/statistics',
           options: _readOptions(committed, window: true), queryParameters: _buildQueryParams());
       if (response.statusCode == 200 && response.data is Map) {
-        next = Map<String, dynamic>.from(response.data as Map);
+        CashierAttribution.verify(_cashier.query, response.headers.value(CashierAttribution.header));
+        final data = Map<String, dynamic>.from(response.data as Map);
+        if (!_cashier.active || data['matched_paid'] is num) next = data;
       }
     } catch (e) {
       debugPrint('Error loading stats: ${e.runtimeType}');
@@ -1189,11 +1225,15 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
       if (!_readerActive || requestId != _loadRequestId) return;
 
+      CashierAttribution.verify(params, response.headers.value(CashierAttribution.header));
       final page = response.statusCode == 200
           ? PaymentDocumentsScreen.parsePage(response.data)
           : null;
       if (page != null) {
         final docs = page.rows;
+        if (_cashier.active && docs.any((row) => row['matched_paid'] is! num)) {
+          throw const FormatException('Нет разбивки по кассовым оплатам');
+        }
         final fromCache = response.extra[offlineCacheExtraKey] == true;
         final savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
         if (fromCache && docs.isEmpty && _documents.isNotEmpty && !_hasActiveFilters()) {
@@ -1284,11 +1324,15 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
       if (!_readerActive || requestId != _loadRequestId) return;
 
+      CashierAttribution.verify(params, response.headers.value(CashierAttribution.header));
       final page = response.statusCode == 200
           ? PaymentDocumentsScreen.parsePage(response.data, loaded: _loadedDocIds)
           : null;
       if (page != null) {
         final appended = page.rows;
+        if (_cashier.active && appended.any((row) => row['matched_paid'] is! num)) {
+          throw const FormatException('Нет разбивки по кассовым оплатам');
+        }
         final nextSkip = skip + page.consumed;
         final total = page.total ?? (_documents.length + appended.length);
         final emptyStreak = appended.isEmpty ? _consecutiveEmptyAppends + 1 : 0;
@@ -1339,6 +1383,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   Future<void> _exportFile(String format) async {
     if (_isExporting || !ref.read(permissionStateProvider).hasReportAccess) return;
+    if (!const {'pdf', 'excel'}.contains(format) && _requiresAllDocuments()) return;
     // Для досудебных — показываем диалог настроек
     final isDosudebnoye = format == 'dosudebnoye' || format == 'obshee-dosudebnoye';
     final isCourtOrder = format == 'court-order';
@@ -1433,6 +1478,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             type: DioExceptionType.badResponse,
           );
         }
+        CashierAttribution.verify(params, response.headers.value(CashierAttribution.header));
         final actualExt = detectExportExtension(
           fallbackExt: fallbackExt,
           contentType: response.headers.value(Headers.contentTypeHeader),
@@ -1506,6 +1552,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         );
       }
 
+      CashierAttribution.verify(params, response.headers.value(CashierAttribution.header));
       // Определяем реальное расширение из заголовков сервера:
       // большие досудебные и объединённый приказ приходят как .zip с томами.
       final actualExt = detectExportExtension(
@@ -3603,6 +3650,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             compact: compact,
           ),
           SizedBox(width: chipGap),
+          CashierFilterChip(value: _cashier, onChanged: _selectCashier, documents: true),
+          SizedBox(width: chipGap),
           FilterChip(
             label: Text('Должники', style: chipTextStyle),
             avatar: Icon(Icons.warning_amber_rounded, size: chipIconSize, color: _hasDebt ? red : null),
@@ -3690,7 +3739,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final debtorsCount = _stats['debtors_count'] ?? 0;
     final totalDebt = (_stats['total_debt'] as num?)?.toDouble() ?? 0;
     final totalCharged = (_stats['total_charged'] as num?)?.toDouble() ?? 0;
-    final totalPaid = (_stats['total_paid'] as num?)?.toDouble() ?? 0;
+    final totalPaid = (_stats[_cashier.active ? 'matched_paid' : 'total_paid'] as num?)?.toDouble() ?? 0;
+    final paidLabel = _cashier.active
+        ? (_selectedPeriod == null ? 'По фильтру за все периоды' : 'По фильтру')
+        : 'Оплачено';
 
     final orange = AppTheme.orange(context);
     final green = AppTheme.green(context);
@@ -3702,7 +3754,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         child: Row(children: [
           Expanded(child: _statCard('Начислено', totalCharged, orange, Icons.receipt_long_rounded)),
           const SizedBox(width: 10),
-          Expanded(child: _statCard('Оплачено', totalPaid, green, Icons.payments_rounded)),
+          Expanded(child: _statCard(paidLabel, totalPaid, green, Icons.payments_rounded)),
           const SizedBox(width: 10),
           Expanded(child: _statCard('Общий долг', totalDebt, totalDebt > 0 ? red : green, Icons.account_balance_wallet_rounded)),
           const SizedBox(width: 10),
@@ -3717,7 +3769,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       child: LayoutBuilder(builder: (context, constraints) {
         final items = [
           _buildStatItem('Начислено', totalCharged, orange),
-          _buildStatItem('Оплачено', totalPaid, green),
+          _buildStatItem(paidLabel, totalPaid, green),
           _buildStatItem('Долг', totalDebt, totalDebt > 0 ? red : green),
           _buildStatItem('Должн.', debtorsCount.toDouble(), red, isCount: true),
         ];
@@ -3805,7 +3857,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       'last_payment': 'Последние оплаты',
       'debt_end': 'Долг',
       'total_charged': 'Начислено',
-      'total_paid': 'Оплачено',
+      'total_paid': _cashier.active ? 'Оплачено по ПД' : 'Оплачено',
       'period': 'Период',
       'fio': 'ФИО',
       'account_number': 'Л/С',
@@ -4097,8 +4149,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       ),
                       child: _miniTag('Начислено', effectiveCharged, orange),
                     ),
-                    _miniTag('Оплачено', effectivePaid, green),
-                    if (lastPayDateFormatted != null)
+                    if (_cashier.active) _miniTag('По фильтру', doc['matched_paid'], green),
+                    _miniTag(_cashier.active ? 'Оплачено по ПД' : 'Оплачено', effectivePaid, green),
+                    if (!_cashier.active && lastPayDateFormatted != null)
                       FittedBox(
                         fit: BoxFit.scaleDown,
                         child: _sortBy == 'last_payment'
@@ -4362,11 +4415,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   bool _hasActiveFilters() {
-    return _selectedPeriod != null || _selectedLocationId != null || _hasDebt || _hasOverpayment || _hasCourtDecision || _minDebt != null || _maxDebt != null || _searchController.text.isNotEmpty;
+    return _cashier.active || _selectedPeriod != null || _selectedLocationId != null || _hasDebt || _hasOverpayment || _hasCourtDecision || _minDebt != null || _maxDebt != null || _searchController.text.isNotEmpty;
   }
 
   void _clearFilters() {
     setState(() {
+      if (_cashier.active) {
+        _cashier = const CashierAttribution();
+        _stats = {};
+        _documents = [];
+        _loadedDocIds.clear();
+        _totalCount = 0;
+      }
       _searchController.clear();
       _selectedPeriod = null;
       _selectedLocationId = null;

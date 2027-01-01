@@ -199,7 +199,8 @@ class _LocalFinance extends FinanceSync {
         value.isNotEmpty) {
       if (!_confirmedResult(path, value) ||
           value.any(
-            (row) => row['request_key'] != null && row['request_key'] != request,
+            (row) =>
+                row['request_key'] != null && row['request_key'] != request,
           )) {
         throw const FormatException('Нет подтверждения выплаты');
       }
@@ -213,6 +214,18 @@ class _LocalFinance extends FinanceSync {
 
   bool _confirmedResult(String path, dynamic value) {
     bool positive(Object? id) => id is int && id > 0;
+    if (path == '/cash-desks/routing') {
+      return value is Map &&
+          positive(value['organization_id']) &&
+          value['revision'] is int &&
+          value['revision'] >= 0 &&
+          value['accounts'] is List;
+    }
+    if (path == '/journal/transfers/cash-balance') {
+      return value is Map &&
+          positive(value['entry_id']) &&
+          positive(value['transfer_id']);
+    }
     if (path == '/journal/manual' ||
         path == '/journal/transfers' ||
         path.startsWith('/journal/transfers/') && path.endsWith('/confirm') ||
@@ -657,6 +670,8 @@ class _LocalFinance extends FinanceSync {
 // Match path components so older endpoints keep their original draft behaviour.
 bool _needsOnlineConfirmation(String path) =>
     const [
+      '/cash-desks/routing',
+      '/journal/transfers/cash-balance',
       '/calendar',
       '/journal/periods',
       '/annual/bundles',

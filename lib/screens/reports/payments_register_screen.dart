@@ -13,10 +13,12 @@ import '../../services/file_export_helper.dart';
 import '../../services/tenant_service.dart';
 import '../../services/permission_service.dart';
 import '../../models/permission_key.dart';
+import '../../finance/route_arguments.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/ios_ui.dart';
 import '../cashier_detail/cashier_detail_screen.dart';
+import 'cashier_filters.dart';
 import 'report_pages.dart';
 import 'report_pdf_tables.dart';
 import 'report_scope.dart';
@@ -111,6 +113,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
   late ReportScope _scope;
 
+  CashierAttribution _cashier = const CashierAttribution();
   String _paymentMethod = 'all'; // all | cashier | bank
   String _sortBy = 'date'; // date | amount | fio | account_number
   String _sortOrder = 'desc'; // desc | asc
@@ -166,6 +169,21 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
       offBalance: widget.initialOffBalance,
     );
 
+    ref.listenManual(permissionStateProvider, (previous, next) {
+      if (previous?.hasReportAccess != true) return;
+      if (!next.hasReportAccess || (canSeeCashAccounts(previous!) && !canSeeCashAccounts(next))) {
+        ++_reqSeq;
+        setState(() {
+          _cashier = const CashierAttribution();
+          _rows = [];
+          _count = _cashierCount = _bankCount = 0;
+          _total = _cashierAmount = _bankAmount = 0;
+          _hasMore = _pendingRefresh = false;
+          _error = 'Доступ к отчёту изменился';
+        });
+        if (next.hasReportAccess) _loadPayments();
+      }
+    });
     _loadPayments();
 
     subscribeRealtime(
@@ -229,7 +247,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
   Map<String, dynamic> _buildQueryParams() {
     final qp = <String, dynamic>{
-      'payment_method': _paymentMethod,
+      ..._cashier.query,
+      'payment_method': _cashier.active ? 'cashier' : _paymentMethod,
       'group_by_tx': true,
       'sort_by': _sortBy,
       'sort_order': _sortOrder,
@@ -555,6 +574,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     };
     return '$basis · ${_activeTimeSummary()} · ${_scope.label} · '
         'Снятые с баланса — ${_scope.balanceLabel.toLowerCase()} · $method'
+        '${_cashier.active ? ' · ${_cashier.label}' : ''}'
         '${_searchCtrl.text.trim().isEmpty ? '' : ' · Поиск «${_searchCtrl.text.trim()}»'}';
   }
 
@@ -572,6 +592,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
         options: Options(responseType: ResponseType.bytes),
       );
       if (resp.statusCode == 200 && mounted) {
+        CashierAttribution.verify(qp, resp.headers.value(CashierAttribution.header));
         final bytes = Uint8List.fromList(resp.data as List<int>);
         final saved = await FileExportHelper.exportBytes(
           bytes: bytes,
@@ -636,7 +657,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
         final loc = (r['location_name'] ?? r['address'] ?? '—').toString();
         final per = (r['period_label'] ?? '—').toString();
         final ch = (r['channel_label'] ?? '').toString();
-        final cashier = (r['cashier'] ?? '').toString();
+        final cashier = CashierAttribution.registerLabel(r);
         final amt = fmtRub((r['amount'] as num?)?.toDouble() ?? 0.0);
         return [when, '$fio\nЛ/С $acc', loc, per, '$ch\n$cashier', amt];
       }).toList();
@@ -740,7 +761,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
   void _openPaymentDetailSheet(Map<String, dynamic> row) {
     final isXls = row['channel'] == 'xls_registry';
-    final isBank = isXls || row['payment_method'] == 'bank';
+    final isBank = CashierAttribution.bank(row);
     final methodLabel = isXls
         ? 'Банк (реестр XLS)'
         : (isBank ? 'Банк' : 'Касса');
@@ -923,11 +944,11 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                           label: 'Способ оплаты',
                           value: methodLabel,
                         ),
-                        IosDetailRow(
-                          icon: Icons.badge_outlined,
-                          label: isXls ? 'Источник' : 'Кто принял',
-                          value: (row['cashier'] ?? '—').toString(),
-                        ),
+                        if (CashierAttribution.fromPayment(row) case final info?) ...[
+                          IosDetailRow(icon: Icons.badge_outlined, label: 'Кассир', value: info.person ?? 'Не указан'),
+                          if (info.desk case final desk?)
+                            IosDetailRow(icon: Icons.point_of_sale, label: 'Касса', value: desk),
+                        ],
                         if ((row['note'] ?? '').toString().isNotEmpty)
                           IosDetailRow(
                             icon: Icons.notes_rounded,
@@ -1109,6 +1130,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                             [
                               _scope.label,
                               _scope.balanceDescription,
+                              if (_cashier.active) _cashier.label,
                               if (_paymentMethod != 'all') _paymentMethod == 'bank' ? 'Банк' : 'Касса',
                               if (_searchCtrl.text.trim().isNotEmpty) 'Поиск «${_searchCtrl.text.trim()}»',
                             ].join(' · '),
@@ -1171,12 +1193,13 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                     action: (_scope.locationId != null ||
                             _scope.boilerHouseId != null ||
                             _scope.offBalance != 'exclude' ||
-                            _paymentMethod != 'all' ||
+                            _cashier.active || _paymentMethod != 'all' ||
                             _searchCtrl.text.trim().isNotEmpty)
                         ? OutlinedButton(
                             onPressed: () {
                               setState(() {
                                 _scope = const ReportScope();
+                                _cashier = const CashierAttribution();
                                 _paymentMethod = 'all';
                                 _searchCtrl.clear();
                               });
@@ -1403,14 +1426,50 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               'cashier': 'Касса',
               'bank': 'Банк',
             },
-            selected: _paymentMethod,
+            selected: _cashier.active ? 'cashier' : _paymentMethod,
             onChanged: (val) {
-              setState(() => _paymentMethod = val);
+              setState(() {
+                _paymentMethod = val;
+                if (val != 'cashier') _cashier = const CashierAttribution();
+              });
               _loadPayments();
             },
           ),
           const SizedBox(height: 10),
 
+          if (ref.watch(permissionStateProvider).hasReportAccess ||
+              (ref.watch(currentOrganizationFunctionProvider).hasUk &&
+                  ref.watch(permissionStateProvider).hasPermission(PermissionKey.financeRead))) ...[
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                CashierFilterChip(value: _cashier, onChanged: (value) {
+                  setState(() {
+                    _cashier = value;
+                    if (value.active && _paymentMethod == 'bank') _paymentMethod = 'all';
+                  });
+                  _loadPayments();
+                }),
+                if (ref.watch(currentOrganizationFunctionProvider).hasUk &&
+                    ref.watch(permissionStateProvider).hasPermission(PermissionKey.financeRead))
+                  ActionChip(
+                    avatar: const Icon(Icons.point_of_sale, size: 17),
+                    label: const Text('Обороты касс'),
+                    onPressed: () {
+                      final query = _buildQueryParams();
+                      final from = DateTime.tryParse('${query['date_from']}');
+                      final to = DateTime.tryParse('${query['date_to']}');
+                      final today = DateUtils.dateOnly(DateTime.now());
+                      final period = from != null && to != null && !from.isAfter(today)
+                          ? FinancePeriod.range(from, to.isAfter(today) ? today : to) : null;
+                      Navigator.of(context).pushNamed('/finance/cash-desks', arguments: period);
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
           // Строка 5: Поиск + Сортировка
           LayoutBuilder(
             builder: (context, box) {
@@ -1651,8 +1710,10 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               InkWell(
                 borderRadius: BorderRadius.circular(12),
                 onTap: () {
-                  setState(() => _paymentMethod =
-                      _paymentMethod == 'cashier' ? 'all' : 'cashier');
+                  setState(() {
+                    _paymentMethod = _cashier.active || _paymentMethod == 'cashier' ? 'all' : 'cashier';
+                    _cashier = const CashierAttribution();
+                  });
                   _loadPayments();
                 },
                 child: IosStatusPill(
@@ -1665,8 +1726,10 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               InkWell(
                 borderRadius: BorderRadius.circular(12),
                 onTap: () {
-                  setState(() =>
-                      _paymentMethod = _paymentMethod == 'bank' ? 'all' : 'bank');
+                  setState(() {
+                    _cashier = const CashierAttribution();
+                    _paymentMethod = _paymentMethod == 'bank' ? 'all' : 'bank';
+                  });
                   _loadPayments();
                 },
                 child: IosStatusPill(
@@ -1775,7 +1838,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   Widget _buildPaymentTile(BuildContext context, Map<String, dynamic> row) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final isXls = row['channel'] == 'xls_registry';
-    final isBank = isXls || row['payment_method'] == 'bank';
+    final isBank = CashierAttribution.bank(row);
     final methodBadge = isXls ? 'Банк · XLS' : (isBank ? 'Банк' : 'Касса');
     final channelColor =
         isBank ? AppTheme.accent(context) : AppTheme.green(context);
@@ -1792,7 +1855,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     final pLabel = row['period_label']?.toString();
     final pFallback = row['period_is_doc_fallback'] == true;
     final when = paymentRegisterWhen(row, includeDate: _sortBy != 'date');
-    final cashier = (row['cashier'] ?? '').toString();
+    final cashier = CashierAttribution.registerLabel(row);
     final services = ((row['services'] as List?) ?? const [])
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))

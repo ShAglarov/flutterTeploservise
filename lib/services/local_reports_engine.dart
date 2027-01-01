@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:convert';
 import 'package:drift/drift.dart' show Variable;
+import '../models/cashier_attribution.dart';
 import '../utils/tariff_rates.dart';
 import 'offline_cache_store.dart';
 import 'report_turnover.dart';
@@ -150,7 +151,7 @@ abstract final class LocalReportsEngine {
     if (!_types.contains(type)) return null;
     if (_paymentReports.contains(type)) {
       if (await store.warmedAt('cashier_operations') == null) return null;
-      if (q['source'] != 'cashier' &&
+      if (!CashierAttribution.filtered(q) && q['source'] != 'cashier' &&
           q['payment_method'] != 'cashier' &&
           await store.warmedAt('xls_payment_details') == null) {
         return null;
@@ -193,10 +194,11 @@ abstract final class LocalReportsEngine {
     final payments = _paymentReports.contains(type);
     final operations = <_Row>[
       if (payments) ...await store.cashierOperations(),
-      if (payments && q['source'] != 'cashier')
+      if (payments && !CashierAttribution.filtered(q) && q['source'] != 'cashier')
         ...await store.getRecords('xls_payment_detail'),
     ];
     if (payments) {
+      if (_missingDesks(q, operations)) return null;
       operations.removeWhere(
         (r) =>
             r['is_undone'] == true ||
@@ -771,6 +773,59 @@ abstract final class LocalReportsEngine {
     };
   }
 
+  static bool _missingDesks(_Query q, List<_Row> ops) =>
+      q['cash_account_id'] != null && ops.any((op) =>
+          op['operation_type'] == 'payment' && op['is_undone'] != true &&
+          !op.containsKey('cash_account_id') && !op.containsKey('cashier_id') &&
+          CashierAttribution.fromPayment(op) != null);
+
+  /// No partial totals: before both snapshots are installed the interceptor
+  /// may serve only an exact cached response with the same filters.
+  static Future<List<Map<String,dynamic>>?> filterDocuments(
+    OfflineCacheStore store, Map<String,String> q, List<Map<String,dynamic>> docs,
+  ) async {
+    if (!CashierAttribution.filtered(q)) return docs;
+    if (await store.warmedAt('payment_documents_full') == null ||
+        await store.warmedAt('cashier_operations') == null) {
+      return null;
+    }
+    final ops = await store.cashierOperations();
+    if (_missingDesks(q, ops)) return null;
+    final sums = <int,int>{};
+    final accounts = {for (final doc in docs) _int(doc['id']): _int(doc['account_id'])};
+    for (final op in ops) {
+      if (op['operation_type'] != 'payment' || op['is_undone'] == true ||
+          CashierAttribution.fromPayment(op)?.matches(q) != true) {
+        continue;
+      }
+      final doc = _int(op['payment_document_id'] ?? op['doc_id']);
+      if (op['account_id'] != null && accounts[doc] != _int(op['account_id'])) continue;
+      if (doc > 0) sums[doc] = (sums[doc] ?? 0) + _cents(op['amount']);
+    }
+    return [
+      for (final doc in docs)
+        if (sums[_int(doc['id'])] case final cents?)
+          {...doc, 'matched_paid': cents / 100},
+    ];
+  }
+
+  static Future<Map<String,dynamic>?> cashierDirectory(OfflineCacheStore store) async {
+    if (await store.warmedAt('cashier_operations') == null) return null;
+    final people = <int,String>{};
+    final desks = <int,String>{};
+    for (final op in await store.cashierOperations()) {
+      if (op['operation_type'] != 'payment' || op['is_undone'] == true) continue;
+      final info = CashierAttribution.fromPayment(op);
+      if (info == null) continue;
+      if (info.cashierId case final id?) people[id] = info.person!;
+      if (info.cashAccountId case final id?) desks[id] = info.desk!;
+    }
+    List<_Row> choices(Map<int,String> names) => [
+      for (final e in names.entries) {'id':e.key, 'name':e.value},
+    ];
+    return {'cashiers': choices(people), 'cash_accounts': choices(desks)};
+  }
+
   static Object _payments(
     String type,
     _Query q,
@@ -779,7 +834,19 @@ abstract final class LocalReportsEngine {
     bool Function(_Row) inScope,
   ) {
     final byId = {for (final d in docs) d['id']: d};
+    // Classify each service line before collapsing a multi-service receipt.
+    // A check contributes at most once to each service or declared period.
+    final slices = <String, Map<Object, _Row>>{};
+    final labels = <String,String>{};
+    void addSlice(String category, Object check, _Row line) {
+      final totals = (slices[category] ??= {})[check] ??= <String,dynamic>{
+        'operations_count': 0, 'amount': 0,
+      };
+      totals['operations_count']++;
+      totals['amount'] = (_cents(totals['amount']) + _cents(line['amount'])) / 100;
+    }
     final checks = <Object, _Row>{};
+    final searchHits = <Object>{};
     final shift =
         type == 'cashier-shift' &&
             !q.containsKey('date_from') &&
@@ -798,11 +865,9 @@ abstract final class LocalReportsEngine {
           (q['source'] == 'xls' || q['source'] == 'xls_registry') && !xls) {
         continue;
       }
-      if (q['cashier_id'] != null &&
-          (xls || q['cashier_id'] != '${op['created_by']}')) {
-        continue;
-      }
-      final method = xls || op['payment_method'] == 'bank' ? 'bank' : 'cashier';
+      final info = CashierAttribution.fromPayment(op);
+      if (CashierAttribution.filtered(q) && info?.matches(q) != true) continue;
+      final method = CashierAttribution.bank(op) ? 'bank' : 'cashier';
       if (q['payment_method'] != null &&
           q['payment_method'] != 'all' &&
           q['payment_method'] != method) {
@@ -837,10 +902,11 @@ abstract final class LocalReportsEngine {
         'doc_period': period,
         'date': date,
         'amount': _cents(op['amount']) / 100,
-        'cashier':
-            op['created_by_name'] ??
-            op['cashier'] ??
-            (xls ? 'Реестр XLS' : 'Касса'),
+        'cashier': xls ? 'Реестр XLS' : method == 'bank' ? 'Банк' : info?.person ?? 'Касса',
+        'cashier_id': info?.cashierId,
+        'cashier_name': info?.person,
+        'cash_account_id': info?.cashAccountId,
+        'cash_account_name': info?.desk,
         'channel': xls ? 'xls_registry' : 'cashier',
         'payment_method': method,
         'channel_label': xls
@@ -851,18 +917,48 @@ abstract final class LocalReportsEngine {
         'payment_method_label': method == 'bank' ? 'Банк' : 'Касса',
         'operations_count': 1,
       };
-      if (!inScope(row) ||
-          (!search.matchesAccount(row) &&
-              !'${row['cashier'] ?? ''}'.toLowerCase().contains(search.text))) {
-        continue;
-      }
+      if (!inScope(row)) continue;
       final key =
           !xls &&
               op['tx_group_id'] != null &&
               op['tx_group_id'] != '' &&
               q['group_by_tx'] != 'false'
-          ? (op['tx_group_id'], row['doc_id'], row['account_id'])
+          ? (
+              op['tx_group_id'],
+              // Client and historical server groups can share an identifier.
+              op['client_tx_id'] == op['tx_group_id'],
+              row['doc_id'],
+              row['account_id'],
+              method,
+              op['created_by'],
+              info?.cashierId,
+              info?.cashAccountId,
+            )
           : (xls, op['id']);
+      if (type == 'payments-register' && search.text.isNotEmpty &&
+          (search.matchesAccount(row) || '${row['note'] ?? ''}'.toLowerCase().contains(search.text))) {
+        searchHits.add(key);
+      }
+      if (type == 'cashier-shift' && !xls) {
+        final service = row['service']?.toString() ?? '';
+        labels[service] = _services[service] ?? row['service_label']?.toString() ??
+            (service.isEmpty ? 'Без указания услуги' : service);
+        addSlice(service, key, row);
+      } else if (type == 'payment-structure') {
+        final start = row['period_from'] ?? row['period_start'];
+        final end = row['period_to'] ?? row['period_end'];
+        final from = _monthIndex(start ?? end);
+        final to = _monthIndex(end ?? start);
+        final ref = _monthIndex(row['doc_period']);
+        final kind = from == 0 || to == 0 || ref == 0
+            ? 'unclassified'
+            : math.max(from, to) < ref
+            ? 'debt'
+            : math.min(from, to) > ref
+            ? 'advance'
+            : from == to ? 'current' : 'unclassified';
+        addSlice(kind, key, row);
+      }
       final existing = checks[key];
       if (existing == null) {
         checks[key] = row;
@@ -876,6 +972,9 @@ abstract final class LocalReportsEngine {
           existing['payment_method_label'] = 'Банк';
         }
       }
+    }
+    if (type == 'payments-register' && search.text.isNotEmpty) {
+      checks.removeWhere((key, _) => !searchHits.contains(key));
     }
     final rows = checks.values.toList();
     final field = q['sort_by'] ?? (type == 'top-payments' ? 'amount' : 'date');
@@ -904,42 +1003,76 @@ abstract final class LocalReportsEngine {
       'by_channel': groups('channel'),
       'by_payment_method': groups('payment_method'),
     };
-    if (type == 'top-payments') return shown;
+    if (type == 'top-payments') {
+      final totals = <_Row>[];
+      for (final group in _group(rows, 'doc_id').entries) {
+        final doc = byId[group.key];
+        final cents = _sum(group.value, 'amount');
+        if (doc == null || cents <= 0) continue;
+        final dates = group.value.map((row) => row['date'] as String).toList()..sort();
+        totals.add({...doc, 'doc_id': doc['id'], 'total_paid': cents / 100, 'payment_date': dates.last});
+      }
+      totals.sort((a,b) => _cents(b['total_paid']).compareTo(_cents(a['total_paid'])));
+      return _page(totals, q);
+    }
+    final people = <int?,List<_Row>>{};
+    final desks = <int,List<_Row>>{};
+    for (final row in rows) {
+      if (row['payment_method'] == 'cashier' && row['_local_pending'] != true) {
+        (people[row['cashier_id'] as int?] ??= []).add(row);
+      }
+      if (row['cash_account_id'] case final int id) (desks[id] ??= []).add(row);
+    }
+    _Row metrics(List<_Row> batch) {
+      final average = batch.isEmpty ? 0.0 : (_sum(batch, 'amount') / batch.length).round() / 100;
+      return {
+        ...subtotal(batch),
+        'operations': batch.length,
+        'accounts': batch.map((row) => row['account_id']).whereType<int>().toSet().length,
+        'average': average,
+        'avg': average,
+      };
+    }
     final cashiers = [
-      for (final e in _group(rows, 'cashier').entries)
-        <String, dynamic>{...subtotal(e.value), 'cashier': e.key},
+      for (final e in people.entries)
+        <String, dynamic>{
+          ...metrics(e.value),
+          'cashier_id': e.key,
+          'cashier': e.key == null ? 'Не указан' : e.value.first['cashier'],
+        },
     ];
     if (type == 'cashier-performance') return cashiers;
     if (type == 'cashier-shift') {
+      final shiftRows = rows.where((r) => r['channel'] != 'xls_registry').toList();
+      final xls = rows.where((r) => r['channel'] == 'xls_registry').toList();
       return <String, dynamic>{
         ...summary,
+        ...metrics(shiftRows),
+        'xls_registry_count': xls.length,
+        'xls_registry_total': _sum(xls, 'amount') / 100,
         'date': shift,
         'by_day': [
           for (final e in _group(rows, 'date').entries)
-            {...subtotal(e.value), 'date': e.key},
+            {
+              ...metrics(e.value.where((r) => r['channel'] != 'xls_registry').toList()),
+              'date': e.key,
+              'xls_registry_total': _sum(e.value.where((r) => r['channel'] == 'xls_registry'), 'amount') / 100,
+              'xls_registry_count': e.value.where((r) => r['channel'] == 'xls_registry').length,
+            },
         ],
         'by_cashier': cashiers,
+        'by_cash_account': [
+          for (final e in desks.entries)
+            {...metrics(e.value), 'cash_account_id': e.key, 'cash_account_name': e.value.first['cash_account_name']},
+        ],
         'by_service': [
-          for (final e in _group(rows, 'service').entries)
-            {...subtotal(e.value), 'service': e.key},
+          for (final e in slices.entries)
+            {...subtotal(e.value.values.toList()), 'label': labels[e.key], 'service': e.key, 'key': e.key},
         ],
       };
     }
     if (type == 'payment-structure') {
-      final parts = <String, List<_Row>>{};
-      for (final row in rows) {
-        final from = _monthIndex(row['period_from']),
-            to = _monthIndex(row['period_to']);
-        final ref = _monthIndex(row['doc_period']);
-        final key = from == 0 || to == 0 || ref == 0 || from != to
-            ? 'unclassified'
-            : from < ref
-            ? 'debt'
-            : from > ref
-            ? 'advance'
-            : 'current';
-        (parts[key] ??= []).add(row);
-      }
+      final parts = slices.map((key, checks) => MapEntry(key, checks.values.toList()));
       return <String, dynamic>{
         ...summary,
         'buckets': [

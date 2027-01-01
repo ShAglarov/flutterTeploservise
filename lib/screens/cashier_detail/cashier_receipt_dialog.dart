@@ -942,6 +942,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                                   ],
                                   const SizedBox(height: 8),
                                   _buildPartialOperationHint(context, activeData!),
+                                  _acceptedBy(activeData),
                                   _buildMobileReadableReceiptSheet(context, activeData),
                                   _chargeDetails(activeData),
                                   const SizedBox(height: 10),
@@ -968,7 +969,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                                             child: Text(
                                               'Стандарт: ${_activeStyle.shortLabel} · ${_prefs.receiptLayout.label}'
                                               '${_prefs.receiptLayout.maxSectors > 1 ? ' · сектор ${_prefs.receiptSector}' : ''}'
-                                              '${(activeData.cashierName ?? '').isNotEmpty ? ' · Кассир: ${activeData.cashierName}' : ''}',
+                                              '${(activeData.cashierName ?? '').isNotEmpty ? ' · Для печати: ${activeData.cashierName}' : ''}',
                                               style: const TextStyle(
                                                 fontSize: 12.5,
                                                 fontWeight: FontWeight.w600,
@@ -1703,6 +1704,18 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     );
   }
 
+  // The actual operator is shown only in the app. A configurable print
+  // signature must never change attribution or disclose a name on paper.
+  Widget _acceptedBy(ReceiptDataModel data) {
+    final label = data.acceptedBy?.label;
+    if (label == null || label.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(label, key: const Key('receipt_accepted_by'),
+          style: const TextStyle(fontWeight: FontWeight.w600)),
+    );
+  }
+
   Widget _buildPartialOperationHint(BuildContext context, ReceiptDataModel d) {
     if (d.receiptScope != 'operation' || !_canSwitchScope) {
       return const SizedBox.shrink();
@@ -1811,6 +1824,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildPartialOperationHint(context, d),
+        _acceptedBy(d),
         _chargeDetails(d),
         // ── Блок оплаченных месяцев, переплаты и итогового сальдо ──
         Container(

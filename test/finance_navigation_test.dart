@@ -32,6 +32,23 @@ class _Api extends FinanceApi {
       return <Map<String, dynamic>>[];
     }
     if (path == '/journal/counts') return [];
+    if (path == '/cash-desks/routing') {
+      return {'organization_id': 1, 'revision': 0, 'accounts': []};
+    }
+    if (path == '/cash-desks/summary') {
+      const empty = <String, dynamic>{
+        'bank_income_cents': 0,
+        'bank_refund_cents': 0,
+      };
+      return {
+        'today': settings['today'],
+        'from_date': '2026-06-01',
+        'to_date': settings['today'],
+        'desks': [],
+        'bank_total': empty,
+        'separate_bank': empty,
+      };
+    }
     if (path == '/policy') {
       return {
         'versions': versions,
@@ -113,6 +130,63 @@ Future<ProviderContainer> _show(
 }
 
 void main() {
+  for (final (route, path, grant, enabled, mode) in [
+    ('cash-desks', 'summary', 'finance.read', true, OrganizationFunction.both),
+    (
+      'cash-desks',
+      'summary',
+      'finance.cashier',
+      false,
+      OrganizationFunction.uk,
+    ),
+    (
+      'bank-routing',
+      'routing',
+      'finance.manage',
+      true,
+      OrganizationFunction.uk,
+    ),
+    ('bank-routing', 'routing', 'finance.read', false, OrganizationFunction.uk),
+    (
+      'bank-routing',
+      'routing',
+      'finance.manage',
+      false,
+      OrganizationFunction.rso,
+    ),
+  ]) {
+    testWidgets('Права на $route · $grant · ${mode.name}', (t) async {
+      final api = _Api();
+      final scope = await _show(
+        t,
+        api,
+        grants: [grant],
+        mode: mode,
+        home: const Scaffold(),
+      );
+      Navigator.of(
+        t.element(find.byType(Scaffold)),
+      ).pushNamed('/finance/$route');
+      await t.pumpAndSettle();
+      if (enabled) {
+        expect(api.paths, ['/cash-desks/$path']);
+        final title = path == 'summary'
+            ? 'Кассы и кассиры'
+            : 'Поступления банка';
+        expect(find.text(title), findsOneWidget);
+        await t.scrollUntilVisible(find.text('Кассы и счета'), 180);
+        expect(find.text('Кассы и счета'), findsOneWidget);
+        scope.read(currentOrganizationProvider.notifier).set(2);
+        await t.pumpAndSettle();
+        expect(find.text(title), findsNothing);
+        expect(find.text('Кассы и счета'), findsNothing);
+      } else {
+        expect(api.paths, isEmpty);
+      }
+      expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+    });
+  }
+
   testWidgets('2.12. У чека, выплаты и движения независимые адресаты', (
     t,
   ) async {

@@ -94,6 +94,39 @@ void main() {
     expect(sheet.findAllElements('autoFilter').single.getAttribute('ref'), 'A4:O6');
   });
 
+  test('В выгрузке по кассе и кассиру банковская оплата не попадает в итог', () async {
+    await store.putRecords(OfflineCollections.cashierOperation, [
+      for (final (id, method) in [(1, 'cash'), (2, 'bank')])
+        OfflineRecord('$id', {
+          'id': id,
+          'payment_document_id': 5,
+          'amount': id == 1 ? 12.01 : 18.49,
+          'payment_date': '2026-12-12',
+          'payment_method': method,
+          'operation_type': 'payment',
+          'service': 'heating',
+          'cashier_id': 1,
+          'cashier_name': 'Сотрудник',
+          'cash_account_id': 22,
+          'cash_account_name': 'Касса №2',
+        }, parentId: 5),
+    ]);
+    await store.markWarmed('cashier_operations');
+    await store.markWarmed('xls_payment_details');
+    await store.markWarmed('payment_documents_full');
+    const filter = {'cash_account_id': '22', 'cashier_id': '1'};
+    expect(await localReportExport(store, register, filter, hideDesks: true), isNull);
+    final bytes = await localReportExport(store, register, filter);
+    final zip = ZipDecoder().decodeBytes(bytes!, verify: true);
+    final sheet = XmlDocument.parse(utf8.decode(zip.findFile('xl/worksheets/sheet1.xml')!.content));
+    XmlElement cell(String ref) => sheet.findAllElements('c').singleWhere((e) => e.getAttribute('r') == ref);
+    expect(cell('N5').innerText, 'Сотрудник');
+    expect(cell('P5').innerText, 'Касса №2');
+    expect(cell('M5').innerText, '12.01');
+    expect(cell('M6').getElement('v')?.innerText, '12.01');
+    expect(sheet.findAllElements('autoFilter').single.getAttribute('ref'), 'A4:P5');
+  });
+
   test('Отчёты по инцидентам формируются с кириллицей без сетевых шрифтов', () async {
     await db
         .into(db.incidents)

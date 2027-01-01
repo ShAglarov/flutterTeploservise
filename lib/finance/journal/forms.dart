@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart' show PdfPreview;
@@ -18,6 +19,7 @@ import 'screens.dart' show JournalScreen;
 
 part 'accounts.dart';
 part 'bank_requisites.dart';
+part 'cash_balance.dart';
 
 typedef _Row = Map<String, dynamic>;
 typedef _Records = List<_Row>;
@@ -172,6 +174,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   bool _blocked(_Intent intent, {required bool checkOnly}) {
     if (_busy || _refreshing || _bankConflict) return true;
     if (checkOnly) return _checkUnavailable(intent);
+    if (_onlineOnly && financeIsOffline(api)) return true;
     if (_unknown || reviewIssue != null) return true;
     if (!financeIsOffline(api) &&
         financeSyncFor(api)?.snapshotFor(readKeys) != null) {
@@ -182,6 +185,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   }
 
   String get title;
+  bool get _onlineOnly => false;
   bool get _allowed => true;
   bool permitted(PermissionSnapshot access);
   Future<void> load();
@@ -366,6 +370,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
 
   void _review() {
     if (!sessionActive || _busy || _refreshing) return;
+    if (_onlineOnly && financeIsOffline(api)) return;
     FocusScope.of(context).unfocus();
     if (!validateJournalFields(_form.currentState!)) {
       setState(() => _error = 'Проверьте выделенные поля');
@@ -529,9 +534,12 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
     final pending = _pending;
     final offline = financeIsOffline(api);
     final queueable =
-        pending != null && !pending.patch && pending.attachment == null;
+        !_onlineOnly &&
+        pending != null &&
+        !pending.patch &&
+        pending.attachment == null;
     final blocked = pending == null
-        ? _busy || _refreshing
+        ? _busy || _refreshing || (_onlineOnly && offline)
         : _blocked(pending, checkOnly: _unknown);
     return PopScope<int>(
       canPop: !_busy && (pending == null || _unknown || _stored),

@@ -1,3 +1,4 @@
+import '../../../models/cashier_attribution.dart';
 import 'package:flutter/material.dart';
 import '../../../widgets/ios_ui.dart';
 import '../../../utils/app_theme.dart';
@@ -100,6 +101,7 @@ class CashierShiftSection extends StatelessWidget {
     final days = (data['by_day'] as List? ?? const []).cast<Map<String, dynamic>>();
     final services =
         ((data['by_service'] as List?) ?? const []).cast<Map<String, dynamic>>();
+    final desks = (data['by_cash_account'] as List? ?? const []).whereType<Map>();
     final cashiers =
         ((data['by_cashier'] as List?) ?? const []).cast<Map<String, dynamic>>();
     final undone = (data['undone'] as num?)?.toInt() ?? 0;
@@ -116,7 +118,7 @@ class CashierShiftSection extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              _Metric(label: 'Принято в кассе', value: _money(data['total'] as num?),
+              _Metric(label: 'Оплаты без XLS', value: _money(data['total'] as num?),
                   color: AppTheme.green(context)),
               _Metric(label: 'Чеков',
                   value: '${(data['operations'] as num?)?.toInt() ?? 0}',
@@ -138,6 +140,11 @@ class CashierShiftSection extends StatelessWidget {
                 ),
             ],
           ),
+          const SizedBox(height: 8),
+          Text(
+            'Общий итог без XLS может включать банк. В разбивке по кассирам и кассам учтены только наличные.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
           if (days.isNotEmpty) ...[
             const SizedBox(height: 14),
             const Text('Смены по дням', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
@@ -148,7 +155,7 @@ class CashierShiftSection extends StatelessWidget {
                 dataRowMinHeight: 32, dataRowMaxHeight: 40, headingRowHeight: 36,
                 columns: const [
                   DataColumn(label: Text('Дата')),
-                  DataColumn(label: Text('Касса'), numeric: true),
+                  DataColumn(label: Text('Оплаты без XLS'), numeric: true),
                   DataColumn(label: Text('Чеки'), numeric: true),
                   DataColumn(label: Text('ЛС'), numeric: true),
                   DataColumn(label: Text('Средний чек'), numeric: true),
@@ -181,9 +188,16 @@ class CashierShiftSection extends StatelessWidget {
                   '${(s['count'] as num?)?.toInt() ?? 0} оп.',
                 )),
           ],
+          if (desks.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('По кассам · наличные', style: Theme.of(context).textTheme.titleSmall),
+            for (final desk in desks)
+              _row(context, desk['cash_account_name']?.toString() ?? 'Касса №${desk['cash_account_id']}',
+                  _money(desk['amount'] as num?), '${desk['count'] ?? 0} оп.'),
+          ],
           if (cashiers.isNotEmpty) ...[
             const SizedBox(height: 12),
-            Text('По кассирам',
+            Text('По кассирам · наличные',
                 style: TextStyle(
                     fontSize: 12, fontWeight: FontWeight.w600,
                     color: cs.onSurface.withAlpha(175))),
@@ -200,7 +214,7 @@ class CashierShiftSection extends StatelessWidget {
               );
             }),
           ],
-          if (services.isEmpty && cashiers.isEmpty && days.isEmpty && (data['xls_registry_count'] ?? 0) == 0)
+          if (services.isEmpty && cashiers.isEmpty && desks.isEmpty && days.isEmpty && (data['xls_registry_count'] ?? 0) == 0)
             Padding(
               padding: const EdgeInsets.only(top: 12),
               child: Text('За период платежей не было',
@@ -349,7 +363,7 @@ class PaymentsRegisterSection extends StatelessWidget {
                     children: [
                       if (channelLabel != null && channelLabel.isNotEmpty) ...[
                         IosStatusPill(
-                          label: isXls ? 'XLS' : 'Касса',
+                          label: isXls ? 'XLS' : CashierAttribution.bank(r) ? 'Банк' : 'Касса',
                           color: isXls ? AppTheme.accent(context) : AppTheme.green(context),
                         ),
                         const SizedBox(width: 6),
@@ -369,7 +383,7 @@ class PaymentsRegisterSection extends StatelessWidget {
                       paymentRegisterWhen(r),
                       r['service']?.toString() ?? '',
                       if (period.isNotEmpty) 'за $period',
-                      r['cashier']?.toString() ?? '',
+                      CashierAttribution.registerLabel(r),
                     ].where((e) => e.isNotEmpty).join(' · '),
                     style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
                   ),

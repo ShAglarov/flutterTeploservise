@@ -10,6 +10,8 @@ import '../../utils/realtime_screen_mixin.dart';
 import '../cashier_detail/cashier_detail_screen.dart';
 import 'reports.dart';
 import 'report_scope.dart';
+import 'cashier_filters.dart';
+import '../../services/permission_service.dart';
 import 'report_presets.dart';
 import 'report_sections/report_sections.dart';
 
@@ -67,6 +69,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   // Параметры
   int _topN = 10;
   double _debtThreshold = 0;
+  CashierAttribution _cashier = const CashierAttribution();
   String _paymentSource = 'all'; // all | cashier | xls
   double _courtMinDebt = 5000;
   int _courtMinMonths = 3;
@@ -102,7 +105,8 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   @override bool get byPaymentDate => _byPaymentDate;
   @override int get topN => _topN;
   @override double get debtThreshold => _debtThreshold;
-  @override String get paymentSource => _paymentSource;
+  @override String get paymentSource => _cashier.active ? 'cashier' : _paymentSource;
+  @override Map<String,int> get cashierFilters => _cashier.query;
   @override double get courtMinDebt => _courtMinDebt;
   @override int get courtMinMonths => _courtMinMonths;
   @override bool get onlyOverdue => _onlyOverdue;
@@ -117,7 +121,9 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
 
   bool _isPeriodOpen(String? p) => p != null && _periodMeta[p]?['is_closed'] == false;
 
-  String get _paymentSourceLabel => switch (_paymentSource) {
+  String get _paymentSourceLabel => _cashier.active &&
+      _selectedSectionSet.any(ReportFetchers.cashierEndpoints.containsKey)
+      ? 'Кассовые оплаты по фильтру' : switch (_paymentSource) {
     'cashier' => 'Только касса',
     'xls' => 'Только реестр XLS',
     _ => 'Все (Касса + XLS)',
@@ -130,6 +136,19 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     _fadeAnimation = CurvedAnimation(parent: _fadeController, curve: Curves.easeOut);
     _pulseController = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200));
     _loadPeriods();
+    ref.listenManual(permissionStateProvider, (prev, next) {
+      if (prev?.hasReportAccess != true) return;
+      if (!next.hasReportAccess || (canSeeCashAccounts(prev!) && !canSeeCashAccounts(next))) {
+        ++_inlineSeq;
+        setState(() {
+          _cashier = const CashierAttribution();
+          _reportResult = {};
+          _showResult = false;
+          _isGenerating = false;
+          _pendingSource = null;
+        });
+      }
+    });
     subscribeRealtime(
       const {
         'payment_document',
@@ -723,14 +742,26 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                           ButtonSegment(value: 'cashier', label: Text('Касса', style: TextStyle(fontSize: 11))),
                           ButtonSegment(value: 'xls', label: Text('XLS / банк', style: TextStyle(fontSize: 11))),
                         ],
-                        selected: {_paymentSource},
-                        onSelectionChanged: (v) => setState(() => _paymentSource = v.first),
+                        selected: {paymentSource},
+                        onSelectionChanged: (v) => setState(() {
+                          _paymentSource = v.first;
+                          if (v.first != 'cashier') _cashier = const CashierAttribution();
+                        }),
                         style: ButtonStyle(
                           visualDensity: VisualDensity.compact,
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                       ),
                     ),
+                    if (_selectedSectionSet.any(ReportFetchers.cashierEndpoints.containsKey)) ...[
+                      const SizedBox(height: 8),
+                      CashierFilterChip(value: _cashier, onChanged: (value) => setState(() {
+                        _cashier = value;
+                        if (value.active && _paymentSource == 'xls') _paymentSource = 'all';
+                      })),
+                      if (_cashier.active)
+                        const Text('Выбор действует в разделах кассы и оплат. Долги и начисления показаны по всем документам.'),
+                    ],
                   ],
                 ),
               ),
@@ -1050,6 +1081,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     'court_min_months': _courtMinMonths,
     'only_overdue': _onlyOverdue,
     'source': _paymentSource,
+    ..._cashier.query,
     'date_basis': _byPaymentDate ? 'payment_date' : 'billing_period',
   };
 
@@ -1070,6 +1102,9 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
       final debt = number('court_min_debt', 5000).clamp(1000, 50000).toDouble();
       final months = number('court_min_months', 3).toInt().clamp(1, 12);
       final src = config['source'];
+      if (config['cash_account_id'] != null && !canSeeCashAccounts(ref.read(permissionStateProvider))) {
+        throw const FormatException('Нет доступа к кассе');
+      }
       setState(() {
         _sectionOrder = [...keys, ..._sectionOrder.where((k) => !keys.contains(k))];
         _sections.updateAll((key, _) => keys.contains(key));
@@ -1082,6 +1117,10 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         _courtMinMonths = months;
         _onlyOverdue = config['only_overdue'] != false;
         _paymentSource = const {'cashier', 'xls'}.contains(src) ? src as String : 'all';
+        _cashier = _paymentSource == 'xls' ? const CashierAttribution() : CashierAttribution(
+          cashierId: CashierAttribution.id(config['cashier_id']),
+          cashAccountId: CashierAttribution.id(config['cash_account_id']),
+        );
         _byPaymentDate = config['date_basis'] == 'payment_date';
       });
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Настройки шаблона применены.')));
@@ -1161,7 +1200,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
     final selected = _selectedSectionSet;
     if (selected.isEmpty) return;
 
-    ++_inlineSeq;
+    final generation = ++_inlineSeq;
     _livePending = false;
     _pendingSource = null;
     clearReportCaches();
@@ -1182,9 +1221,9 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
       await fetchSectionBatch(
         dio,
         selected,
-        isCurrent: () => mounted,
+        isCurrent: () => mounted && generation == _inlineSeq,
         onCompleted: (section) {
-          if (!mounted) return;
+          if (!mounted || generation != _inlineSeq) return;
           setState(() {
             _progressLabel = sectionDefinitions.firstWhere(
               (s) => s.key == section, orElse: () => sectionDefinitions.first,
@@ -1193,11 +1232,11 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
           });
         },
       );
-      if (!mounted) return;
+      if (!mounted || generation != _inlineSeq) return;
       setState(() { _isGenerating = false; _showResult = true; });
       _fadeController.forward();
     } catch (e) {
-      if (mounted) {
+      if (mounted && generation == _inlineSeq) {
         setState(() { _isGenerating = false; _showResult = true; _error = '$e'; });
       }
     } finally {
@@ -1339,8 +1378,8 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                 data: _reportResult['cashier_shift'] as Map<String, dynamic>? ?? {}),
             'payment_structure' => PaymentStructureSection(
               data: _reportResult['payment_structure'] as Map<String, dynamic>? ?? {},
-              activeSource: _pendingSource ?? _paymentSource,
-              onSourceChanged: _onInlinePaymentSourceChanged,
+              activeSource: _pendingSource ?? paymentSource,
+              onSourceChanged: _cashier.active ? null : _onInlinePaymentSourceChanged,
             ),
             'cashier_performance' => CashierPerformanceSection(
                 rows: (_reportResult['cashier_performance'] as List?)
@@ -1350,8 +1389,8 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               data: _reportResult['payments_register'] as Map<String, dynamic>? ?? {},
               onPersonTap: _openAccountDoc,
               searchQuery: _searchQuery,
-              activeSource: _pendingSource ?? _paymentSource,
-              onSourceChanged: _onInlinePaymentSourceChanged,
+              activeSource: _pendingSource ?? paymentSource,
+              onSourceChanged: _cashier.active ? null : _onInlinePaymentSourceChanged,
             ),
 
               _ => const SizedBox.shrink(),
@@ -1381,6 +1420,8 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
           _filterChipWidget(Icons.event, _dateBasisLabel, Colors.teal),
         _filterChipWidget(Icons.format_list_numbered, 'Топ-$_topN', AppTheme.systemPurple),
         _filterChipWidget(Icons.payments_outlined, _paymentSourceLabel, Colors.teal),
+        if (_cashier.active && _selectedSectionSet.any(ReportFetchers.cashierEndpoints.containsKey))
+          _filterChipWidget(Icons.badge_outlined, _cashier.label, Colors.teal),
         if (_debtThreshold > 0)
           _filterChipWidget(Icons.filter_alt, 'Порог: ${_debtThreshold.toStringAsFixed(0)}₽', AppTheme.red(context)),
         if (_hasLegalSectionsSelected)
@@ -1448,6 +1489,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         'Снятые с баланса — ${_scope.balanceLabel.toLowerCase()}',
         if (payload.keys.any(ReportFetchers.cashierEndpoints.containsKey)) ...[
           _dateBasisLabel, _paymentSourceLabel,
+          if (_cashier.active) 'Кассовые разделы · ${_cashier.label}',
         ],
         if (onlyFound) 'Поиск «$query»',
       ].join(' · ');
@@ -1852,6 +1894,7 @@ class _ReportRefresh with ReportFetchers {
   @override int get topN => filters.topN;
   @override double get debtThreshold => filters.debtThreshold;
   @override String get paymentSource => filters.paymentSource;
+  @override Map<String,int> get cashierFilters => filters.cashierFilters;
   @override double get courtMinDebt => filters.courtMinDebt;
   @override int get courtMinMonths => filters.courtMinMonths;
   @override bool get onlyOverdue => filters.onlyOverdue;

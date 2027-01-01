@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'report_utils.dart';
 import 'report_pages.dart';
+import '../../models/cashier_attribution.dart';
 
 /// Mixin для fetch-логики конструктора отчётов.
 /// Требует от хоста предоставить доступ к state-переменным.
@@ -14,6 +15,7 @@ mixin ReportFetchers {
   bool get byPaymentDate => false;
   int get topN;
   double get debtThreshold;
+  Map<String, int> get cashierFilters => const {};
   String get paymentSource => 'all';
   double get courtMinDebt => 5000.0;
   int get courtMinMonths => 3;
@@ -378,7 +380,8 @@ mixin ReportFetchers {
     final params = {
       ...reportFilters,
       ...cashierDateParams,
-      'source': source,
+      ...cashierFilters,
+      'source': cashierFilters.isNotEmpty ? 'cashier' : source,
       'exclude_backfill': true,
       if (section == 'last_payments') 'limit': topN,
     };
@@ -389,6 +392,7 @@ mixin ReportFetchers {
       '/payment-documents/reports/${cashierEndpoints[section]}',
       queryParameters: params,
     );
+    CashierAttribution.verify(params, resp.headers.value(CashierAttribution.header));
     return resp.data;
   }
 

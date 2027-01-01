@@ -297,16 +297,28 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                         if (available.isNotEmpty) ...[
                           _choices(
                             'Выберите точку приёма платежей',
-                            available,
+                            [
+                              for (final item in available)
+                                {
+                                  ...item,
+                                  if (item['register'] != null)
+                                    'name':
+                                        "${item['name']} · ${item['register']}",
+                                },
+                            ],
                             account,
                             (id) => setState(() => account = id),
                           ),
+                          if (point?['register'] != null)
+                            Text("Аппарат · ${point?['register']}"),
                           _Submit(
                             api,
                             'Открыть смену',
                             enabled: point != null,
                             summary:
-                                'Касса «${point?['name']}». Приём наличных будет связан с этой точкой.'
+                                'Касса «${point?['name']}». '
+                                '${point?['register'] == null ? '' : "Аппарат ${point?['register']}. "}'
+                                'Приём наличных будет связан с этой точкой.'
                                 '${starting ? '\n\n$cashierStartNotice' : ''}',
                             check: reload,
                             submit: () async {
@@ -420,9 +432,9 @@ class _ShiftDetail extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final permissions = ref.watch(permissionStateProvider);
     final mayRead = permissions.hasPermission('finance.read');
-    final showAdvances = advanceMenu(ref).any(
-      const {'advance.cash', 'advance.read', 'advance.account'}.contains,
-    );
+    final showAdvances = advanceMenu(
+      ref,
+    ).any(const {'advance.cash', 'advance.read', 'advance.account'}.contains);
     Future<(_Row, _Row)> load({bool verify = false}) async {
       final values = await Future.wait([
         if (directory != null && !verify && financeIsOffline(api))
@@ -486,8 +498,11 @@ class _ShiftDetail extends ConsumerWidget {
                 leading: const Icon(Icons.request_quote_outlined),
                 title: const Text('Подотчёт за смену'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.pushNamed(context, advancePath,
-                    arguments: {'shift_id': id}),
+                onTap: () => Navigator.pushNamed(
+                  context,
+                  advancePath,
+                  arguments: {'shift_id': id},
+                ),
               ),
             if (pending > 0)
               ReceiptHint(

@@ -63,6 +63,11 @@ final dioProvider = Provider<Dio>((ref) {
     () => !ref.mounted || ref.read(isOfflineProvider),
     isActive: currentServer,
     requireListOwner: true,
+    // Assigned desks depend on a live receipt and an active assignment.
+    // The device snapshot alone cannot recheck either after a role change.
+    canReadCachedCashAccounts: () => ref.mounted && const {
+      PermissionKey.financeRead, PermissionKey.financeCorrect, PermissionKey.financeReconcile,
+    }.any(ref.read(permissionStateProvider).hasPermission),
     sessionKey: () => (
       refreshCoordinator.generation,
       TenantService.sessionGeneration,
@@ -81,6 +86,7 @@ final dioProvider = Provider<Dio>((ref) {
       final rights = ref.read(permissionStateProvider);
       if (!rights.isLoaded) return false;
       final scope = path.split('/').skip(1).firstOrNull;
+      if (path == '/payment-documents/cashier-filters') return rights.hasReportAccess;
       if (path == '/payment-documents/export/pdf' || path.startsWith('/payment-documents/reports/') || path == '/payment-documents/collection-analytics' || path == '/benefits/summary') return rights.hasReportAccess;
       if (path.startsWith('/archives/export/')) {
         return rights.hasPermission(PermissionKey.dataExport);

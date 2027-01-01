@@ -303,6 +303,10 @@ class _PaymentListState extends ConsumerState<_PaymentList> {
                 Text(
                   'ЛС ${row['account_number'] ?? '—'} · ${_stamp(row['payment_date'])}',
                 ),
+                if (!bank)
+                  Text('Кассир · ${row['cashier_name'] ?? 'Не указан'}'),
+                if (row['account_name'] != null)
+                  Text('${bank ? 'Счёт' : 'Касса'} · ${row['account_name']}'),
                 Text(
                   _paymentStatus(row),
                   style: Theme.of(context).textTheme.titleSmall,
@@ -432,7 +436,7 @@ class _PaymentDetail extends ConsumerWidget {
             Text('Дата оплаты ${_stamp(row['payment_date'])}'),
             Text('$acceptance · $channel'),
             Text('Синхронизация ${_stamp(row['synced_at'])}'),
-            Text('Кассир · ${row['cashier_name'] ?? 'Не указан'}'),
+            if (!bank) Text('Кассир · ${row['cashier_name'] ?? 'Не указан'}'),
             if (row['shift_id'] != null)
               if (journal || can('finance.cashier') || can('finance.reconcile'))
                 Align(
@@ -451,8 +455,12 @@ class _PaymentDetail extends ConsumerWidget {
                 )
               else
                 Text('Смена № ${row['shift_id']}'),
-            if (row['account_id'] != null)
+            if (row['account_name'] != null)
+              Text('${bank ? 'Счёт' : 'Касса'} · ${row['account_name']}')
+            else if (row['account_id'] != null)
               Text('${bank ? 'Счёт' : 'Касса'} № ${row['account_id']}'),
+            if (!bank && row['cash_register'] != null)
+              Text('Аппарат · ${row['cash_register']}'),
             if (bank && row['candidate_id'] != null)
               Text('Банковская сверка № ${row['candidate_id']}'),
             if (row['tx_group_id'] != null)

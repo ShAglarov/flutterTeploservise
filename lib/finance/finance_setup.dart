@@ -801,6 +801,17 @@ class _FinanceSetupState extends ConsumerState<FinanceSetup>
         onPressed: canSubmit && zoneError == null ? save : null,
         child: const Text('Сохранить настройки'),
       ),
+      const SizedBox(height: 12),
+      Card(
+        child: ListTile(
+          leading: const Icon(Icons.account_balance_outlined),
+          title: const Text('Поступления банка'),
+          subtitle: const Text('Выберите кассу для отчёта по каждому счёту.'),
+          onTap: busy
+              ? null
+              : () => Navigator.pushNamed(context, '/finance/bank-routing'),
+        ),
+      ),
       const SizedBox(height: 22),
       Card(
         margin: EdgeInsets.zero,

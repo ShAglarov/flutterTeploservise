@@ -129,6 +129,7 @@ final canAllocatePaymentProvider = Provider.autoDispose<bool>((ref) {
 
 class PaymentSources {
   const PaymentSources({
+    this.cashierName,
     this.shifts = const {},
     this.banks = const {},
     this.shiftAccounts = const {},
@@ -137,6 +138,7 @@ class PaymentSources {
     this.firstPayment = false,
   });
 
+  final String? cashierName;
   final Map<int, String> shifts;
   final Map<int, String> banks;
   final Map<int, int?> shiftAccounts;
@@ -150,7 +152,14 @@ class PaymentSources {
         item['id'] as int: item['name'] as String,
     };
     return PaymentSources(
-      shifts: names('shifts'),
+      cashierName: data['cashier_name'] as String?,
+      shifts: {
+        for (final item in data['shifts'] as List)
+          item['id'] as int: [
+            item['name'],
+            if (item['register'] != null) 'Аппарат ${item['register']}',
+          ].join(' · '),
+      },
       banks: names('banks'),
       shiftAccounts: {
         for (final item in data['shifts'] as List)
@@ -392,6 +401,13 @@ class _PaymentSourcePickerState extends ConsumerState<PaymentSourcePicker>
                       ),
               ),
             ),
+          if (!bank && current == null && data?.cashierName != null)
+            Text('Кассир · ${data!.cashierName}'),
+          if (!bank &&
+              current == null &&
+              selected != null &&
+              options.containsKey(selected))
+            Text('Касса · ${options[selected]}'),
           if (stale) ...[
             const Text(
               'Перенос недоступен. Проверьте связь и обновите список чеков.',
