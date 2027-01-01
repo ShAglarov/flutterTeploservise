@@ -693,8 +693,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final debtEnd = rawDebt is num
         ? rawDebt.toDouble()
         : double.tryParse(rawDebt?.toString() ?? '') ?? 0.0;
-    if (_hasDebt && debtEnd <= 0.005) return false;
-    if (_hasOverpayment && debtEnd >= -0.005) return false;
+    if (_hasDebt && debtEnd < 0.005) return false;
+    if (_hasOverpayment && debtEnd > -0.005) return false;
     if (_hasCourtDecision) {
       final lc = LegalCaseSummary.tryFromDynamic(doc['legal_case']);
       final isActiveDecision =
@@ -4061,8 +4061,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final effectivePaid = rawPaid + pendingDocPaid;
     final effectiveCharged = rawCharged + pendingDocCharged;
     final effectiveRecalc = rawRecalc + pendingDocRecalc;
-    final isDebt = totalDebtEnd > 0.01;
-    final isOverpaid = totalDebtEnd < -0.01;
+    final isDebt = totalDebtEnd >= 0.005;
+    final isOverpaid = totalDebtEnd <= -0.005;
     final secondaryColor = AppTheme.secondaryText(context);
     final debtColor = isDebt
         ? _readableTone(context, red)

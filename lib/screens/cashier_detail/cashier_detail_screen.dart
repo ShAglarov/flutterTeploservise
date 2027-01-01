@@ -1736,6 +1736,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           isWide: isWideHeader,
           compact: compact,
           pendingPaidSum: outbox.paid,
+          needsBalanceCheck: outbox.needsCheck || outbox.review.isNotEmpty,
           onOpenLatestPeriod: effectiveDetails.isLatestPeriod
               ? null
               : () => _openPeriodDoc(effectiveDetails.latestDocId),

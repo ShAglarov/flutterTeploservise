@@ -18,6 +18,7 @@ class CashierHeaderKpi extends StatelessWidget {
   final bool isWide;
   final bool compact;
   final double pendingPaidSum;
+  final bool needsBalanceCheck;
   final VoidCallback? onOpenLatestPeriod;
   final VoidCallback? onOpenPenalties;
   final VoidCallback? onChargeTap;
@@ -33,6 +34,7 @@ class CashierHeaderKpi extends StatelessWidget {
     required this.isWide,
     this.compact = false,
     this.pendingPaidSum = 0.0,
+    this.needsBalanceCheck = false,
     this.onOpenLatestPeriod,
     this.onOpenPenalties,
     this.onChargeTap,
@@ -57,7 +59,27 @@ class CashierHeaderKpi extends StatelessWidget {
     final hasDebt = totals.debtEnd >= 0.005;
     final balanceColor = hasDebt ? red : green;
 
+    // Нулевой остаток возможен и без оплаты, и до ответа сервера.
     final statusBadge = switch (details.documentStatus) {
+      _ when needsBalanceCheck => _statusPill(
+          context,
+          label: 'Нужна сверка',
+          icon: Icons.sync_problem_rounded,
+          color: orange,
+        ),
+      _ when pendingPaidSum >= 0.005 || details.ledger.any((event) => event.isPendingLocal) =>
+        _statusPill(
+          context,
+          label: 'В очереди',
+          icon: Icons.schedule_rounded,
+          color: orange,
+        ),
+      'paid' when totals.paid < 0.005 => _statusPill(
+          context,
+          label: 'Без долга',
+          icon: Icons.account_balance_wallet_outlined,
+          color: accent,
+        ),
       'overpaid' => _statusPill(
           context,
           label: 'Переплата',

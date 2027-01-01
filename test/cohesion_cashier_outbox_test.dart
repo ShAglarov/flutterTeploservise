@@ -400,6 +400,89 @@ void main() {
     }
   }
 
+  for (final (paid, status) in [(0, 'Без долга'), (0.01, 'Оплачен')]) {
+    testWidgets('Нулевой долг. При оплате $paid статус «$status»', (t) async {
+      server.on(
+        'GET',
+        '/api/v1/payment-documents/42/details',
+        (_) => FakeReply(200, {
+          'id': 42,
+          'document_status': 'paid',
+          'totals': {'charged': paid, 'paid': paid, 'debt_end': 0},
+        }),
+      );
+      await open(t, const CashierDetailScreen(docId: 42));
+      checkDebt(t, false, 0);
+      expect(find.text(status), findsOneWidget);
+      if (paid == 0) expect(find.text('Оплачен'), findsNothing);
+      await close(t);
+    });
+  }
+
+  testWidgets('Полная оплата в очереди не подтверждает погашение до сверки', (
+    t,
+  ) async {
+    final row = await add(amount: 2000, payload: {'paid_heating': 2000});
+    await open(t, const CashierDetailScreen(docId: 42));
+    checkDebt(t, false, 0);
+    expect(find.text('Оплачен'), findsNothing);
+    expect(find.text('В очереди'), findsOneWidget);
+    await repo.markSynced(row.id);
+    await t.pumpAndSettle();
+    expect(find.text('Нужна сверка'), findsOneWidget);
+    expect(find.text('Оплачен'), findsNothing);
+    server.on(
+      'GET',
+      '/api/v1/payment-documents/42/details',
+      (_) => const FakeReply(200, {
+        'id': 42,
+        'totals': {'debt_end': 0, 'paid': 2000},
+        'ledger': [
+          {'doc_id': 42, 'client_tx_id': 'tx1'},
+        ],
+      }),
+    );
+    await t.tap(find.byTooltip('Обновить').first);
+    await t.pumpAndSettle();
+    checkDebt(t, false, 0);
+    expect(find.text('Оплачен'), findsOneWidget);
+    expect(find.text('В очереди'), findsNothing);
+    expect(find.text('Нужна сверка'), findsNothing);
+    await close(t);
+  });
+
+  testWidgets('Список ПД различает долг, ноль и аванс от одной копейки', (
+    t,
+  ) async {
+    const balances = [0.01, 0.02, 0.0, -0.01, -0.02];
+    server.on(
+      'GET',
+      '/api/v1/payment-documents/',
+      (_) => FakeReply(200, {
+        'items': [
+          for (final (i, balance) in balances.indexed)
+            {
+              'id': i + 1,
+              'total_debt_end': balance,
+              'total_paid': 1 - balance,
+              'total_charged': 1,
+              'account_number': 'ЛС-$i',
+            },
+        ],
+        'total': balances.length,
+      }),
+    );
+    await open(t, const PaymentDocumentsScreen());
+    Color tone(num balance) => t
+        .widgetList<IosStatusPill>(find.byType(IosStatusPill))
+        .singleWhere((pill) => pill.label == formatRubForUi(balance))
+        .color;
+    expect(tone(.01), tone(.02));
+    expect(tone(-.01), tone(-.02));
+    expect({tone(.01), tone(0), tone(-.01)}, hasLength(3));
+    await close(t);
+  });
+
   test(
     'Из чужой базы нельзя прочитать ни синтетическую оплату, ни журнал',
     () async {
