@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
@@ -136,11 +137,37 @@ void main() {
     await check(['finance.manage'], money: false);
     organization.set(OrganizationFunction.both);
     await tester.pumpAndSettle();
+    final addresses = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.navigation, (call) async {
+      if (call.method == 'routeInformationUpdated') {
+        addresses.add((call.arguments as Map)['uri'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.navigation, null),
+    );
     entries().singleWhere((entry) => entry.label == finance).onTap!();
     await tester.pumpAndSettle();
     expect(find.byType(FinanceHome), findsOneWidget);
     expect(find.text('Настройки закупок'), findsOneWidget);
     expect(find.text(documents), findsNothing);
+    final navigator = Navigator.of(tester.element(find.byType(FinanceHome)));
+    for (final name in ['/finance/year', '/finance/shifts']) {
+      navigator.push<void>(
+        MaterialPageRoute<void>(
+          settings: RouteSettings(name: name),
+          builder: (_) => const Scaffold(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(addresses.last, name);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(FinanceHome), findsOneWidget);
+      expect(addresses.last, Navigator.defaultRouteName);
+    }
     permissions.grant([]);
     await tester.pumpAndSettle();
     expect(find.textContaining('Раздел недоступен'), findsOneWidget);

@@ -5101,7 +5101,10 @@ class MapScreenState extends ConsumerState<MapScreen>
           accentColor: Colors.teal,
           onTap: () => Navigator.push(
             context,
-            MaterialPageRoute<void>(builder: (_) => const FinanceHome()),
+            MaterialPageRoute<void>(
+              settings: FinanceHome.hostSettings,
+              builder: (_) => const FinanceHome(),
+            ),
           ),
         ),
       // Подменю отчётов: отчёты по инцидентам/сменам + реестры и конструктор из настроек.
