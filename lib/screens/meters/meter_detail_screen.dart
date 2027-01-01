@@ -48,6 +48,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
   bool? _pendingInactiveValues;
   int? _selectedResourceId;
   int _loadGeneration = 0;
+  bool _reading = false;
 
   int _writeEpoch = 0;
   bool _deleting = false;
@@ -158,9 +159,17 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     });
     _load();
     subscribeRealtime(
-      const {'meter', 'meter_value'},
+      const {'meter', 'meter_value', 'account'},
       readsFromServer: true,
-      where: (e) => affectsMeter(e, widget.meterId),
+      where: (e) {
+        if (e.entityType != 'account') return affectsMeter(e, widget.meterId);
+        // Переименование ЛС приходит без события ПУ. В паспорте видны
+        // и дополнительные ЛС. При первом чтении состав ещё неизвестен.
+        final meter = _meter;
+        return meter == null
+            ? _loading
+            : meter.accounts.any((a) => e.affectsId(a.accountId));
+      },
       onEvents: (events) {
         if (!recoveryAccess) return;
         // Изменения показаний могут прийти в одной пачке с удалением ПУ.
@@ -171,7 +180,10 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
           _markDeleted();
           return;
         }
-        _load(silent: true);
+        _load(
+          silent: true,
+          accountsOnly: events.every((e) => e.entityType == 'account'),
+        );
       },
     );
   }
@@ -209,7 +221,11 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     }
   }
 
-  Future<void> _load({bool silent = false, bool recovery = false}) async {
+  Future<void> _load({
+    bool silent = false,
+    bool recovery = false,
+    bool accountsOnly = false,
+  }) async {
     if (!recoveryAccess) return;
     final generation = ++_loadGeneration;
     bool current() => recoveryAccess && generation == _loadGeneration && (!recovery || recoveryAllowed);
@@ -218,6 +234,10 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     final pending = _pendingInactiveValues;
     final includeInactive = pending ?? _showInactiveValues;
     final keepVisible = _meter != null && (silent || pending != null);
+    // Если новое событие обгоняет запрос показаний, доводим его до конца
+    // вместе с паспортом. Сама правка ЛС показания не затрагивает.
+    final reuseValues = accountsOnly && keepVisible && !_reading && pending == null;
+    _reading = true;
     if (!keepVisible) {
       setState(() {
         _loading = true;
@@ -228,15 +248,16 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       final svc = ref.read(meterServiceProvider);
       final results = await Future.wait([
         svc.getMeter(widget.meterId),
-        svc.listValues(
-          widget.meterId,
-          includeInactive: includeInactive,
-          limit: 200,
-        ),
+        if (!reuseValues)
+          svc.listValues(
+            widget.meterId,
+            includeInactive: includeInactive,
+            limit: 200,
+          ),
       ], eagerError: true);
       if (!current()) return;
       final meter = results[0] as MeterModel;
-      final vals = results[1] as List<MeterValueModel>;
+      final vals = reuseValues ? _values : results[1] as List<MeterValueModel>;
       setState(() {
         _meter = meter;
         _values = vals;
@@ -284,6 +305,8 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
         }
         _error = error.message;
       });
+    } finally {
+      if (generation == _loadGeneration) _reading = false;
     }
   }
 
