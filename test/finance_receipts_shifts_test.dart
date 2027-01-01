@@ -154,6 +154,7 @@ class _Api extends FinanceApi {
   bool reportOnly = false;
   bool loseReply = false;
   bool failRead = false;
+  bool failReadAfterWrite = false;
   Future<void> Function()? beforeList;
   Future<void> Function()? beforeDetail;
   List<_Json> reviewers = [
@@ -247,6 +248,7 @@ class _Api extends FinanceApi {
         requestOptions: RequestOptions(path: path, method: 'POST'),
       );
     }
+    if (failReadAfterWrite) failRead = true;
     return path.endsWith('/directions') ? payment : shift;
   }
 }
@@ -986,6 +988,101 @@ void main() {
     bindFinanceSync(api, sync);
     return sync;
   }
+
+  for (final close in [false, true]) {
+    final action = close ? 'Закрытие' : 'Открытие';
+    testWidgets('$action смены обновляет источник до повторного чтения', (
+      t,
+    ) async {
+      final api = _Api(shift: close ? _openShift : null)
+        ..failReadAfterWrite = true;
+      final sync = bind(api);
+      await _show(t, api);
+      final scope = ProviderScope.containerOf(
+        t.element(find.byType(CashShiftsScreen)),
+        listen: false,
+      );
+      if (close) {
+        expect(scope.read(selectedShiftProvider), 13);
+        await _tap(t, 'Касса № 2 · № 13');
+        await _tap(t, 'Закрыть смену');
+        await t.enterText(find.byKey(const ValueKey('counted')), '3500');
+        await t.pumpAndSettle();
+        await t.tap(find.byType(FilledButton));
+        await t.pumpAndSettle();
+      } else {
+        expect(scope.read(selectedShiftProvider), isNull);
+        await _tap(t, 'Касса № 2');
+        await _tap(t, 'Открыть смену');
+      }
+      await _tap(t, 'Подтвердить');
+      sync.disconnect();
+      await t.pump();
+      expect(api.writes, hasLength(1));
+      expect(scope.read(selectedShiftProvider), close ? null : 13);
+    });
+  }
+
+  for (final detail in [false, true]) {
+    final page = detail ? 'Карточка смены' : 'Список смен';
+    testWidgets('$page сохраняет подтверждённый номер для оплаты без сети', (
+      t,
+    ) async {
+      final api = _Api();
+      final sync = bind(api);
+      await _show(t, api, home: CashShiftsScreen(shiftId: detail ? 13 : null));
+      final scope = ProviderScope.containerOf(
+        t.element(find.byType(CashShiftsScreen)),
+        listen: false,
+      );
+      expect(scope.read(selectedShiftProvider), 13);
+      sync.disconnect();
+      await t.pump();
+      expect(scope.read(selectedShiftProvider), 13);
+
+      api.shift = {..._openShift, 'status': 'closed', 'can_close': false};
+      api.secondShift = {
+        ..._openShift,
+        'id': 14,
+        'cashier_id': 9,
+        'can_close': false,
+      };
+      sync.reconnect();
+      await t.pumpAndSettle();
+      expect(scope.read(selectedShiftProvider), isNull);
+      expect(api.writes, isEmpty);
+    });
+  }
+
+  testWidgets(
+    'Сохранённый список и поздний ответ не заменяют выбранную смену',
+    (t) async {
+      final api = _Api();
+      final sync = bind(api)..snapshotTime = DateTime(2026, 4, 4);
+      await _show(t, api);
+      final scope = ProviderScope.containerOf(
+        t.element(find.byType(CashShiftsScreen)),
+        listen: false,
+      );
+      expect(scope.read(selectedShiftProvider), isNull);
+      sync.snapshotTime = null;
+      final delayed = Completer<void>();
+      api.beforeList = () => delayed.future;
+      sync.changed();
+      await t.pump();
+      expect(api.reads, hasLength(2));
+      scope.read(selectedShiftProvider.notifier).select(14);
+      delayed.complete();
+      await t.pumpAndSettle();
+      expect(scope.read(selectedShiftProvider), 14);
+      api.shift = {..._openShift, 'id': 15};
+      sync.changed();
+      await t.pumpAndSettle();
+      sync.disconnect();
+      await t.pump();
+      expect(scope.read(selectedShiftProvider), 15);
+    },
+  );
 
   testWidgets(
     'Событие после открытия смены не прерывает карточку и не повторяет POST',

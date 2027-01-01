@@ -107,7 +107,37 @@ class _SelectedShift extends Notifier<int?> {
     return null;
   }
 
-  void select(int? id) => state = id;
+  int _read = 0;
+
+  void select(int? id) {
+    _read++;
+    state = id;
+  }
+
+  // Старый ответ из другой вкладки не должен вернуть закрытую смену.
+  // Снимки без сети не являются подтверждением номера смены.
+  void Function(Map data) startRead() {
+    final read = ++_read;
+    return (data) {
+      if (ref.mounted && read == _read) confirm(data);
+    };
+  }
+
+  void confirm(Map data) {
+    // Только свою действующую смену кассир может закрыть. В списке
+    // также видны чужие смены и смены, которые ещё предстоит принять.
+    bool own(Map row) =>
+        row['can_close'] == true && row['status'] == 'open' && row['id'] is int;
+    final shifts = data['shifts'];
+    if (shifts is List) {
+      final active = shifts.whereType<Map>().where(own);
+      select(active.length == 1 ? active.single['id'] as int : null);
+    } else if (own(data)) {
+      select(data['id'] as int);
+    } else if (data['id'] == state && data['can_close'] == false) {
+      select(null);
+    }
+  }
 }
 
 final selectedShiftProvider = NotifierProvider<_SelectedShift, int?>(

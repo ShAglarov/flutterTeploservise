@@ -14,6 +14,7 @@ Future<_Row> _loadShift(
       identical(ref.read(financeApiProvider), api) &&
       financeSyncFor(api)?.denied != true &&
       !financeIsOffline(api);
+  final remember = ref.read(selectedShiftProvider.notifier).startRead();
   if (!verify) {
     final copy = await api.get(path) as _Row;
     // Снимок подходит для чтения, но не для смены режима всей кассы.
@@ -24,12 +25,14 @@ Future<_Row> _loadShift(
     final paused = copy['enabled'] == false;
     if (copy['enabled'] is! bool ||
         paused == ref.read(cashierPausedProvider.notifier).serverPaused) {
+      remember(copy);
       return copy;
     }
   }
   final data = await api.getFresh(path) as _Row;
   if (current()) {
     ref.read(cashierPausedProvider.notifier).updateFrom(data);
+    remember(data);
   }
   return data;
 }
@@ -376,7 +379,17 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                                   () => const Uuid().v4(),
                                 ),
                               });
-                              if (!mounted) return;
+                              if (!mounted ||
+                                  !identical(
+                                    ref.read(financeApiProvider),
+                                    api,
+                                  ) ||
+                                  financeSyncFor(api)?.denied == true) {
+                                return;
+                              }
+                              ref
+                                  .read(selectedShiftProvider.notifier)
+                                  .confirm(opened);
                               account = null;
                               requests.remove(id);
                               attention = false;
@@ -1442,7 +1455,7 @@ class _ShiftFormState extends ConsumerState<_ShiftForm>
                               liveError != null) {
                             return;
                           }
-                          await api.post(
+                          final result = await api.post(
                             '$_shiftPath/${shift['id']}/${widget.action.name}',
                             {
                               'version': shift['version'],
@@ -1468,6 +1481,11 @@ class _ShiftFormState extends ConsumerState<_ShiftForm>
                             },
                           );
                           if (!current) return;
+                          if (close && result is Map) {
+                            ref
+                                .read(selectedShiftProvider.notifier)
+                                .confirm(result);
+                          }
                           if (draft != null) {
                             await _draftOperation(_ShiftDraft.delete);
                             if (context.mounted && draftError != null) {
