@@ -6,6 +6,7 @@
 library;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +17,7 @@ import 'package:uuid/uuid.dart';
 import '../../models/heating_network_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
+import '../../providers/map_providers.dart';
 import '../../repositories/sync_repository.dart';
 import '../../services/heating_network_service.dart';
 import '../../services/permission_service.dart';
@@ -36,12 +38,30 @@ class NetworkNodeSheetResult {
   });
 }
 
+typedef _Connections = ({
+  List<NetworkNodeModel> nodes,
+  List<PipeSegmentModel> segments,
+});
+
+final _nodeConnections = Provider.autoDispose.family<_Connections, (String, int?)>((ref, key) {
+  final (uuid, id) = key;
+  final (nodes, segments) = ref.watch(mapDataProvider.select((s) => (s.networkNodes, s.pipeSegments)));
+  return (
+    nodes: nodes,
+    segments: segments.where((s) => !s.isDeleted && (
+      s.startNodeLocalUuid == uuid || s.endNodeLocalUuid == uuid ||
+      (id != null && (s.startNodeId == id || s.endNodeId == id))
+    )).toList(growable: false),
+  );
+});
+
 class NetworkNodeSheet extends ConsumerStatefulWidget {
   final NetworkNodeModel node;
   final bool canWrite;
   final Future<NetworkNodeModel> Function(NetworkNodeModel)? onSave;
   final List<PipeSegmentModel> adjacentSegments;
   final List<NetworkNodeModel> allNodes;
+  final bool followMap;
   final VoidCallback? onDelete;
   final VoidCallback? onCreateIncidentHere;
 
@@ -52,6 +72,7 @@ class NetworkNodeSheet extends ConsumerStatefulWidget {
     this.onSave,
     this.adjacentSegments = const [],
     this.allNodes = const [],
+    this.followMap = false,
     this.onDelete,
     this.onCreateIncidentHere,
   });
@@ -371,7 +392,45 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
+  _Connections _connections([WidgetRef? owner]) {
+    if (!widget.followMap) {
+      return (nodes: widget.allNodes, segments: widget.adjacentSegments);
+    }
+    final provider = _nodeConnections((widget.node.localUuid, widget.node.backendId));
+    return owner == null ? ref.read(provider) : owner.watch(provider);
+  }
+
+  bool get _mayApplyEdit => mounted && widget.canWrite && _conflictCtrl?.isDeletedRemotely != true &&
+      (widget.onSave == null || canWriteNetworkNow);
+
+  Widget _editorDialog({
+    required Widget Function(BuildContext, StateSetter, _Connections) builder,
+  }) => Consumer(builder: (context, dialog, _) {
+    if (!mounted || !widget.canWrite || (widget.onSave != null && !watchNetworkEdit(dialog))) {
+      return _unavailable(context, 'Редактирование узла недоступно');
+    }
+    final links = _connections(dialog);
+    final conflict = _conflictCtrl;
+    Widget content() => StatefulBuilder(builder: (ctx, change) => builder(ctx, change, links));
+    if (conflict == null) return content();
+    return ListenableBuilder(
+      listenable: conflict,
+      builder: (context, _) => conflict.isDeletedRemotely
+          ? _unavailable(context, 'Узел удалён')
+          : content(),
+    );
+  });
+
+  Widget _unavailable(BuildContext context, String reason) => AlertDialog(
+    title: Text(reason),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Закрыть')),
+    ],
+  );
+
   Future<void> _showAbrisDialog({AbrisItem? existing, int? editIndex}) async {
+    bool current() => existing == null || (editIndex != null && editIndex < _abris.length &&
+        mapEquals(existing.toJson(), _abris[editIndex].toJson()));
     String refText = existing?.reference ?? '';
     String distText = existing != null ? existing.distanceM.toStringAsFixed(1) : '';
     String noteText = existing?.note ?? '';
@@ -380,8 +439,9 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
       context: context,
       builder: (ctx) {
         String? errorText;
-        return StatefulBuilder(
-          builder: (ctx, setDlgState) {
+        return _editorDialog(
+          builder: (ctx, setDlgState, _) {
+            if (!current()) return _unavailable(ctx, 'Ориентир изменился. Откройте его заново.');
             return AlertDialog(
               title: Text(existing == null ? 'Добавить ориентир (абрис)' : 'Редактировать ориентир'),
               content: SingleChildScrollView(
@@ -428,6 +488,8 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                 FilledButton(
                   key: const ValueKey('abris_save_btn'),
                   onPressed: () {
+                    if (!ctx.mounted || ModalRoute.of(ctx)?.isCurrent != true) return;
+                    if (!_mayApplyEdit || !current()) return;
                     final cleanedRef = refText.trim();
                     final dist = double.tryParse(distText.replaceAll(',', '.').trim());
                     if (cleanedRef.isEmpty || dist == null || dist < 0) {
@@ -452,7 +514,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
       },
     );
 
-    if (saved != null && mounted) {
+    if (saved != null && _mayApplyEdit && current()) {
       setState(() {
         if (editIndex != null && editIndex >= 0 && editIndex < _abris.length) {
           _abris[editIndex] = saved;
@@ -499,13 +561,15 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
     }
   }
 
-  String _adjacentBranchLabel(PipeSegmentModel seg) {
-    final otherNodeUuid = seg.startNodeLocalUuid == widget.node.localUuid
-        ? seg.endNodeLocalUuid
-        : seg.startNodeLocalUuid;
+  String _adjacentBranchLabel(PipeSegmentModel seg, _Connections links) {
+    final atStart = seg.startNodeLocalUuid == widget.node.localUuid ||
+        (widget.node.backendId != null && seg.startNodeId == widget.node.backendId);
+    final otherNodeUuid = atStart ? seg.endNodeLocalUuid : seg.startNodeLocalUuid;
+    final otherNodeId = atStart ? seg.endNodeId : seg.startNodeId;
     String? otherNodeName;
-    for (final n in widget.allNodes) {
-      if (n.localUuid == otherNodeUuid) {
+    for (final n in links.nodes) {
+      if (!n.isDeleted && (n.localUuid == otherNodeUuid ||
+          (otherNodeId != null && n.backendId == otherNodeId))) {
         otherNodeName = n.displayName;
         break;
       }
@@ -521,12 +585,12 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
     return '→ Участок${seg.backendId != null ? ' #${seg.backendId}' : ''}$dn';
   }
 
-  String? _resolveValveBranchLabel(ValveItem v) {
+  String? _resolveValveBranchLabel(ValveItem v, _Connections links) {
     if (!v.hasSegmentBinding) return null;
-    for (final s in widget.adjacentSegments) {
+    for (final s in links.segments) {
       if ((v.pipeSegmentLocalUuid != null && s.localUuid == v.pipeSegmentLocalUuid) ||
           (v.pipeSegmentId != null && s.backendId == v.pipeSegmentId)) {
-        return _adjacentBranchLabel(s);
+        return _adjacentBranchLabel(s, links);
       }
     }
     if (v.pipeSegmentId != null) return '→ Участок #${v.pipeSegmentId}';
@@ -541,25 +605,37 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
     ValveLineRole lineRole = existing?.lineRole ?? ValveLineRole.both;
     PipeContour? contour = existing?.contour;
     String? selectedSegUuid = existing?.pipeSegmentLocalUuid;
+    final initial = _connections();
     if (selectedSegUuid == null && existing?.pipeSegmentId != null) {
-      for (final s in widget.adjacentSegments) {
+      for (final s in initial.segments) {
         if (s.backendId == existing!.pipeSegmentId) {
           selectedSegUuid = s.localUuid;
           break;
         }
       }
     }
-    final validUuids = widget.adjacentSegments.map((s) => s.localUuid).toSet();
+    final validUuids = initial.segments.map((s) => s.localUuid).toSet();
     if (selectedSegUuid != null && !validUuids.contains(selectedSegUuid)) {
       selectedSegUuid = null;
     }
-    final labelCtrl = TextEditingController(text: existing?.label ?? '');
+    String label = existing?.label ?? '';
+
+    // После синхронизации в этом индексе уже может быть другая задвижка.
+    bool current() => existing == null || (editIndex != null && editIndex < _valves.length &&
+        mapEquals(existing.toJson(), _valves[editIndex].toJson()));
+    bool connected() => selectedSegUuid == null ||
+        _connections().segments.any((s) => s.localUuid == selectedSegUuid);
 
     final saved = await showDialog<ValveItem>(
       context: context,
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setDlgState) {
+        return _editorDialog(
+          builder: (ctx, setDlgState, links) {
+            if (!current()) return _unavailable(ctx, 'Задвижка изменилась. Откройте её заново.');
+            if (selectedSegUuid != null &&
+                !links.segments.any((s) => s.localUuid == selectedSegUuid)) {
+              return _unavailable(ctx, 'Ветка изменилась. Откройте задвижку заново.');
+            }
             return AlertDialog(
               title: Text(existing == null ? 'Добавить запорную арматуру' : 'Редактировать задвижку'),
               content: SingleChildScrollView(
@@ -567,7 +643,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (widget.adjacentSegments.isNotEmpty) ...[
+                    if (links.segments.isNotEmpty) ...[
                       DropdownButtonFormField<String?>(
                         key: const ValueKey('valve_branch_dropdown'),
                         initialValue: selectedSegUuid,
@@ -580,11 +656,11 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                             value: null,
                             child: Text('Вся камера (без привязки к ветке)'),
                           ),
-                          ...widget.adjacentSegments.map(
+                          ...links.segments.map(
                             (seg) => DropdownMenuItem<String?>(
                               value: seg.localUuid,
                               child: Text(
-                                _adjacentBranchLabel(seg),
+                                _adjacentBranchLabel(seg, links),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -594,7 +670,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                           setDlgState(() {
                             selectedSegUuid = v;
                             if (v != null) {
-                              for (final s in widget.adjacentSegments) {
+                              for (final s in links.segments) {
                                 if (s.localUuid == v) {
                                   if (s.dnSupplyMm != null && kAllowedDnMm.contains(s.dnSupplyMm)) {
                                     dnMm = s.dnSupplyMm!;
@@ -694,8 +770,9 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                       value: isOpen,
                       onChanged: (v) => setDlgState(() => isOpen = v),
                     ),
-                    TextField(
-                      controller: labelCtrl,
+                    TextFormField(
+                      initialValue: label,
+                      onChanged: (v) => label = v,
                       decoration: const InputDecoration(
                         labelText: 'Подпись (напр. Подача на ул. Ленина)',
                       ),
@@ -710,9 +787,11 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                 ),
                 FilledButton(
                   onPressed: () {
+                    if (!ctx.mounted || ModalRoute.of(ctx)?.isCurrent != true) return;
+                    if (!_mayApplyEdit || !current() || !connected()) return;
                     int? matchedSegId;
                     if (selectedSegUuid != null) {
-                      for (final s in widget.adjacentSegments) {
+                      for (final s in _connections().segments) {
                         if (s.localUuid == selectedSegUuid) {
                           matchedSegId = s.backendId;
                           break;
@@ -727,7 +806,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                         dnMm: dnMm,
                         state: valveState,
                         isOpen: isOpen,
-                        label: labelCtrl.text.trim().isEmpty ? null : labelCtrl.text.trim(),
+                        label: label.trim().isEmpty ? null : label.trim(),
                         pipeSegmentId: matchedSegId,
                         pipeSegmentLocalUuid: selectedSegUuid,
                         lineRole: lineRole,
@@ -743,8 +822,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
         );
       },
     );
-    labelCtrl.dispose();
-    if (saved != null && mounted) {
+    if (saved != null && _mayApplyEdit && current() && connected()) {
       setState(() {
         if (editIndex != null && editIndex >= 0 && editIndex < _valves.length) {
           _valves[editIndex] = saved;
@@ -799,7 +877,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
         _conflictCtrl?.hasWarning == true ||
         (_conflictCtrl != null && _conflictCtrl!.baseVersion != node.updatedAt)) {
       error = 'Узел изменился. Откройте его заново перед удалением.';
-    } else if (widget.adjacentSegments.any((segment) => !segment.isDeleted)) {
+    } else if (_connections().segments.any((segment) => !segment.isDeleted)) {
       error = 'Узел связан с участками теплосети. Удаление недоступно.';
     }
     if (_deleteError != error) setState(() => _deleteError = error);
@@ -877,6 +955,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
   );
 
   Widget _content(bool canWrite, Widget notice) {
+    final links = _connections(ref);
     final theme = Theme.of(context);
     final readOnly = !canWrite;
 
@@ -1149,7 +1228,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                       ..._valves.asMap().entries.map((entry) {
                         final idx = entry.key;
                         final v = entry.value;
-                        final branchLabel = _resolveValveBranchLabel(v);
+                        final branchLabel = _resolveValveBranchLabel(v, links);
                         final subParts = <String>[
                           v.isOpen ? 'Открыта' : 'Закрыта',
                           v.state.title,

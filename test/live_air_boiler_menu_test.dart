@@ -42,6 +42,7 @@ import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_3d_map_layer.dart';
 import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
+import 'package:teploservice_flutter/widgets/heating_network/network_node_sheet.dart';
 import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_mini_card.dart';
 import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_sheet.dart';
 import 'package:teploservice_flutter/widgets/heating_network/schematic_line_mini_card.dart';
@@ -341,6 +342,71 @@ class _Directory extends _Repository {
   }
 }
 
+class _Graph extends _Directory {
+  static const chamber = NetworkNodeModel(
+    localUuid: 'nx',
+    backendId: 41,
+    nodeType: NetworkNodeType.heatChamber,
+    boilerHouseId: 42,
+    name: 'ТК-41',
+    latitude: 42.986,
+    longitude: 47.503,
+    valves: [
+      ValveItem(
+        id: 'v',
+        type: ValveType.gateValve,
+        dnMm: 150,
+        pipeSegmentLocalUuid: 'px',
+        pipeSegmentId: 42,
+      ),
+    ],
+  );
+  static const branch = NetworkNodeModel(
+    localUuid: 'ny',
+    backendId: 43,
+    nodeType: NetworkNodeType.junction,
+    boilerHouseId: 42,
+    name: 'Точка 43',
+    latitude: 42.986,
+    longitude: 47.505,
+  );
+  static const section = PipeSegmentModel(
+    backendId: 42,
+    localUuid: 'px',
+    boilerHouseId: 42,
+    name: 'Трасса 42',
+    dnSupplyMm: 150,
+    startNodeLocalUuid: 'nx',
+    endNodeLocalUuid: 'ny',
+    calculatedLengthM: 90.0,
+    coordinates: [LatLng(42.986, 47.503), LatLng(42.986, 47.505)],
+  );
+  final nodes = StreamController<List<NetworkNodeModel>>.broadcast();
+  final segments = StreamController<List<PipeSegmentModel>>.broadcast();
+  List<NetworkNodeModel> currentNodes = const [chamber, branch];
+  List<PipeSegmentModel> currentSegments = const [section];
+  @override
+  Stream<List<NetworkNodeModel>> watchActiveNetworkNodes() => nodes.stream;
+  @override
+  Stream<List<PipeSegmentModel>> watchActivePipeSegments() => segments.stream;
+  @override
+  Future<List<NetworkNodeModel>> getActiveNetworkNodes() async => currentNodes;
+  @override
+  Future<List<PipeSegmentModel>> getActivePipeSegments() async => currentSegments;
+  void publish() {
+    nodes.add(currentNodes);
+    segments.add(currentSegments);
+  }
+
+  void register() {
+    addTearDown(nodes.close);
+    addTearDown(segments.close);
+    addTearDown(updates.close);
+    addTearDown(boilers.close);
+    addTearDown(points.close);
+  }
+}
+
 Future<_Boilers> _open(
   WidgetTester tester,
   ActionRights rights, {
@@ -467,6 +533,161 @@ void main() {
         .load();
   });
 
+  for (final wide in [false, true]) {
+    for (final scenario in [
+      'rename',
+      'diameter',
+      'rights',
+      'detach',
+      'repeat',
+      'write',
+      'abris',
+      'replaced',
+      'close',
+    ]) {
+      testWidgets('Камера. Связанные ветки, $scenario, широкий экран $wide', (t) async {
+        final dir = _Graph()..register();
+        final allowed = {
+          ..._read,
+          PermissionKey.savedLocationRead,
+          PermissionKey.heatingNetworkRead,
+          PermissionKey.heatingNetworkWrite,
+        };
+        final rights = ActionRights(allowed);
+        await _open(t, rights, wide: wide, repo: dir);
+        final scope = ProviderScope.containerOf(t.element(find.byType(MapScreen)), listen: false);
+        final ws = scope.read(realtimeEventBusProvider);
+        dir.publish();
+        await t.pumpAndSettle();
+        final panel = t.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+        panel.controller!.jumpTo(panel.minChildSize);
+        await t.pumpAndSettle();
+        final map = MapController.of(t.element(find.byType(Boiler3DBuildingLayer)));
+        const target = LatLng(42.986, 47.503);
+        map.move(target, 17);
+        await t.pumpAndSettle();
+        final point = map.camera.latLngToScreenPoint(target);
+        await t.tapAt(t.getTopLeft(find.byType(FlutterMap)) + Offset(point.x, point.y));
+        await t.pump(const Duration(milliseconds: 350));
+        await t.pumpAndSettle();
+        final choose = find.byKey(const ValueKey(('node', 'nx')));
+        if (choose.evaluate().isNotEmpty) {
+          await t.tap(choose);
+          await t.pumpAndSettle();
+        }
+        final sheet = find.byType(NetworkNodeSheet);
+        expect(sheet, findsOneWidget);
+        final input = find.widgetWithText(TextField, 'ТК-41');
+        final name = t.widget<TextField>(input).controller!;
+        await t.enterText(input, 'Черновик узла');
+        await t.pumpAndSettle();
+        final old = find.text('→ в сторону Точка 43, Ду150');
+        await t.scrollUntilVisible(
+          old,
+          160,
+          scrollable: find.descendant(of: sheet, matching: find.byType(Scrollable)).first,
+        );
+        await t.pumpAndSettle();
+        expect(old, findsOneWidget);
+        Future<void> refresh(String kind, int id) async {
+          final event = RealtimeDomainEvent(
+            entityType: kind,
+            action: RealtimeAction.reload,
+            rawAction: 'reload',
+            changes: const {'point_reload': true},
+            affectedIds: [id],
+            receivedAt: DateTime.now(),
+          );
+          ws.publishForRemoteReaders(event);
+          await t.pump();
+          dir.publish();
+          ws.publish(event, includeRemoteReaders: false);
+          await t.pumpAndSettle();
+          await t.pump(const Duration(milliseconds: 300));
+          await t.pumpAndSettle();
+        }
+
+        if (scenario == 'abris') {
+          final add = find.byKey(const ValueKey('add_abris_btn'));
+          await t.scrollUntilVisible(
+            add,
+            200,
+            scrollable: find.descendant(of: sheet, matching: find.byType(Scrollable)).first,
+          );
+          await t.pumpAndSettle();
+          await t.tap(add);
+          await t.pumpAndSettle();
+          expect(find.text('Добавить ориентир (абрис)'), findsOneWidget);
+          rights.change(_read);
+          await t.pumpAndSettle();
+          expect(find.text('Добавить ориентир (абрис)'), findsNothing);
+          expect(find.byKey(const ValueKey('abris_save_btn')), findsNothing);
+        } else if (scenario == 'rename') {
+          dir.currentNodes = [_Graph.chamber, _Graph.branch.copyWith(name: 'Новое имя', latitude: 42.987)];
+          await refresh('network_node', 43);
+          expect(scope.read(mapDataProvider).networkNodes.last.name, 'Новое имя');
+          expect(find.text('→ в сторону Новое имя, Ду150'), findsOneWidget);
+          expect(old, findsNothing);
+        } else if (scenario == 'diameter') {
+          dir.currentSegments = [_Graph.section.copyWith(dnSupplyMm: 250)];
+          await refresh('pipe_segment', 42);
+          expect(scope.read(mapDataProvider).pipeSegments.single.dnSupplyMm, 250);
+          expect(find.text('→ в сторону Точка 43, Ду250'), findsOneWidget);
+          expect(old, findsNothing);
+        } else {
+          await t.tap(old);
+          await t.pumpAndSettle();
+          expect(find.text('Редактировать задвижку'), findsOneWidget);
+          final apply = t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Сохранить')).onPressed!;
+          if (scenario == 'repeat') {
+            dir.currentNodes = [_Graph.chamber, _Graph.branch.copyWith(name: 'Новое имя')];
+            await refresh('network_node', 43);
+            await refresh('network_node', 43);
+            expect(old, findsNothing);
+            expect(find.text('→ в сторону Новое имя, Ду150'), findsWidgets);
+          } else if (scenario == 'write') {
+            rights.change({...allowed}..remove(PermissionKey.heatingNetworkWrite));
+            await t.pumpAndSettle();
+            expect(find.text('Редактировать задвижку'), findsNothing);
+            apply();
+            await t.pumpAndSettle();
+            expect(find.text('Сохранить'), findsNothing);
+          } else if (scenario == 'replaced') {
+            dir.currentNodes = [
+              _Graph.chamber.copyWith(
+                valves: const [ValveItem(id: 'v2', type: ValveType.gateValve, dnMm: 80, label: 'Замена 2')],
+              ),
+              _Graph.branch,
+            ];
+            await refresh('network_node', 41);
+            apply();
+            await t.pumpAndSettle();
+            expect(find.textContaining('Замена 2'), findsOneWidget);
+            expect(find.widgetWithText(FilledButton, 'Сохранить'), findsNothing);
+          } else if (scenario == 'rights') {
+            rights.change(_read);
+            await t.pumpAndSettle();
+            expect(find.text('Редактировать задвижку'), findsNothing);
+            expect(find.text('Сохранить'), findsNothing);
+          } else if (scenario == 'detach') {
+            dir.currentSegments = const [];
+            await refresh('pipe_segment', 42);
+            expect(scope.read(mapDataProvider).pipeSegments, isEmpty);
+            expect(old, findsNothing);
+            apply();
+            await t.pumpAndSettle();
+            expect(find.textContaining('Ветка изменилась'), findsOneWidget);
+          } else {
+            await t.tap(find.text('Отмена'));
+            await t.pumpAndSettle();
+            expect(find.text('Редактировать задвижку'), findsNothing);
+          }
+        }
+        expect(name.text, 'Черновик узла');
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
   for (final pipe in [false, true]) {
     testWidgets('Карточка линии закрывается при отзыве доступа, участок=$pipe', (tester) async {
       const access = {..._read, PermissionKey.savedLocationRead, PermissionKey.heatingNetworkRead};
