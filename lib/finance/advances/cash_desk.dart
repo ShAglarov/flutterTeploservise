@@ -7,7 +7,11 @@ class _Desk extends StatefulWidget {
   State<_Desk> createState() => _DeskState();
 }
 
-class _DeskState extends State<_Desk> {
+class _DeskState extends State<_Desk>
+    with
+        WidgetsBindingObserver,
+        FinanceLiveState<_Desk>,
+        AdvanceDeskUpdates<_Desk> {
   AdvanceScope get scope => widget.scope;
   _Row? data, book;
   String? warning;
@@ -35,6 +39,9 @@ class _DeskState extends State<_Desk> {
       _load();
     }
   }
+
+  @override
+  Future<void> readDesk() => _load();
 
   Future<void> _load() async {
     if (busy) {
@@ -157,6 +164,7 @@ class _DeskState extends State<_Desk> {
 
   @override
   Widget build(BuildContext context) {
+    watchDesk(scope.api.deskUpdates);
     final accounts = _rows(data?['accounts']);
     final account = accounts
         .where((a) => a['account_id'] == selected)
