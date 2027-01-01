@@ -19,6 +19,7 @@ import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
 import '../utils/money_format.dart' show pluralRu;
 import '../utils/realtime_screen_mixin.dart';
+import '../utils/server_recovery.dart';
 import '../widgets/billing_creation_guard.dart';
 import 'benefits_screen.dart';
 import 'ai_analytics_screen.dart';
@@ -48,7 +49,7 @@ class ReportsScreen extends ConsumerStatefulWidget {
 }
 
 class _ReportsScreenState extends ConsumerState<ReportsScreen>
-    with RealtimeScreenMixin<ReportsScreen> {
+    with RealtimeScreenMixin<ReportsScreen>, ServerRecovery<ReportsScreen> {
   String? _selectedPeriod;
   bool _rangeMode = false;
   bool _filtersExpanded = false;
@@ -77,6 +78,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   int _periodsRequest = 0;
   bool _pendingPeriods = false;
   bool _pendingReport = false;
+  bool _pendingRecovery = false;
   bool _refreshing = false;
   String? _error;
   String? _periodsError;
@@ -127,6 +129,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   void initState() {
     super.initState();
     _loadPeriods();
+    subscribeRecovery(
+      canRead: (rights) => rights.hasReportAccess,
+      refresh: () {
+        _pendingRecovery = _pendingPeriods = _pendingReport = true;
+        _refreshCurrentReport();
+      },
+    );
     subscribeRealtime(
       const {
         'payment_document',
@@ -169,10 +178,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         _pendingReport = false;
         final refreshPeriods = _pendingPeriods;
         _pendingPeriods = false;
+        final recovery = _pendingRecovery;
+        _pendingRecovery = false;
+        if (recovery && !recoveryAllowed) return;
         final generation = _reportRequest;
-        if (refreshPeriods) await _loadPeriods(silent: true);
+        if (refreshPeriods) await _loadPeriods(silent: true, recovery: recovery);
+        if (recovery && !recoveryAllowed) return;
         if (mounted && generation == _reportRequest && _lastReportType != null) {
-          await _loadReport(_lastReportType!, silent: true);
+          await _loadReport(_lastReportType!, silent: true, recovery: recovery);
         }
       }
     } finally {
@@ -218,8 +231,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     super.dispose();
   }
 
-  Future<void> _loadPeriods({bool silent = false}) async {
+  Future<void> _loadPeriods({bool silent = false, bool recovery = false}) async {
     final request = ++_periodsRequest;
+    bool current() => mounted && request == _periodsRequest && (!recovery || recoveryAllowed);
     if (!silent) {
       setState(() { _loadingPeriods = true; _periodsError = null; });
     }
@@ -262,6 +276,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       }
 
       if (periods.isEmpty) {
+        if (recovery && !recoveryAllowed) return;
         final resp = await dio.get(
           '/payment-documents/periods',
           queryParameters: {'include_backfill': false},
@@ -272,7 +287,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         }
       }
 
-      if (!mounted || request != _periodsRequest) return;
+      if (!current()) return;
       setState(() {
         _periodsError = null;
         _periods = periods;
@@ -285,7 +300,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       });
     } catch (e) {
       debugPrint('❌ Ошибка загрузки периодов: $e');
-      if (!mounted || request != _periodsRequest) return;
+      if (!current()) return;
       if (!silent || _periods.isEmpty) {
         setState(() => _periodsError = 'Не удалось загрузить периоды');
       }
@@ -958,6 +973,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   Future<void> _loadReport(
     String type, {
     bool silent = false,
+    bool recovery = false,
     bool append = false,
     bool search = false,
   }) async {
@@ -1046,6 +1062,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     _searchTimer?.cancel();
     _lastReportType = type;
     final request = ++_reportRequest;
+    bool current() => request == _reportRequest && (!recovery || recoveryAllowed);
     final previous = _reportData;
     final existing = (previous?['docs'] as List?)?.cast<ReportRow>() ?? const <ReportRow>[];
     final params = _filters(type);
@@ -1069,7 +1086,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           offset: append ? existing.length : 0,
           limit: silent ? existing.length.clamp(200, 1000) : 200,
         );
-        if (!mounted || request != _reportRequest) return;
+        if (!mounted || !current()) return;
         if (silent && existing.length > 1000) {
           final refreshed = List<ReportRow>.of(data['docs'] as List<ReportRow>);
           final depth = (data['total_matched'] as int).clamp(0, existing.length);
@@ -1078,7 +1095,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
               offset: refreshed.length,
               limit: (depth - refreshed.length).clamp(1, 1000),
             );
-            if (!mounted || request != _reportRequest) return;
+            if (!mounted || !current()) return;
             ReportPages.checkPage(data, page);
             refreshed.addAll(page['docs'] as List<ReportRow>);
           }
@@ -1097,7 +1114,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           _ => throw ArgumentError.value(type),
         };
         final response = await dio.get(path, queryParameters: params);
-        if (!mounted || request != _reportRequest) return;
+        if (!mounted || !current()) return;
         final body = response.data;
         data = switch (type) {
           'monthly' => {'periods': body},
@@ -1113,7 +1130,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       }
       setState(() => _reportData = data);
     } catch (e) {
-      if (!mounted || request != _reportRequest) return;
+      if (!mounted || !current()) return;
       if (append) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Не удалось загрузить страницу. $e')),
@@ -4917,7 +4934,7 @@ class _HouseDetailView extends ConsumerStatefulWidget {
 }
 
 class _HouseDetailViewState extends ConsumerState<_HouseDetailView>
-    with RealtimeScreenMixin<_HouseDetailView> {
+    with RealtimeScreenMixin<_HouseDetailView>, ServerRecovery<_HouseDetailView> {
   int _request = 0;
   bool _isLoading = true;
   String? _error;
@@ -4933,6 +4950,10 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView>
   void initState() {
     super.initState();
     _load();
+    subscribeRecovery(
+      canRead: (rights) => rights.hasReportAccess,
+      refresh: () => _load(silent: true, recovery: true),
+    );
     subscribeRealtime(
       const {'payment_document', 'cashier_operation', 'account', 'saved_location', 'receipt_reconcile'},
       where: (e) {
@@ -4965,9 +4986,10 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView>
     _searchTimer = Timer(const Duration(milliseconds: 300), _load);
   }
 
-  Future<void> _load({bool silent = false}) async {
+  Future<void> _load({bool silent = false, bool recovery = false}) async {
     _searchTimer?.cancel();
     final request = ++_request;
+    bool current() => mounted && request == _request && (!recovery || recoveryAllowed);
     setState(() {
       _isLoading = _data == null;
       if (!silent && !_isLoading) _searching = true;
@@ -4994,13 +5016,13 @@ class _HouseDetailViewState extends ConsumerState<_HouseDetailView>
         '/payment-documents/collection-analytics/${widget.locationId}',
         queryParameters: params,
       );
-      if (!mounted || request != _request) return;
+      if (!current()) return;
       setState(() {
         _data = resp.data as Map<String, dynamic>?;
         _loadedQuery = _search;
       });
     } catch (e) {
-      if (!mounted || request != _request) return;
+      if (!current()) return;
       if (!silent || _data == null || _searching) {
         setState(() => _error = ref.read(isOfflineProvider) && isNetworkError(e)
             ? 'Эти данные ещё не сохранены. Завершите синхронизацию при подключении.'

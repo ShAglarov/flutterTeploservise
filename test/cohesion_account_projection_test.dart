@@ -127,6 +127,93 @@ void main() {
   ]);
   Future<Map<String, dynamic>?> read() => store.getRecord('account', '321');
 
+  test('DELETE ЛС хранит исходные микросекунды и ключ при обрыве связи', () async {
+    await seed();
+    const version = '2026-01-01T13:00:00.123456+03:00';
+    expect(await accounts.delete(321, baseVersion: version), AccountDeleteResult.queued);
+    final deletion = (await repo.getPendingChanges()).single;
+    expect(SyncRepository.decodePayload(deletion)[SyncRepository.baseVersionField], version);
+    server.on('DELETE', put, (_) => const FakeReply.offline());
+    expect(await worker.syncNow(), 0);
+    await repo.rebasePending('account', 321, latestVersion);
+    server.on('DELETE', put, (_) => const FakeReply(204));
+    expect(await worker.syncNow(), 1);
+    expect(server.calls, ['DELETE $put', 'DELETE $put']);
+    final headers = server.requests.map((r) => r.headers);
+    expect(headers.map((h) => h['If-Unmodified-Since']), [version, version]);
+    expect(headers.map((h) => h['X-Offline-Write']), ['1', '1']);
+    expect(headers.first['Idempotency-Key'], isNotEmpty);
+    expect(headers.first['Idempotency-Key'], headers.last['Idempotency-Key']);
+    expect(await repo.getPendingChanges(), isEmpty);
+  });
+
+  for (final status in [409, 412, 403]) {
+    test('Отказ $status в удалении ЛС возвращает карточку с сервера', () async {
+      await seed();
+      await accounts.delete(321, baseVersion: firstVersion);
+      server.on('DELETE', put, (_) => FakeReply(status, {'detail': 'conflict'}));
+      expect(await worker.syncNow(), 0);
+      final blocked = (await repo.accountChanges(321).get()).single;
+      expect(blocked.syncStatus, status == 403 ? 'failed' : 'conflict');
+      expect(SyncRepository.decodePayload(blocked)[SyncRepository.baseVersionField], firstVersion);
+      expect((await read())?['fio'], remote['fio']);
+      final visible = (await accounts.mergePage([remote])).single;
+      expect(visible['updated_at'], latestVersion);
+      if (status != 403) {
+        expect(visible[offlineAccountConflictField], blocked.id);
+        expect(await repo.retryPendingChange(blocked.id, reviewedVersion: latestVersion), isFalse);
+      }
+      expect(await worker.syncNow(), 0);
+      expect(server.calls, ['DELETE $put', 'GET $put']);
+      expect(await repo.cancelPendingChange(blocked), isTrue);
+      expect((await read())?['fio'], remote['fio']);
+    });
+  }
+
+  test('После конфликта и сбоя GET серверная страница не теряет ЛС', () async {
+    await seed();
+    await accounts.delete(321, baseVersion: firstVersion);
+    expect(await store.pendingAccountIds(), contains(321));
+    server.on('DELETE', put, (_) => const FakeReply(409));
+    server.on('GET', put, (_) => const FakeReply.offline());
+    expect(await worker.syncNow(), 0);
+    expect(await store.pendingAccountIds(), isNot(contains(321)));
+    final visible = (await accounts.mergePage([remote])).single;
+    expect(visible['fio'], remote['fio']);
+    expect(visible[offlineAccountConflictField], isNotNull);
+  });
+
+  test('Старое удаление без версии требует проверки даже при наличии нового GET', () async {
+    await seed();
+    await repo.enqueueChange(entityType: 'account', entityId: 321, actionType: 'delete', payload: {});
+    expect(await worker.syncNow(), 0);
+    final blocked = (await repo.accountChanges(321).get()).single;
+    expect(blocked.syncStatus, 'conflict');
+    expect(server.calls, ['GET $put']);
+    expect((await read())?['updated_at'], latestVersion);
+    expect(await repo.retryPendingChange(blocked.id, reviewedVersion: latestVersion), isFalse);
+    expect(await worker.syncNow(), 0);
+    expect(server.calls, ['GET $put']);
+  });
+
+  test('Устаревшее подтверждение не уничтожает правку, начатую в другом окне', () async {
+    await seed();
+    await accounts.update(321, AccountUpdate(fio: 'Введено пользователем'));
+    final edit = (await repo.getPendingChanges()).single;
+    expect(await accounts.delete(321, baseVersion: firstVersion), AccountDeleteResult.hasDependents);
+    expect((await repo.getPendingChanges()).single, edit);
+    expect((await read())?['fio'], 'Введено пользователем');
+  });
+
+  test('Удаление ЛС без версии или после отзыва прав не отправляется', () async {
+    expect(await accounts.delete(321), AccountDeleteResult.changed);
+    expect(await repo.getPendingChanges(), isEmpty);
+    final service = LocationService(dio, repo, permitted: (_) => false);
+    await expectLater(service.deleteAccount(321, ifUnmodifiedSince: firstVersion),
+        throwsA(isA<FormatException>()));
+    expect(server.calls, isEmpty);
+  });
+
   test(
     'Правка при POST и перенос зависимостей только текущего владельца',
     () async {

@@ -4,18 +4,24 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/finance/cash_desks.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_home.dart';
 import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/finance_vault.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
+import 'package:teploservice_flutter/models/cashier_outbox.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/app_update_provider.dart';
+import 'package:teploservice_flutter/providers/cashier_outbox_provider.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/screens/account_dossier_360_screen.dart';
+import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
 import 'package:teploservice_flutter/screens/payment_documents_screen.dart';
 import 'package:teploservice_flutter/screens/qr_payments/decision_screen.dart';
 import 'package:teploservice_flutter/screens/qr_payments/review_screen.dart';
@@ -33,6 +39,8 @@ import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+
+import 'offline/fake_adapter.dart';
 
 const _reviews = '/qr-payments/reviews';
 const _decisions = '$_reviews/decisions';
@@ -79,6 +87,7 @@ class _Bank {
   int session = 1;
   int? denial;
   Completer<void>? hold;
+  final delayedReads = <String, Completer<int>>{};
   late FinanceApi api;
 
   int count(String path) => requests.where((r) => r.path == path).length;
@@ -192,12 +201,18 @@ class _Bank {
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (r, h) async {
+          final delay = delayedReads.remove(r.path);
           final result = await _response(r);
-          if (r.path == _reviews && denial != null) {
+          final status = delay != null
+              ? await delay.future
+              : r.path == _reviews
+              ? denial
+              : null;
+          if (status != null && status != 200) {
             h.reject(
               DioException(
                 requestOptions: r,
-                response: Response(requestOptions: r, statusCode: denial),
+                response: Response(requestOptions: r, statusCode: status),
                 type: DioExceptionType.badResponse,
               ),
             );
@@ -350,6 +365,354 @@ Future<void> _waitForReviewRequest(WidgetTester t, _Bank bank) async {
 }
 
 void main() {
+  for (final path in [_reviews, _decisions, _options]) {
+    for (final oldFirst in [true, false]) {
+      for (final status in [200, 403]) {
+        testWidgets(
+          'QR. Свежий GET $path не ждёт старый ($status, старый первым $oldFirst)',
+          (t) async {
+            final bank = _Bank();
+            final scope = await bank.show(t, const QrReviewScreen());
+            if (path == _decisions) await _history(t, bank);
+            if (path == _options) {
+              await _tap(t, find.byKey(_row));
+              await _tap(t, find.text('Частичный зачёт'));
+              await _tap(t, find.text('Управление домами'));
+              await _tap(t, find.byKey(_field));
+              await t.enterText(find.byKey(_field), _reason);
+              await t.pumpAndSettle();
+              await _tap(t, find.byType(CheckboxListTile));
+            }
+            final baseline = bank.count(path);
+            final stale = bank.delayedReads[path] = Completer<int>();
+            bank.signal();
+            Future<void> waitRead(int count) async {
+              for (var i = 0; i < 10 && bank.count(path) < count; i++) {
+                await t.pump(const Duration(milliseconds: 16));
+              }
+              expect(bank.count(path), count);
+            }
+
+            await waitRead(baseline + 1);
+            bank.offline = true;
+            scope.invalidate(isOfflineProvider);
+            await t.pump();
+            expect(find.byKey(_row), findsNothing);
+            bank.hasTransfer = false;
+            bank.edited = true;
+            final fresh = bank.delayedReads[path] = Completer<int>();
+            bank.offline = false;
+            scope.invalidate(isOfflineProvider);
+            await waitRead(baseline + 2);
+
+            final refresh = find.widgetWithIcon(IconButton, Icons.refresh);
+            if (oldFirst) {
+              stale.complete(status);
+              await t.pump();
+              await t.pump(const Duration(milliseconds: 50));
+              expect(t.widget<IconButton>(refresh).onPressed, isNull);
+              expect(find.byKey(_row), findsNothing);
+            }
+            fresh.complete(200);
+            await t.pumpAndSettle();
+            if (!oldFirst) {
+              stale.complete(status);
+              await t.pumpAndSettle();
+            }
+            expect(t.widget<IconButton>(refresh).onPressed, isNotNull);
+            expect(bank.count(path), baseline + 2);
+            expect(
+              find.textContaining('Доступ к платежам закрыт'),
+              findsNothing,
+            );
+            expect(bank.requests.every((r) => r.method == 'GET'), isTrue);
+            if (path == _reviews) {
+              expect(find.text('Ожидают сверки: 0'), findsOneWidget);
+            } else if (path == _decisions) {
+              expect(bank.history, [0, 50, 50, 50]);
+              expect(find.text('Страница 50 · ответ 4'), findsOneWidget);
+            } else {
+              expect(
+                t.widget<TextField>(find.byKey(_field)).controller!.text,
+                _reason,
+              );
+              expect(find.text('Подтвердить · Частичный зачёт'), findsNothing);
+            }
+          },
+        );
+      }
+    }
+  }
+
+  testWidgets(
+    'QR без сети: открытые касса, ПД, ЛС и банк после восстановления',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1880, 1550);
+      addTearDown(t.view.reset);
+      // У ПД и кассы общий канал v3. Финансовая сводка независимо
+      // восстанавливается после ошибки долгого запроса /changes.
+      final server = FakeAdapter();
+      final dio = fakeDio(server);
+      addTearDown(dio.close);
+      var online = true;
+      var paid = false;
+      const month = '2027-01-01';
+      const details = '/payment-documents/9/details';
+      const operations = '/payment-documents/9/operations';
+      const pd = '/payment-documents/';
+      const dossier = '/accounts/7/dossier-360';
+      const summary = '/finance/cash-desks/summary';
+      const changes = '/finance/changes';
+      final reads = <String>[];
+      void get(String path, Object Function() body) {
+        server.on('GET', '/api/v1$path', (r) {
+          if (!online) return const FakeReply.offline();
+          reads.add(path);
+          return FakeReply(200, body());
+        });
+      }
+
+      const identity = {'account_id': 7, 'account_number': 'ЛС-7'};
+      Map<String, dynamic> totals() => {
+        'charged': 422.40,
+        'paid': paid ? 422.40 : 47.21,
+        'debt_end': paid ? 0 : 375.19,
+      };
+      get(
+        details,
+        () => {
+          'id': 9,
+          ...identity,
+          'period_date': month,
+          'is_latest_period': true,
+          'updated_at': paid ? '2027-01-02T00:02:03Z' : '2027-01-02T00:00:00Z',
+          'document_status': paid ? 'paid' : 'partial',
+          'totals': totals(),
+          'services': [
+            {'key': 'heating', 'label': 'Отопление', ...totals()},
+          ],
+        },
+      );
+      get(
+        operations,
+        () => {
+          'doc_id': 9,
+          'total': paid ? 1 : 0,
+          'operations': [
+            if (paid)
+              {
+                'id': 46,
+                'operation_type': 'payment',
+                'channel': 'bank_qr',
+                'payment_method': 'bank',
+                'amount': 375.19,
+              },
+          ],
+        },
+      );
+      get('/import/xls-details/7', () => []);
+      get('/payment-documents/locations', () => []);
+      get('/payment-documents/periods', () => [month]);
+      get(
+        '/payment-documents/cashier-filters',
+        () => {'cashiers': [], 'cash_accounts': []},
+      );
+      get(
+        '/payment-documents/statistics',
+        () => {
+          'total_paid': totals()['paid'],
+          'total_debt': totals()['debt_end'],
+          'total_charged': 422.40,
+          'debtors_count': paid ? 0 : 1,
+        },
+      );
+      get(
+        pd,
+        () => {
+          'items': [
+            {
+              'id': 9,
+              ...identity,
+              'period_date': month,
+              'total_charged': 422.40,
+              'total_paid': totals()['paid'],
+              'total_debt_end': totals()['debt_end'],
+            },
+          ],
+          'total': 1,
+        },
+      );
+      get(
+        dossier,
+        () => {
+          'account': {'id': 7, ...identity},
+          'payment_discipline': {
+            'status_label': paid ? 'Без задолженности' : 'Есть задолженность',
+            'current_debt': totals()['debt_end'],
+            'total_paid_12m': totals()['paid'],
+          },
+        },
+      );
+      get(
+        changes,
+        () => {'revision': paid ? 'settled' : 'pending', 'changed': false},
+      );
+      get(
+        summary,
+        () => {
+          'today': '2027-01-02',
+          'from_date': month,
+          'to_date': '2027-01-02',
+          'desks': [
+            {
+              'id': 23,
+              'name': 'Учебная дневная касса',
+              'active': true,
+              'since': month,
+              'opening_cents': 110,
+              'income_cents': 15423,
+              'expense_cents': 1787,
+              'closing_cents': 13746,
+              'transfer_in_cents': 0,
+              'transfer_out_cents': 0,
+              'refund_income_cents': 0,
+              'refund_expense_cents': 0,
+              'bank_income_cents': 0,
+              'bank_refund_cents': 0,
+              'cashiers': [
+                {'id': 42, 'name': 'Учебный кассир', 'amount_cents': 15423},
+              ],
+            },
+          ],
+          for (final section in ['bank_total', 'separate_bank'])
+            section: {
+              'bank_income_cents': paid ? 39641 : 2122,
+              'bank_refund_cents': 0,
+            },
+        },
+      );
+      final finance = FinanceApi(dio)
+        ..enableOffline(
+          _Memory(),
+          org: 5,
+          offline: false,
+          checkRights: () async {},
+        );
+      addTearDown(finance.close);
+      final bus = RealtimeEventBus();
+      addTearDown(bus.dispose);
+      final scope = ProviderContainer(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          financeApiProvider.overrideWithValue(finance),
+          realtimeEventBusProvider.overrideWithValue(bus),
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {'account.read': true, 'finance.read': true},
+            ),
+          ),
+          cashierOutboxProvider.overrideWith((_, _) => const CashierOutbox()),
+          outboxActorScopeProvider.overrideWithValue(
+            const OutboxActorScope(organizationId: 5, userId: 42),
+          ),
+          outboxSummaryProvider.overrideWith(
+            (_) => Stream.value(const OutboxSummary()),
+          ),
+          outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
+          outboxDocItemsProvider(9).overrideWith((_) => Stream.value(const [])),
+          outboxSyncActivityProvider.overrideWith((_) => const Stream.empty()),
+          serverReachabilityProvider.overrideWithBuild(
+            (_, _) => ServerReachability.reachable,
+          ),
+          isOfflineProvider.overrideWith((_) => !online),
+          canEditOfflineProvider.overrideWithValue(false),
+        ],
+      );
+      addTearDown(scope.dispose);
+      await t.pumpWidget(
+        UncontrolledProviderScope(
+          container: scope,
+          child: const MaterialApp(
+            home: Row(
+              children: [
+                Expanded(child: CashierDetailScreen(docId: 9)),
+                Expanded(child: PaymentDocumentsScreen()),
+                Expanded(child: AccountDossier360Screen(accountId: 7)),
+                Expanded(child: CashDesksScreen()),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      Finder within(Type page, String text) => find.descendant(
+        of: find.byType(page),
+        matching: find.textContaining(text, findRichText: true),
+      );
+      String debt() => t
+          .widget<Text>(find.byKey(const Key('cashier_debt_badge_amount')))
+          .data!;
+      expect(debt(), '375,19\u00a0₽');
+      expect(within(PaymentDocumentsScreen, '375,19'), findsWidgets);
+      expect(within(AccountDossier360Screen, '375,19'), findsWidgets);
+      expect(within(CashDesksScreen, formatMoney(2122)), findsWidgets);
+      expect(within(CashDesksScreen, formatMoney(13746)), findsOneWidget);
+      expect(within(CashDesksScreen, formatMoney(15423)), findsNWidgets(2));
+      online = false;
+      scope.invalidate(isOfflineProvider);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(financeIsOffline(finance), isTrue);
+      final before = reads.length;
+      paid = true;
+      await t.pump(const Duration(milliseconds: 50));
+      expect(debt(), '375,19\u00a0₽');
+      expect(reads.length, before);
+      online = true;
+      scope.invalidate(isOfflineProvider);
+      await t.pump();
+      for (final entry in {
+        'payment_document': 9,
+        'cashier_operation': 46,
+      }.entries) {
+        bus.publish(
+          RealtimeDomainEvent.fromActionMap({
+            'entity_type': entry.key,
+            'entity_id': entry.value,
+            'action_type': 'reload',
+            'affected_ids': [entry.value],
+            'changes': {'point_reload': true},
+          }),
+        );
+      }
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 160));
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      final updates = reads.skip(before);
+      for (final path in [details, operations, pd, dossier, summary]) {
+        expect(updates.where((p) => p == path).length, 1, reason: path);
+      }
+      expect(debt(), '0\u00a0₽');
+      expect(within(PaymentDocumentsScreen, '375,19'), findsNothing);
+      expect(within(PaymentDocumentsScreen, '422,40'), findsWidgets);
+      expect(
+        within(AccountDossier360Screen, 'Без задолженности'),
+        findsWidgets,
+      );
+      expect(within(AccountDossier360Screen, '0,00 ₽'), findsWidgets);
+      expect(within(CashDesksScreen, formatMoney(39641)), findsWidgets);
+      expect(within(CashDesksScreen, formatMoney(13746)), findsOneWidget);
+      expect(within(CashDesksScreen, formatMoney(15423)), findsNWidgets(2));
+      expect(financeIsOffline(finance), isFalse);
+      expect(server.requests.map((r) => r.method), everyElement('GET'));
+      await t.pumpWidget(const SizedBox.shrink());
+      finance.close();
+    },
+  );
+
   testWidgets(
     'QR-only видит новый спор по WS, а без сигнала работает резервная сверка',
     (t) async {

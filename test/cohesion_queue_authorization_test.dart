@@ -9,8 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/finance/advances/assist_links.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
@@ -18,10 +20,13 @@ import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/queue_authorization.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/reconnect_sync.dart';
+import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
@@ -72,6 +77,71 @@ void main() {
       expect(access.canSend, isFalse);
       expect(await access.authorize(), isFalse);
       expect(count, 2);
+    },
+  );
+
+  testWidgets(
+    'Автопроверка в центре объясняет задержку без повторной отправки',
+    (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final repo = SyncRepository(db);
+      final server = FakeAdapter();
+      final gate = BackgroundProcessGate(
+        initialMode: BackgroundProcessMode.active,
+      );
+      final checked = Completer<bool>();
+      var checks = 0;
+      final access = QueueAuthorization(
+        gate: gate,
+        isCurrent: () => true,
+        verified: () => checked.isCompleted,
+        refresh: () async {
+          checks++;
+          return checked.future;
+        },
+      );
+      await repo.saveIncidentOffline(
+        create: IncidentCreate(title: 'Ожидает проверки'),
+      );
+      final automatic = access.authorize(force: true);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            syncRepositoryProvider.overrideWithValue(repo),
+            dioProvider.overrideWithValue(fakeDio(server)),
+            queueAuthorizationProvider.overrideWithValue(access),
+            isOfflineProvider.overrideWithValue(false),
+            outboxActorScopeProvider.overrideWithValue(
+              const OutboxActorScope(organizationId: 10, userId: 7),
+            ),
+          ],
+          child: const MaterialApp(home: Scaffold(body: SyncCenterSheet())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final pending = find.text('Проверяем профиль и права…');
+      final send = find.byKey(const Key('sync_center_send_all_btn'));
+      expect(pending, findsOneWidget);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      await tester.pump(const Duration(seconds: 45));
+      expect(await automatic, isFalse);
+      await tester.pumpAndSettle();
+      expect(pending, findsNothing);
+      expect(find.textContaining('Не удалось подтвердить профиль или права'), findsOneWidget);
+      expect(checks, 1);
+      checked.complete(true);
+      expect(await access.authorize(force: true), isTrue);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      expect(find.text('Повторить проверку'), findsNothing);
+      expect(checks, 2);
+      expect(server.calls, isEmpty);
+      expect((await repo.getPendingChanges()).single.retryCount ?? 0, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+      gate.dispose();
+      await db.close();
     },
   );
 
@@ -236,6 +306,96 @@ void main() {
       await db.close();
       await UserCacheService.clear();
       await TenantService.clear();
+    });
+
+    test('403 подотчёта не блокирует отправку правки дома', () async {
+      const location = '/api/v1/locations/17';
+      const advances = '/api/v1/finance/advances';
+      final storage = container.read(secureStorageServiceProvider);
+      await storage.saveAccessToken('test-token');
+      await storage.saveDeviceId('test-device');
+      final events = container.read(realtimeEventBusProvider);
+      final dio = container.read(dioProvider);
+      dio.interceptors.add(
+        AuthInterceptor(
+          storage,
+          events,
+          container.read(deviceIdServiceProvider),
+          refreshDio: dio,
+          retryDio: dio,
+        ),
+      );
+      server.on(
+        'GET',
+        rightsPath,
+        (_) => const FakeReply(200, {
+          'version': 4,
+          'permissions': {
+            PermissionKey.savedLocationRead: true,
+            PermissionKey.savedLocationUpdate: true,
+            // В снимке ещё есть доступ, но сам раздел уже отвечает 403.
+            // Без права запрос меню не выполняется и отказ не проверяется.
+            PermissionKey.advanceBuy: true,
+          },
+        }),
+      );
+      server.on(
+        'GET',
+        advances,
+        (_) => const FakeReply(403, {
+          'detail': 'Нет доступа к этому разделу подотчёта',
+        }),
+      );
+      expect(await access.authorize(), isTrue);
+      gate.transitionTo(BackgroundProcessMode.offline);
+      final original = SavedLocationResponse(
+        id: 17,
+        name: 'Мира, 17',
+        latitude: 42.98,
+        longitude: 47.5,
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-03-01T00:00:00Z',
+      );
+      await repo.upsertSavedLocations([original]);
+      final payload = SavedLocationUpdate(
+        additionalData: const {'notes': 'Правка дома'},
+      ).toJson();
+      final edited = SavedLocationResponse.fromJson({
+        ...original.toJson(),
+        ...payload,
+      });
+      await repo.saveLocationEditOffline(
+        local: edited,
+        payload: payload,
+        baseVersion: original.updatedAt,
+      );
+      server.on(
+        'PUT',
+        location,
+        (_) => FakeReply(200, {
+          ...edited.toJson(),
+          'updated_at': '2026-03-02T00:00:00Z',
+        }),
+      );
+      expect(await repo.getPendingChanges(), hasLength(1));
+      gate.transitionTo(BackgroundProcessMode.active);
+      expect(await access.authorize(force: true), isTrue);
+      final notice = events.permissionNotice;
+      expect(await container.read(advanceMenuProvider.future), isEmpty);
+      expect(server.calls, contains('GET $advances'));
+      expect(events.permissionNotice, same(notice));
+      expect(access.canSend, isTrue);
+      expect(
+        await syncAfterReconnect(
+          worker: worker,
+          sender: sender,
+          isCurrent: () => access.canSend,
+        ),
+        1,
+        reason: server.calls.toString(),
+      );
+      expect(server.calls.where((p) => p == 'PUT $location'), hasLength(1));
+      expect(await repo.getPendingChanges(), isEmpty);
     });
 
     test(

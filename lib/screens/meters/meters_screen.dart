@@ -16,6 +16,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../database/offline_identity.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/meter_providers.dart';
@@ -23,11 +24,13 @@ import '../../services/list_revalidation.dart';
 import '../../services/meter_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../services/permission_service.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/network_errors.dart';
 import '../../utils/offset_page.dart';
 import '../../utils/realtime_list_patcher.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../utils/server_recovery.dart';
 import '../../widgets/house_selection_dialog.dart';
 import '../../widgets/incomplete_list_prompt.dart';
 import '../../widgets/ios_ui.dart';
@@ -39,7 +42,6 @@ import '../../widgets/meters/meter_settings_dialog.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
 import 'meter_bulk_readings_screen.dart';
 import 'meter_detail_screen.dart';
-import '../../utils/directory_search.dart';
 
 class MetersScreen extends ConsumerStatefulWidget {
   final int initialTab;
@@ -53,7 +55,7 @@ class MetersScreen extends ConsumerStatefulWidget {
 class _MetersScreenState extends ConsumerState<MetersScreen>
     with
         SingleTickerProviderStateMixin,
-        RealtimeScreenMixin<MetersScreen> {
+        RealtimeScreenMixin<MetersScreen>, ServerRecovery<MetersScreen> {
   late final TabController _tabController;
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _kpiScrollCtrl = ScrollController();
@@ -81,6 +83,23 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   int _loadSeq = 0;
   bool _refreshing = false;
 
+  void _accessChanged() {
+    if (recoveryAccess) {
+      ref.invalidate(meterStatsProvider);
+      _load(reset: true);
+      return;
+    }
+    ++_loadSeq;
+    _listRead?.cancel();
+    _searchDebounce?.cancel();
+    setState(() {
+      _page = const OffsetPage<MeterModel>();
+      _selectedIds.clear();
+      _selectionMode = false;
+      _loading = _loadingMore = _refreshing = false;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -96,21 +115,45 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       }
     });
 
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.meterRead),
+      refresh: () {
+        ref.invalidate(meterStatsProvider);
+        if (_searchDebounce?.isActive != true) {
+          _load(reset: true, silent: true, recovery: true);
+        }
+      },
+    );
+    ref.listenManual(tenantSessionProvider, (_, _) => _accessChanged());
+    ref.listenManual(offlineIdentityProvider, (_, _) => _accessChanged());
+    ref.listenManual(permissionStateProvider.select(
+      (rights) => rights.hasPermission(PermissionKey.meterRead),
+    ), (_, _) => _accessChanged());
     _load(reset: true);
-
     subscribeRealtime(
       const {'meter', 'meter_value', 'meter_settings', 'meter_gis_batch', 'saved_location', 'account'},
       readsFromServer: true,
       onEvents: (events) {
+        if (!recoveryAccess) return;
         final onlyMeterEvents = !_refreshing && events.isNotEmpty &&
             events.every((e) => e.entityType == 'meter' && !e.isBulkReload);
-        if (onlyMeterEvents && _tabController.index < 2) {
-          final search = AddressSearchQuery(_searchQuery);
+        // Поиск по ЛС и жильцу выполняется на сервере. Событие может
+        // содержать только номер прибора и привязки без полного адреса.
+        if (onlyMeterEvents && _tabController.index < 2 && _searchQuery.isEmpty) {
           var current = _items;
           var patchedOk = true;
           final ids = current.map((m) => m.id).toSet();
           for (final ev in events) {
             // В первых двух вкладках сортировка фиксирована по id по убыванию.
+            final data = ev.entityData;
+            final location = data?['location_id'] ?? ev.locationId;
+            final name = data?['location_name'];
+            if (ev.action != RealtimeAction.delete &&
+                location != null && (name is! String || name.trim().isEmpty)) {
+              // Не заменяем полноценную строку неполной версией из WS.
+              patchedOk = false;
+              break;
+            }
             final newId = ev.entityIdInt;
             final insert = ev.action == RealtimeAction.create &&
                 ev.entityData?['resources'] is List && newId != null &&
@@ -125,7 +168,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
               ev,
               idOf: (m) => m.id,
               fromJson: (json) => MeterModel.fromJson(json),
-              matchesFilter: (m) => _matchesCurrentTabFilter(m, search),
+              matchesFilter: _matchesCurrentTabFilter,
               sortBy: (a, b) => b.id.compareTo(a.id),
             );
             if (next == null) {
@@ -160,7 +203,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     super.dispose();
   }
 
-  bool _matchesCurrentTabFilter(MeterModel m, AddressSearchQuery search) {
+  bool _matchesCurrentTabFilter(MeterModel m) {
     if (!_includeArchived && !m.isActive) return false;
     if (_filterLocationId != null && m.locationId != _filterLocationId) {
       return false;
@@ -171,17 +214,11 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     }
     if (_tabController.index == 0 && m.isOdpu) return false;
     if (_tabController.index == 1 && !m.isOdpu) return false;
-    if (_searchQuery.isNotEmpty) {
-      final needle = _searchQuery.toLowerCase();
-      final hay =
-          '${m.serialNumber} ${m.brand} ${m.model} ${m.gisMeterNumber ?? ''} ${m.locationName ?? ''}'
-              .toLowerCase();
-      if (!hay.contains(needle) && !search.matches(m.locationName ?? '')) return false;
-    }
     return true;
   }
 
-  Future<void> _load({bool reset = false, bool silent = false}) async {
+  Future<void> _load({bool reset = false, bool silent = false, bool recovery = false}) async {
+    if (!recoveryAccess) return;
     if (!reset && (_refreshing || _loading || _loadingMore || !_page.canLoadMore)) {
       return;
     }
@@ -189,6 +226,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     // Перечитывание нескольких страниц после события должно быть цельным.
     final refresh = _listRead = reset && !silent ? ListRevalidation() : null;
     final seq = ++_loadSeq;
+    bool current() => recoveryAccess && seq == _loadSeq && (!recovery || recoveryAllowed);
     _refreshing = true;
     final target = _page.nextOffset;
     final offset = reset ? 0 : _page.nextOffset;
@@ -232,7 +270,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       );
 
       var next = merge(await loadPage(offset));
-      while (mounted && seq == _loadSeq && tab == _tabController.index &&
+      while (current() && tab == _tabController.index &&
           silent && reset && next.canLoadMore && next.nextOffset < target) {
         final page = await loadPage(next.nextOffset);
         next = next.merge(
@@ -243,7 +281,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         );
       }
       void apply(OffsetPage<MeterModel> result) {
-        if (!mounted || seq != _loadSeq || tab != _tabController.index) return;
+        if (!current() || tab != _tabController.index) return;
         setState(() {
           _page = result;
           _pageUnavailable = false;
@@ -259,14 +297,21 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         apply(merge(MeterListPage.fromJson(response.data as Map<String, dynamic>)));
       });
     } catch (e) {
-      if (!mounted || seq != _loadSeq) return;
+      if (!current()) return;
+      final error = extractMeterError(e);
       setState(() {
         _loading = false;
         _loadingMore = false;
-        if (!reset && isNetworkError(e)) {
+        // Отказ в доступе отменяет прежнюю выборку даже при фоновом чтении.
+        if (error.statusCode == 401 || error.statusCode == 403) {
+          _page = const OffsetPage<MeterModel>();
+          _selectedIds.clear();
+          _selectionMode = false;
+          _error = error.message;
+        } else if (!reset && isNetworkError(e)) {
           _pageUnavailable = true;
         } else if (!silent || _items.isEmpty) {
-          _error = extractMeterError(e).message;
+          _error = error.message;
         }
       });
     } finally {
@@ -334,6 +379,12 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (!recoveryAccess) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Приборы учёта')),
+        body: const Center(child: Text('Нет доступа к приборам учёта')),
+      );
+    }
     final stats = ref.watch(meterStatsProvider).value ?? const MeterStatsModel();
     final perms = ref.watch(permissionStateProvider);
     final canWrite = perms.hasPermission(PermissionKey.meterWrite);

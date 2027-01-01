@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:uuid/uuid.dart';
 import 'offline_photo_image.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -12,6 +14,9 @@ import '../providers/map_providers.dart';
 import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
 import '../services/boiler_house_service.dart';
+import '../services/base_api_service.dart';
+import '../services/boiler_write_receipt.dart';
+import '../services/tenant_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
@@ -58,6 +63,9 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
   int? _selectedSiteManagerId;
   bool _isSaving = false;
   String? _saveError;
+  BoilerWriteReceipt? _pending;
+  Timer? _recheck;
+  static const _waiting = 'Ответ не получен. Проверьте результат без повторной отправки.';
   /// Снимок полей на момент открытия — см. `_snapshot`.
   String _initialSnapshot = '';
   int _totalBoilersCount = 1;
@@ -185,7 +193,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           break;
         case 'total_boilers_count':
           final c = val is int ? val : int.tryParse('${val ?? ''}');
-          if (c != null && c >= 1) {
+          // После вывода последнего котла из эксплуатации сервер присылает 0.
+          if (c != null && c >= 0) {
             _totalBoilersCount = c;
             _baselineValues['total_boilers_count'] = c;
           }
@@ -391,6 +400,15 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
 
   /// Подтверждение выхода, если что-то введено или изменено.
   Future<bool> _confirmLeave() async {
+    if (_pending != null) {
+      return showIosConfirmDialog(
+        context,
+        title: 'Закрыть проверку?',
+        message: 'Запрос уже отправлен. Перед новой правкой сверьте карточку и очередь синхронизации.',
+        cancelLabel: 'Остаться',
+        confirmLabel: 'Закрыть',
+      );
+    }
     if (_snapshot() == _initialSnapshot) return true;
     final isEdit = widget.initialBoilerHouse != null;
     return showIosConfirmDialog(
@@ -409,6 +427,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
 
   @override
   void dispose() {
+    _recheck?.cancel();
     _conflictCtrl?.dispose();
     _latController.removeListener(_onCoordFieldChanged);
     _lngController.removeListener(_onCoordFieldChanged);
@@ -426,9 +445,79 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
     return false;
   }
 
-  Future<void> _save() async {
-    if (_isSaving || !_checkAccess() || !_formKey.currentState!.validate()) return;
+  Future<void> _checkResult({bool schedule = false}) async {
+    final ticket = _pending;
+    if (ticket == null || _isSaving || !_checkAccess()) return;
+    _recheck?.cancel();
+    bool current() => mounted && identical(_pending, ticket) &&
+        ref.read(tenantSessionProvider) == ticket.session &&
+        widget.canSave?.call() != false;
+    if (!current()) {
+      setState(() => _saveError = ErrorMessageMapper.authOrForbidden);
+      return;
+    }
+    setState(() => _isSaving = true);
+    var message = _waiting;
+    var done = false;
+    try {
+      if (ref.read(isOfflineProvider)) return;
+      final status = await ticket.check(ref.read(dioProvider));
+      if (!current()) return;
+      if (status == 'rejected') {
+        _pending = null;
+        message = 'Сервер отклонил изменение. Проверьте данные и права.';
+        return;
+      }
+      if (status != 'confirmed') return;
+      message = 'Сервер подтвердил запись. Проверьте свежую карточку перед новой правкой.';
+      final service = ref.read(boilerHouseServiceProvider);
+      final id = widget.initialBoilerHouse?.id;
+      final fresh = id != null
+          ? await service.getBoilerHouse(id, requireServer: true, isCurrent: current)
+          : (await service.getAllBoilerHouses(forceRefresh: true))
+              .where((b) => ticket.createdUuid != null && b.boilerHouseUUID == ticket.createdUuid)
+              .firstOrNull;
+      if (!current() || fresh == null) return;
+      if (_snapshot() != ticket.fields) {
+        message = 'Сервер подтвердил предыдущую запись. В форме есть новые изменения.';
+        if (id != null) _pending = null;
+        return;
+      }
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      _pending = null;
+      if (id != null && widget.showEditConfirmation) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Котельная успешно обновлена')),
+        );
+      }
+      done = true;
+      Navigator.of(context).pop(fresh);
+    } catch (_) {
+      // A failed read is never proof that the original write failed.
+    } finally {
+      if (mounted && !done) {
+        if (_pending != null && !current()) message = ErrorMessageMapper.authOrForbidden;
+        setState(() {
+          _isSaving = false;
+          _saveError = message;
+        });
+        if (schedule && current() && message == _waiting) {
+          _recheck = Timer(const Duration(seconds: 2), () {
+            if (current()) unawaited(_checkResult());
+          });
+        }
+      }
+    }
+  }
 
+  Future<void> _save() async {
+    if (_isSaving || _pending != null || !_checkAccess()) return;
+    if (!_formKey.currentState!.validate()) {
+      Scrollable.ensureVisible(_formKey.currentContext!);
+      return;
+    }
+
+    final name = _addressController.text.trim();
     final isOffline = ref.read(isOfflineProvider);
     final canWrite = ref.read(writeAccessProvider);
 
@@ -476,11 +565,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
       // а кладём в очередь так же, как без сети.
       var saveOffline = isOffline;
       if (!saveOffline) {
+        final session = ref.read(tenantSessionProvider);
+        final submitted = _snapshot();
+        final uuid = isEditing ? null : const Uuid().v4();
         try {
           dynamic result;
           if (isEditing) {
             final update = BoilerHouseUpdate(
-              address: _addressController.text,
+              address: name,
               latitude: parsedLat,
               longitude: parsedLng,
               siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
@@ -496,7 +588,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
             );
           } else {
             final boilerHouse = BoilerHouseCreate(
-              address: _addressController.text,
+              boilerHouseUUID: uuid,
+              address: name,
               latitude: parsedLat,
               longitude: parsedLng,
               siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
@@ -519,6 +612,19 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
         } catch (e) {
           // За время запроса могли смениться организация, сотрудник или права.
           if (!_checkAccess()) return;
+          final receipt = BoilerWriteReceipt.interrupted(
+            e,
+            id: widget.initialBoilerHouse?.id,
+            session: session,
+            fields: submitted,
+            createdUuid: uuid,
+          );
+          if (receipt != null) {
+            _pending = receipt;
+            _isSaving = false;
+            await _checkResult(schedule: true);
+            return;
+          }
           if (!ref.read(canEditOfflineProvider) || !wasNotDelivered(e)) rethrow;
           saveOffline = true;
         }
@@ -527,7 +633,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
       if (saveOffline) {
         // OFFLINE MODE: сохраняем в PendingChangesQueue
         final payload = <String, dynamic>{
-          'name': _addressController.text,
+          'name': name,
           'latitude': parsedLat,
           'longitude': parsedLng,
           'site_number': _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
@@ -554,7 +660,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           await syncRepo.upsertBoilerHouses([
             BoilerHouseResponse(
               id: bh.id,
-              address: _addressController.text,
+              address: name,
               latitude: parsedLat,
               longitude: parsedLng,
               siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
@@ -600,7 +706,11 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         final navigator = Navigator.of(context);
-        if (await _confirmLeave()) navigator.pop();
+        if (await _confirmLeave() &&
+            context.mounted &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          navigator.pop();
+        }
       },
       child: _buildDialog(context),
     );
@@ -637,7 +747,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
                     child: IosGlassCard(
                       child: Column(
                         children: [
-                          _buildRow('Название', controller: _addressController, hint: 'Напр.: Котельная №1'),
+                          _buildRow(
+                            'Название',
+                            controller: _addressController,
+                            hint: 'Напр.: Котельная №1',
+                            validator: (value) => (value ?? '').trim().isEmpty
+                                ? 'Укажите название котельной'
+                                : null,
+                          ),
                           _buildDivider(),
                           _buildRow('Широта', controller: _latController, keyboardType: const TextInputType.numberWithOptions(decimal: true)),
                           _buildDivider(),
@@ -730,7 +847,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           IosCircleIconButton(
             icon: Icons.close_rounded,
             tooltip: 'Закрыть',
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.maybePop(context),
           ),
           Expanded(
             child: Text(
@@ -747,7 +864,9 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           ),
           _isSaving 
             ? const SizedBox(width: 80, height: 36, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
-            : (_conflictCtrl == null
+            : _pending != null
+                ? FilledButton(onPressed: _checkResult, child: const Text('Проверить'))
+                : (_conflictCtrl == null
                 ? FilledButton(
                     onPressed: _save,
                     style: FilledButton.styleFrom(
@@ -841,6 +960,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
     TextEditingController? controller,
     String? hint,
     TextInputType? keyboardType,
+    FormFieldValidator<String>? validator,
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -857,11 +977,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
             flex: 3,
             child: TextFormField(
               controller: controller,
+              validator: validator,
+              autovalidateMode: validator == null ? null : AutovalidateMode.onUserInteraction,
               keyboardType: keyboardType,
               textAlign: TextAlign.right,
               style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 16, fontWeight: FontWeight.w500),
               decoration: InputDecoration(
                 hintText: hint,
+                errorMaxLines: 3,
                 hintStyle: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(77)),
                 isDense: true,
                 contentPadding: EdgeInsets.zero,

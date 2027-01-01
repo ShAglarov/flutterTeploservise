@@ -15,6 +15,7 @@ import '../widgets/base_card.dart';
 import '../widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import '../widgets/equipment/incident_equipment_defect_picker.dart';
 import '../widgets/heating_network/network_map_layers.dart';
+import '../widgets/incident_time_picker.dart';
 import '../widgets/incident_type_picker.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/house_kind_filter.dart';
@@ -1054,7 +1055,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                         lastDate: DateTime.now().add(const Duration(days: 365)),
                       );
                       if (date != null && context.mounted) {
-                        final time = await showTimePicker(
+                        final time = await showIncidentTimePicker(
                           context: context,
                           initialTime: TimeOfDay.fromDateTime(state.createdAt),
                         );
@@ -1107,7 +1108,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                         lastDate: DateTime.now().add(const Duration(days: 365)),
                       );
                       if (date != null && context.mounted) {
-                        final time = await showTimePicker(
+                        final time = await showIncidentTimePicker(
                           context: context,
                           initialTime: TimeOfDay.fromDateTime(initialDate),
                         );
@@ -1152,7 +1153,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                         lastDate: DateTime.now().add(const Duration(days: 365)),
                       );
                       if (date != null && context.mounted) {
-                        final time = await showTimePicker(
+                        final time = await showIncidentTimePicker(
                           context: context,
                           initialTime: TimeOfDay.fromDateTime(initialDate),
                         );
@@ -1206,7 +1207,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                         lastDate: DateTime.now().add(const Duration(days: 365)),
                       );
                       if (date != null && context.mounted) {
-                        final time = await showTimePicker(
+                        final time = await showIncidentTimePicker(
                           context: context,
                           initialTime: TimeOfDay.fromDateTime(initialDate),
                         );

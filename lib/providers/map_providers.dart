@@ -20,6 +20,7 @@ import '../services/location_service.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_scopes.dart';
+import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/directory_search.dart';
 import '../utils/app_logger.dart';
@@ -28,6 +29,19 @@ import 'connectivity_provider.dart';
 import 'house_directory_providers.dart';
 
 part 'map_providers.g.dart';
+
+// A network reader may have no access to the house directory. Keep both
+// readiness signals together so one reconnect starts only one missing load.
+final _mapRecoveryProvider = Provider.autoDispose((ref) {
+  final houses = ref.watch(canFetchHousesProvider);
+  final network = ref.watch(permissionStateProvider.select(
+    (rights) => rights.hasPermission(PermissionKey.heatingNetworkRead),
+  ));
+  final online = !ref.watch(isOfflineProvider) &&
+      (!ref.exists(serverReachabilityProvider) ||
+          ref.watch(serverReachabilityProvider) != ServerReachability.reconnecting);
+  return (houses: houses && online, network: network && online);
+});
 
 class MapDataState {
   final List<BoilerHouseResponse> boilerHouses;
@@ -372,28 +386,45 @@ class MapData extends _$MapData {
       }
     });
 
-    // 2.5. Подписка на граф тепловых сетей (в одном такте с домами и котельными)
-    final netNodesSub = syncRepo.watchActiveNetworkNodes().listen((nodes) {
-      if (!owner.mounted) return;
-      _applyBatchUpdate((s) => _withRecomputedHighlights(
-        s.copyWith(
-          networkNodes: nodes,
-          connectedLocationIds: computeConnectedLocationIds(nodes, s.pipeSegments),
-        ),
-      ));
-    }, onError: (_) {});
+    // Permissions can arrive before the sync worker has removed local rows.
+    // Also reject callbacks already queued by the previous subscription.
+    StreamSubscription<List<NetworkNodeModel>>? netNodesSub;
+    StreamSubscription<List<PipeSegmentModel>>? netSegsSub;
+    var networkRevision = 0;
+    ref.listen(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.heatingNetworkRead)),
+        (previous, allowed) {
+      final current = ++networkRevision;
+      netNodesSub?.cancel();
+      netSegsSub?.cancel();
+      netNodesSub = null;
+      netSegsSub = null;
+      if (!allowed) {
+        if (previous == true) {
+          syncRepo.forgetSnapshot('heating_network');
+          state = _withRecomputedHighlights(state.copyWith(
+            networkNodes: const [],
+            pipeSegments: const [],
+            connectedLocationIds: const {},
+          ));
+        }
+        return;
+      }
 
-    final netSegsSub = syncRepo.watchActivePipeSegments().listen((segments) {
-      if (!owner.mounted) return;
-      _applyBatchUpdate((s) => _withRecomputedHighlights(
-        s.copyWith(
-          pipeSegments: segments,
-          connectedLocationIds: computeConnectedLocationIds(s.networkNodes, segments),
-        ),
-      ));
-    }, onError: (_) {});
+      void update({List<NetworkNodeModel>? nodes, List<PipeSegmentModel>? segments}) {
+        if (!owner.mounted || current != networkRevision) return;
+        _applyBatchUpdate((s) {
+          if (current != networkRevision) return s;
+          final next = s.copyWith(networkNodes: nodes, pipeSegments: segments);
+          return _withRecomputedHighlights(next.copyWith(
+            connectedLocationIds: computeConnectedLocationIds(next.networkNodes, next.pipeSegments),
+          ));
+        });
+      }
 
-    
+      netNodesSub = syncRepo.watchActiveNetworkNodes().listen((v) => update(nodes: v), onError: localReadFailed);
+      netSegsSub = syncRepo.watchActivePipeSegments().listen((v) => update(segments: v), onError: localReadFailed);
+    }, fireImmediately: true);
+
     ref.onDispose(() {
       _disposed = true;
       _fetching = null;
@@ -407,18 +438,27 @@ class MapData extends _$MapData {
       directorySub?.cancel();
       locSub?.cancel();
       incSub?.cancel();
-      netNodesSub.cancel();
-      netSegsSub.cancel();
+      netNodesSub?.cancel();
+      netSegsSub?.cancel();
     });
 
     // Сеть и права новой учётной записи могут появиться после открытия карты.
     // Догружаем пропущенные данные, не сбрасывая уже показанные инциденты.
     if (identity.user != null) {
-      ref.listen(canFetchHousesProvider, (_, ready) async {
+      ref.listen(_mapRecoveryProvider, (previous, ready) async {
         checkIncidentHouses(state.incidents);
-        if (!ready) return;
+        if (!ready.houses && !ready.network) return;
+        // An installed empty graph may have missed its very first pipe
+        // offline. Do not reuse the short-lived empty GET on reconnection.
+        if (previous?.network == false && ready.network && _fetching == null &&
+            state.pipeSegments.isEmpty && syncRepo.hasInstalledSnapshot('heating_network')) {
+          syncRepo.forgetSnapshot('heating_network');
+        }
         await _fetching;
-        if (owner.mounted && !syncRepo.hasInstalledSnapshot('saved_location')) {
+        if (!owner.mounted) return;
+        final current = owner.read(_mapRecoveryProvider);
+        if ((current.houses && !syncRepo.hasInstalledSnapshot('saved_location')) ||
+            (current.network && !syncRepo.hasInstalledSnapshot('heating_network'))) {
           await _fetchInitialData(missingOnly: true);
         }
       });
@@ -565,7 +605,13 @@ class MapData extends _$MapData {
         if (permissions.canReadIncidents && needed('incident', PermissionKey.incidentRead))
           section(() => owner.read(incidentServiceProvider).getAllIncidents()),
         if (needed('heating_network', PermissionKey.heatingNetworkRead))
-          section(() => owner.read(heatingNetworkServiceProvider).fetchFullNetwork()),
+          section(() async {
+            try {
+              await owner.read(heatingNetworkServiceProvider).fetchFullNetwork();
+            } on NetworkReadCancelled {
+              // No network access. The other map layers may still be current.
+            }
+          }),
       ]);
       if (!owner.mounted) return;
       _fetchRetryCount = 0;

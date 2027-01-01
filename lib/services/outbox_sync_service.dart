@@ -5,6 +5,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
 import '../models/incident_models.dart';
+import '../models/permission_key.dart';
+import '../utils/offline_write.dart' show deletionVersion;
 import '../repositories/offline_outbox_repository.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/app_logger.dart';
@@ -103,6 +105,14 @@ class OutboxSyncService {
   Future<void> get whenIdle => _idle?.future ?? Future<void>.value();
   bool get interruptedByNetwork => _interrupted;
   bool _rerunRequested = false;
+  Completer<void>? _previewWait;
+
+  void _wakePreviewWait() {
+    final waiting = _previewWait;
+    _previewWait = null;
+    waiting?.complete();
+  }
+
   bool _disposed = false;
   Timer? _timer;
   final _activityController = StreamController<OutboxSyncActivity>.broadcast();
@@ -175,7 +185,43 @@ class OutboxSyncService {
   /// Немедленная отправка (кнопка «Отправить сейчас» или возврат связи).
   Future<int> syncNow() => syncPending(ignoreSchedule: true, bypassOfflineCheck: true);
 
-  /// Обрабатывает все готовые к отправке записи в порядке FIFO.
+  // Только штатный предварительный просмотр одного XLS. Для применения,
+  // второго файла, неоднозначных флагов и других маршрутов сохраняем FIFO.
+  static bool _xlsPreview(OfflineOutboxDb item) {
+    if (item.operationType != OutboxOperationType.fileImport ||
+        item.method != 'POST' || item.endpoint != '/import/xls') {
+      return false;
+    }
+    final data = OfflineOutboxRepository.decodePayload(item);
+    final query = data['query'];
+    if (data['permission'] != PermissionKey.accountImport ||
+        query is! Map || query.isNotEmpty || data.containsKey('body')) {
+      return false;
+    }
+    final form = data['multipart'];
+    if (form is! Map) return false;
+    final files = form['files'];
+    if (files is! List || files.length != 1 || files.single is! Map ||
+        files.single['field'] != 'file' || files.single['blob_key'] is! String) {
+      return false;
+    }
+    final fields = form['fields'];
+    if (fields is! List) return false;
+    final values = <String, String>{};
+    for (final pair in fields) {
+      if (pair is! List || pair.length != 2 || pair.last is! String ||
+          !const {'dry_run', 'period_date', 'registry_name', 'update_mode',
+            'boiler_house_id', 'update_policy', 'create_missing_houses', 'preview_limit',
+          }.contains(pair.first) || values.containsKey(pair.first)) {
+        return false;
+      }
+      values[pair.first as String] = pair.last as String;
+    }
+    return values['dry_run'] == 'true' && values['period_date']?.isNotEmpty == true;
+  }
+
+  /// Изменения идут последовательно. Только одна проверка XLS может
+  /// ожидать ответа независимо от очереди изменений.
   /// Возвращает число успешно синхронизированных за этот проход записей.
   Future<int> syncPending({
     bool ignoreSchedule = false,
@@ -184,6 +230,7 @@ class OutboxSyncService {
     if (_disposed) return 0;
     if (_isSyncing) {
       _rerunRequested = true;
+      _wakePreviewWait();
       return 0;
     }
     if (!bypassOfflineCheck && _isServerUnreachable()) {
@@ -194,6 +241,53 @@ class OutboxSyncService {
     _idle = Completer<void>();
     _interrupted = false;
     var syncedCount = 0;
+    var stopped = false;
+    var canRecheck = !ignoreSchedule;
+    var claimPaused = false;
+    Future<void>? checking;
+
+    // Ожидаем либо результат проверки, либо новую работу. Проверка не
+    // теряет захват строки и входит в общий whenIdle, даже при смене сессии.
+    Future<void> waitForPreview() async {
+      if (checking == null || _rerunRequested) return;
+      final wake = _previewWait = Completer<void>();
+      await wake.future;
+    }
+
+    Future<void> send(OfflineOutboxDb item, {required bool preview}) async {
+      if (preview) canRecheck = false;
+      try {
+        bool? Function()? checkPermission;
+        if (item.operationType == OutboxOperationType.incidentChatMessage) {
+          checkPermission = () => commentAccess?.call(item.userId, item.organizationId);
+        } else if (_allowMutation != null &&
+            (preview || isBillingCreationMutation(item.operationType, item.method))) {
+          checkPermission = () => _current(item) &&
+              _allowMutation(OfflineOutboxRepository.decodePayload(item)) == true;
+        }
+        // Если проверка сама запускает GET профиля, он не должен требовать
+        // уже загруженный профиль. Защита отправки остаётся у самой операции.
+        final accessZone = Zone.current;
+        final outcome = await guardDelivery(
+          _dio, _authorization,
+          () => _sendOne(item, bypassOffline: bypassOfflineCheck, accessZone: accessZone),
+          permission: checkPermission,
+        );
+        if (canRecheck && outcome == _OutboxOutcome.accessChanged) {
+          claimPaused = true;
+          return;
+        }
+        canRecheck = false;
+        if (outcome == _OutboxOutcome.synced) {
+          syncedCount++;
+        } else if (outcome == _OutboxOutcome.networkDown) {
+          stopped = true;
+        }
+      } catch (e) {
+        stopped = true;
+        logDebug('❌ [OutboxSync] Delivery error: ${e.runtimeType}');
+      }
+    }
 
     try {
       // Восстановить зависшие операции до чтения очереди даже при ручной
@@ -212,48 +306,58 @@ class OutboxSyncService {
           userId: scope.userId,
           ignoreSchedule: ignoreSchedule,
         );
-        if (items.isEmpty) break;
-
-        logDebug('🔄 [OutboxSync] Processing ${items.length} outbox items');
-        _emitActivity(
-          OutboxSyncActivity(isSyncing: true, lastSyncedCount: syncedCount),
-        );
-
-        for (final listed in items) {
-          if (!_canSend) break;
-          final item = await _repository.getById(listed.id);
-          if (!_canSend) break;
-          if (item == null || item.status != OutboxStatus.pending) continue;
-
-          if (await _repository.isBlocked(item)) continue;
-          if (!_current(item)) break;
-          bool? Function()? checkPermission;
-          if (item.operationType == OutboxOperationType.incidentChatMessage) {
-            checkPermission = () => commentAccess?.call(item.userId, item.organizationId);
-          } else if (_allowMutation != null &&
-              isBillingCreationMutation(item.operationType, item.method)) {
-            // Между проверкой в _sendOne и POST есть асинхронный захват команды.
-            checkPermission = () => _current(item) &&
-                _allowMutation(OfflineOutboxRepository.decodePayload(item)) == true;
-          }
-          final outcome = await guardDelivery(
-            _dio, _authorization, () => _sendOne(item, bypassOffline: bypassOfflineCheck),
-            permission: checkPermission,
+        if (items.isNotEmpty) {
+          logDebug('🔄 [OutboxSync] Processing ${items.length} outbox items');
+          _emitActivity(
+            OutboxSyncActivity(isSyncing: true, lastSyncedCount: syncedCount),
           );
-          if (outcome == _OutboxOutcome.synced) {
-            syncedCount++;
-          } else if (outcome == _OutboxOutcome.networkDown) {
-            // Связь пропала — останавливаем текущий проход, не сжигая попытки.
-            _rerunRequested = false;
-            break;
-          }
-          // При Poison Pill (_OutboxOutcome.failedNeedsReview) или
-          // временной задержке (deferred) — ПРОДОЛЖАЕМ остальные записи!
         }
-      } while (_canSend && _rerunRequested);
+
+        // Не менять порядок зависимых записей. Новая команда может
+        // разбудить цикл даже во время длинной проверки файла.
+        final previews = <OfflineOutboxDb>[];
+        final writes = <OfflineOutboxDb>[];
+        for (final item in items) {
+          (_xlsPreview(item) ? previews : writes).add(item);
+        }
+        for (final listed in writes.followedBy(previews)) {
+          if (!_canSend || stopped) break;
+          final preview = _xlsPreview(listed);
+          if (preview) {
+            await waitForPreview();
+            if (_rerunRequested || !_canSend || stopped) break;
+          }
+          final item = await _repository.getById(listed.id);
+          if (!_canSend || stopped) break;
+          if (item == null || item.status != OutboxStatus.pending) continue;
+          if (await _repository.isBlocked(item)) continue;
+          if (!_current(item) || stopped) break;
+          if (preview && _xlsPreview(item)) {
+            checking = send(item, preview: true).whenComplete(() {
+              checking = null;
+              _wakePreviewWait();
+            });
+          } else {
+            await send(item, preview: false);
+            if (claimPaused) break;
+          }
+        }
+        if (_canSend && !stopped) await waitForPreview();
+        // Пока читаем строки, прогрев может заново запросить профиль.
+        // До первой отправки один раз перечитываем FIFO. Если доступ ещё
+        // закрыт, при восстановлении связи его ждёт сам syncAfterReconnect.
+        if (canRecheck && !stopped && items.isNotEmpty && !_disposed &&
+            authorization != null && (claimPaused || !_canSend)) {
+          canRecheck = false;
+          claimPaused = false;
+          _rerunRequested = _canSend ||
+              (!bypassOfflineCheck && await authorization.waitForRecheck());
+        }
+      } while (_canSend && !stopped && _rerunRequested);
     } catch (e) {
       logDebug('❌ [OutboxSync] Loop error: $e');
     } finally {
+      if (checking != null) await checking;
       _isSyncing = false;
       _idle?.complete();
       _idle = null;
@@ -277,6 +381,7 @@ class OutboxSyncService {
 
   Future<_OutboxOutcome> _sendOne(
     OfflineOutboxDb item, {
+    required Zone accessZone,
     required bool bypassOffline,
   }) async {
     String? provisionalAttempt;
@@ -327,8 +432,12 @@ class OutboxSyncService {
       final guarded = (mutation || upload || billing) && item.method == 'POST';
       final first = DateTime.tryParse(payload['_first_attempt_at'] as String? ?? '') ??
           (item.retryCount > 0 ? item.clientCreatedAt : null);
-      final claimed = await _repository.transaction(() async {
-        if (!_current(item)) return false;
+      // Проверяем доступ в момент захвата, но в зоне отправителя. Чтение
+      // Riverpod может запустить профиль, который продолжится после commit.
+      final claimed = await _repository.transaction<bool?>(() async {
+        // К выходу из транзакции доступ может уже восстановиться.
+        // Отличаем эту паузу от захвата записи другим отправителем.
+        if (!accessZone.run(() => _current(item))) return null;
         if (OutboxOperationType.isChatOperation(item.operationType)) {
           return _repository.claimChat(item);
         }
@@ -343,6 +452,7 @@ class OutboxSyncService {
         }
         return true;
       });
+      if (claimed == null) return _OutboxOutcome.accessChanged;
       if (!claimed) return _OutboxOutcome.deferred;
       if (guarded && first != null &&
           DateTime.now().toUtc().difference(first.toUtc()) >= automaticReplayWindow) {
@@ -355,7 +465,8 @@ class OutboxSyncService {
         return _OutboxOutcome.failedNeedsReview;
       }
       if (!_current(item)) {
-        return await _releaseClaim(item, provisionalAttempt);
+        await _releaseClaim(item, provisionalAttempt);
+        return _OutboxOutcome.accessChanged;
       }
 
       if (item.operationType == OutboxOperationType.foreground) {
@@ -500,19 +611,39 @@ class OutboxSyncService {
     }
     if ((state == 'unknown' || state == 'processing') && payload['replay'] == true &&
         age < automaticReplayWindow && _current(item) && (canReplay?.call() ?? true)) {
-      final permission = houseWritePermission(item.method, item.endpoint);
+      final deletion = recordDeleteCollection(item.method, item.endpoint);
+      final mapPermission = item.method == 'DELETE'
+          ? switch (item.endpoint.split('/').where((part) => part.isNotEmpty).toList()) {
+              ['boiler-houses', _] => PermissionKey.boilerHouseDelete,
+              ['incidents', _] => PermissionKey.incidentDelete,
+              ['locations', _] => PermissionKey.savedLocationDelete,
+              _ => null,
+            }
+          : null;
+      final versioned = deletion != null || mapPermission != null;
+      final version = versioned ? deletionVersion(payload['version']) : payload['version'];
+      if (versioned && (deletion == 'payment-documents' || version == null)) {
+        await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
+            lastErrorRu: 'Проверьте запись на сервере и подтвердите удаление заново.');
+        return _OutboxOutcome.failedNeedsReview;
+      }
+      final permission = deletion == 'accounts'
+          ? PermissionKey.accountDelete
+          : mapPermission ?? houseWritePermission(item.method, item.endpoint);
       bool allowed() => _current(item) && (canReplay?.call() ?? true) &&
           (permission == null || _allowMutation == null || _allowMutation({'permission': permission}) == true);
       if (!allowed()) {
         await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
-            lastErrorRu: 'Права изменились. Сверьте состояние дома, запрос повторно не отправлен.');
+            lastErrorRu: deletion == 'accounts'
+                ? 'Нет права на удаление лицевого счёта. Повторный запрос не отправлен.'
+                : 'Права изменились. Сверьте состояние записи, запрос повторно не отправлен.');
         return _OutboxOutcome.failedNeedsReview;
       }
       await guardDelivery(_dio, null, () => _dio.request(item.endpoint, data: payload['body'], options: Options(
         method: item.method,
         headers: {
           'Idempotency-Key': item.idempotencyKey, 'X-Offline-Write': '1',
-          'If-Unmodified-Since': ?payload['version'],
+          'If-Unmodified-Since': ?version,
         },
         extra: const {offlineReplayExtraKey: true, retrySkipExtraKey: true},
       )), permission: permission == null ? null : allowed);
@@ -760,4 +891,4 @@ class OutboxSyncService {
   }
 }
 
-enum _OutboxOutcome { synced, networkDown, deferred, failedNeedsReview }
+enum _OutboxOutcome { synced, networkDown, accessChanged, deferred, failedNeedsReview }

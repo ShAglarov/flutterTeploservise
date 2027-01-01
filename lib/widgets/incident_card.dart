@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/incident_models.dart';
+import '../services/equipment_service.dart';
 import '../utils/appeal_brief.dart';
 import '../utils/app_theme.dart';
 import 'gis_appeal_deadline.dart';
@@ -25,6 +27,8 @@ class IncidentCard extends StatefulWidget {
   final String? boilerHouseDetail;
   final String? broadcastText;
   final String? boilersInfoText; // fallback текст
+  final int? liveBoilerHouseId;
+  final List<int> reportedBoilerNumbers;
   final List<int> inactiveBoilerNumbers;
   final int totalBoilersCount;
   final bool supplyFullyStopped;
@@ -68,6 +72,8 @@ class IncidentCard extends StatefulWidget {
     this.boilerHouseDetail,
     this.broadcastText,
     this.boilersInfoText,
+    this.liveBoilerHouseId,
+    this.reportedBoilerNumbers = const [],
     this.inactiveBoilerNumbers = const [],
     this.totalBoilersCount = 0,
     this.supplyFullyStopped = false,
@@ -672,6 +678,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
   bool get _hasBoilerInfo =>
       widget.totalBoilersCount > 0 ||
       widget.supplyFullyStopped ||
+      widget.reportedBoilerNumbers.isNotEmpty ||
       widget.inactiveBoilerNumbers.isNotEmpty;
 
   List<Widget> _buildSections(BuildContext context) {
@@ -746,7 +753,17 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     if (_shows('boilerChips') && _hasBoilerInfo) {
       out.add(const SizedBox(height: 10));
       out.add(Divider(height: 0.75, thickness: 0.75, color: AppTheme.glassBorder(context)));
-      out.add(_buildBoilerChipsRow(context));
+      final id = widget.liveBoilerHouseId;
+      if (id == null || id <= 0) {
+        out.add(_buildBoilerChipsRow(context));
+      } else {
+        out.add(Consumer(builder: (context, ref, _) {
+          final summary = ref.watch(boilerHouseEquipmentSummaryProvider(id)).asData?.value;
+          return _buildBoilerChipsRow(context,
+            summary?.incidentBoilers(id).map((u) => u.boilerNumber!) ?? const [],
+          );
+        }));
+      }
     }
 
     // 4. Последнее сообщение чата
@@ -932,11 +949,13 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     return badges;
   }
 
-  Widget _buildBoilerChipsRow(BuildContext context) {
+  Widget _buildBoilerChipsRow(BuildContext context, [Iterable<int> live = const []]) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
     final total = widget.totalBoilersCount;
-    final inactive = widget.inactiveBoilerNumbers;
+    final inactive = widget.inactiveBoilerNumbers.where((n) => n > 0).toSet();
+    final numbers = {...live, ...widget.reportedBoilerNumbers.where((n) => n > 0), ...inactive}
+        .toList()..sort();
     final servicesOk = !widget.supplyFullyStopped;
 
     String? bannerTitle;
@@ -988,16 +1007,13 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
         Wrap(
           spacing: 6,
           runSpacing: 6,
-          children: total > 0
-              ? List.generate(
-                  total,
-                  (i) => _boilerChip(
-                    context,
-                    i + 1,
-                    inactive: widget.supplyFullyStopped || inactive.contains(i + 1),
-                  ),
-                )
-              : inactive.map((n) => _boilerChip(context, n, inactive: true)).toList(),
+          children: [
+            if (numbers.isEmpty && total > 0) Text('Котлов: $total'),
+            for (final number in numbers)
+              _boilerChip(context, number,
+                inactive: widget.supplyFullyStopped || inactive.contains(number),
+              ),
+          ],
         ),
         if (bannerTitle != null) ...[
           const SizedBox(height: 8),

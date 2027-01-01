@@ -22,8 +22,9 @@ class OfflineWriteNotPermitted implements Exception {
 const offlineNotPermittedMessage =
     'Нет интернета и у вас нет прав на редактирование без сети';
 
+// К моменту показа очереди уже может не быть. Текущий статус виден в настройках.
 const offlineSavedMessage =
-    'Сохранено на устройстве. Ожидает подтверждения сервера.';
+    'Сохранено на устройстве. Статус отправки — в разделе «Синхронизация и сеть».';
 
 const offlineLostMessage =
     'Связь пропала. Сохранено локально, отправится при подключении.';
@@ -73,6 +74,30 @@ String? serverVersionOf(Map<String, dynamic> row) {
     if (value is String && value.trim().isNotEmpty) return value.trim();
   }
   return null;
+}
+
+final _deleteTimestamp = RegExp(
+  r'^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})([.,]\d{1,6})?(Z|[+-]\d{2}:\d{2})?$',
+);
+
+/// Без дроби старый сервер считает всю секунду одной версией. Указываем
+/// нулевые микросекунды явно, не пересчитывая время или часовой пояс.
+String? deletionVersion(Object? raw) {
+  if (raw is! String) return null;
+  final value = raw.trim();
+  final parts = _deleteTimestamp.firstMatch(value);
+  if (parts == null || DateTime.tryParse(value) == null) return null;
+  return parts[2] == null ? "${parts[1]}.000000${parts[3] ?? ''}" : value;
+}
+
+String? deletionVersionOf(Map<String, dynamic> row) =>
+    deletionVersion(row['updated_at'] ?? row['created_at']);
+
+/// Только конфликт версии. 409 из-за зависимостей имеет отдельный сценарий.
+bool mapDeletionConflict(Object error) {
+  if (error is! DioException || error.response?.statusCode != 409) return false;
+  final data = error.response?.data;
+  return data is Map && data['code'] == 'conflict';
 }
 
 // The legacy worker calls the same typed service methods as online forms.

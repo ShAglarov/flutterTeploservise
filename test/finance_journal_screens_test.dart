@@ -83,6 +83,7 @@ class _Api extends FinanceApi {
   final List<_Json> pages = [];
   final List<_Json> overviewFilters = [];
   Completer<void>? holdNextPage;
+  Completer<void>? holdOverview;
   int? failure;
   int total = 1;
   _Json entry = _entry;
@@ -107,6 +108,10 @@ class _Api extends FinanceApi {
     switch (path) {
       case '/journal/overview':
         overviewFilters.add({...?query});
+        if (holdOverview case final wait?) {
+          holdOverview = null;
+          await wait.future;
+        }
         return {
           'organization_name': 'УК Заря',
           'today': '2026-03-05',
@@ -175,6 +180,41 @@ class _Api extends FinanceApi {
   }
 }
 
+class _ExpenseApi extends _Api {
+  bool officeActive = true;
+  final writes = <_Json>[];
+
+  @override
+  Future<dynamic> get(String path, {_Json? query}) async {
+    if (path != '/journal/options') return super.get(path, query: query);
+    paths.add(path);
+    return {
+      'today': '2026-03-05',
+      'accounts': [
+        if (officeActive) _account,
+        {..._account, 'id': 6, 'name': 'Касса участка'},
+      ],
+      'staff': [],
+      'houses': [],
+    };
+  }
+
+  @override
+  Future<dynamic> post(String path, [Object? data]) async {
+    if (path != '/journal/manual') throw StateError(path);
+    final request = data as _Json;
+    writes.add(request);
+    entry = {
+      ..._entry,
+      'source': 'manual',
+      'description': request['description'],
+      'details': request,
+      'delta_cents': -(request['amount_cents'] as int),
+    };
+    return {'entry_id': 15};
+  }
+}
+
 Future<ProviderContainer> _show(
   WidgetTester tester,
   Widget screen,
@@ -237,6 +277,109 @@ Future<void> _changed(WidgetTester tester, JournalTestSync sync) async {
 }
 
 void main() {
+  group('Ручной расход', () {
+    final payee = find.byKey(const ValueKey('counterparty'));
+
+    EditableText editor(WidgetTester t) => t.widget<EditableText>(
+      find.descendant(of: payee, matching: find.byType(EditableText)),
+    );
+
+    Future<void> start(
+      WidgetTester t,
+      _ExpenseApi api,
+      JournalTestSync sync,
+    ) async {
+      await _show(
+        t,
+        const JournalScreen(filters: {'q': 'Акт'}),
+        api,
+        rights: {'finance.read', 'finance.post'},
+        width: 1200,
+        sync: sync,
+      );
+      await _tap(t, find.byTooltip('Новая операция'));
+      await _tap(t, find.text('Прочий расход'));
+      await _tap(t, find.text('Выберите').first);
+      await _tap(t, find.text('Офис'));
+      await t.enterText(find.byKey(const ValueKey('amount')), '23,45');
+      await t.enterText(find.byKey(const ValueKey('document')), 'Акт № 5');
+      await t.pumpAndSettle();
+    }
+
+    Future<void> focusPayee(WidgetTester t) async {
+      await t.ensureVisible(payee);
+      await t.pumpAndSettle();
+      t.semantics.tap(find.semantics.byLabel('Получатель'));
+      await t.pumpAndSettle();
+      expect(editor(t).focusNode.hasFocus, isTrue);
+    }
+
+    testWidgets(
+      'Семантический переход от документа к получателю и возврат из карточки без повторной записи',
+      (t) async {
+        final api = _ExpenseApi();
+        final sync = JournalTestSync();
+        await start(t, api, sync);
+        await focusPayee(t);
+        await t.enterText(
+          find.byKey(const ValueKey('description')),
+          'Материалы',
+        );
+        await t.enterText(find.byKey(const ValueKey('reason')), 'Ручной учёт');
+        await focusPayee(t);
+        t.testTextInput.enterText('Получатель платежа');
+        await t.pumpAndSettle();
+        await _tap(t, find.text('Проверить'));
+        await _tap(t, find.text('Изменить'));
+        expect(editor(t).controller.text, 'Получатель платежа');
+        expect(find.text('Акт № 5'), findsOneWidget);
+        await _tap(t, find.text('Проверить'));
+        await _tap(t, find.text('Провести операцию'));
+        expect(find.text('Операция № 15'), findsOneWidget);
+        expect(api.writes.single['counterparty'], 'Получатель платежа');
+        expect(api.writes.single['amount_cents'], 2345);
+        expect(api.writes.single['account_id'], 5);
+        expect(api.writes.single['document'], 'Акт № 5');
+        await _changed(t, sync);
+        expect(api.pages, hasLength(1));
+        await t.pageBack();
+        await t.pumpAndSettle();
+        expect(find.text('Журнал операций'), findsOneWidget);
+        expect(api.pages, hasLength(2));
+        expect(api.pages.last, {'q': 'Акт', 'limit': 50, 'offset': 0});
+        expect(api.writes, hasLength(1));
+        expect(api.paths.where((p) => p == '/journal/options'), hasLength(1));
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pumpAndSettle();
+        expect(sync.listeners, 0);
+      },
+    );
+
+    testWidgets(
+      'Изменение доступных касс не сбрасывает фокус и курсор получателя',
+      (t) async {
+        final api = _ExpenseApi();
+        final sync = JournalTestSync();
+        await start(t, api, sync);
+        await focusPayee(t);
+        const input = TextEditingValue(
+          text: 'Учебный получатель',
+          selection: TextSelection.collapsed(offset: 4),
+        );
+        t.testTextInput.updateEditingValue(input);
+        await t.pumpAndSettle();
+        expect(editor(t).controller.value, input);
+        api.officeActive = false;
+        await _changed(t, sync);
+        expect(find.text('Выберите'), findsOneWidget);
+        expect(editor(t).focusNode.hasFocus, isTrue);
+        expect(editor(t).controller.value, input);
+        expect(find.text('Акт № 5'), findsOneWidget);
+        expect(api.writes, isEmpty);
+      },
+    );
+  });
+
   testWidgets('Период открывает операции счёта только за даты закрытия', (
     tester,
   ) async {
@@ -917,6 +1060,61 @@ void main() {
   }
 
   group('Обновления финансового журнала', () {
+    for (final width in [393.0, 1100.0]) {
+      testWidgets('Позиция кассы при обновлении обзора на ширине $width', (
+        tester,
+      ) async {
+        final sync = JournalTestSync();
+        final api = _Api();
+        List<_Json> accounts(int cents) => [
+          for (int i = 1; i <= 7; i++)
+            {
+              ..._account,
+              'name': 'Касса $i',
+              'id': i,
+              'balance_cents': cents + i,
+            },
+        ];
+        api.overview = {'accounts': accounts(200000)};
+        await _show(
+          tester,
+          const OverviewScreen(),
+          api,
+          width: width,
+          sync: sync,
+        );
+        final target = find.text('Касса 5');
+        await tester.scrollUntilVisible(
+          target,
+          160,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await Scrollable.ensureVisible(tester.element(target), alignment: .6);
+        await tester.pumpAndSettle();
+        final start = tester.getCenter(target);
+        final reply = api.holdOverview = Completer<void>();
+        sync.changed();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(api.holdOverview, isNull);
+        expect(api.overviewFilters, hasLength(2));
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        final during = tester.getCenter(target);
+        api.overview = {'accounts': accounts(200100)};
+        reply.complete();
+        await tester.pumpAndSettle();
+        expect(find.text(formatMoney(200105)), findsWidgets);
+        expect(api.overviewFilters, hasLength(2));
+        expect(
+          during,
+          start,
+          reason: 'При ожидании платежа счёт должен остаться под пальцем',
+        );
+        expect(tester.getCenter(target), start);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+      });
+    }
+
     testWidgets(
       'Обзор сохраняет выбранный в календаре период и получает новые итоги',
       (tester) async {

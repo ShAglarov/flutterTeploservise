@@ -11,6 +11,7 @@ import '../services/location_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/error_message_mapper.dart';
+import '../utils/offline_write.dart';
 import 'ios_ui.dart';
 
 final houseSessionProvider = Provider.autoDispose((ref) => (
@@ -67,6 +68,7 @@ bool hasLinkedHouseRecords(Object? reason) =>
 String? _linkedHouseReason(DioException error, String name) {
   final data = error.response?.data;
   if (error.response?.statusCode != 409 || data is! Map) return null;
+  if (data['code'] == 'conflict') return null;
   final detail = data['detail'];
   final prefix = 'Дом «$name» нельзя удалить: с ним связаны ';
   if (detail is! String || !detail.startsWith(prefix)) return null;
@@ -83,8 +85,15 @@ Future<bool> deleteConfirmedHouse(
   required bool Function() canDelete,
 }) async {
   if (!canDelete()) return false;
+  final version = deletionVersion(house.updatedAt ?? house.createdAt);
+  if (version == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Обновите карточку дома перед удалением.')),
+    );
+    return false;
+  }
   try {
-    await service.deleteSavedLocation(house.id);
+    await service.deleteSavedLocation(house.id, ifUnmodifiedSince: version);
   } on DioException catch (error) {
     if (error.response?.statusCode != 409) rethrow;
     if (!context.mounted || !canDelete()) return false;
@@ -101,7 +110,7 @@ Future<bool> deleteConfirmedHouse(
       icon: Icons.warning_amber_rounded,
     );
     if (!force || !context.mounted || !canDelete()) return false;
-    await service.deleteSavedLocation(house.id, force: true);
+    await service.deleteSavedLocation(house.id, force: true, ifUnmodifiedSince: version);
   }
   return true;
 }

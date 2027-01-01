@@ -3,7 +3,7 @@
 /// внутри `IncidentFormScreen` и `HouseIncidentFormDialog`.
 ///
 /// Ключевые принципы UX:
-/// - **Нет дублирования котлов:** один ряд чипов `Котёл 1..N` (+ опциональные
+/// - **Нет дублирования котлов:** один ряд чипов с паспортными номерами (+ опциональные
 ///   общекотельные группы).
 /// - **1-тап старт:** при первом нажатии на `Котёл 1` он сразу отмечается
 ///   (красный «Аварийный останов») и прямо под чипами раскрывается его карточка
@@ -408,9 +408,13 @@ class _IncidentEquipmentDefectPickerState
     final summaryAsync =
         ref.watch(boilerHouseEquipmentSummaryProvider(widget.boilerHouseId));
     final summary = summaryAsync.asData?.value;
-    final allUnits = summary?.units ?? const <BoilerEquipmentUnitModel>[];
-    final passportBoilers = allUnits.where((u) => u.isBoiler).toList();
-    final passportGroups = allUnits.where((u) => !u.isBoiler).toList();
+    final passportBoilers = summary?.incidentBoilers(widget.boilerHouseId) ??
+        const <BoilerEquipmentUnitModel>[];
+    final passportGroups = summary?.boilerHouseId == widget.boilerHouseId
+        ? summary!.groups.where((u) => u.boilerHouseId == widget.boilerHouseId &&
+            u.status != 'decommissioned').toList()
+        : const <BoilerEquipmentUnitModel>[];
+    final allUnits = [...passportBoilers, ...passportGroups];
 
     // Подвязываем passport unitId/мощность для котлов, выбранных до загрузки сводки
     if (allUnits.isNotEmpty && widget.onPassportUnitsLoaded != null) {
@@ -422,24 +426,13 @@ class _IncidentEquipmentDefectPickerState
                 (imp.powerLossMw == null && imp.powerLossPercent != null),
           )) {
         _lastBoundUnitsSignature = sig;
+        final houseId = widget.boilerHouseId;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.onPassportUnitsLoaded!(allUnits);
+          if (mounted && widget.boilerHouseId == houseId &&
+              _lastBoundUnitsSignature == sig) {
+            widget.onPassportUnitsLoaded?.call(allUnits);
+          }
         });
-      }
-    }
-
-    // Определяем единый список котлов 1..N (без дублей!)
-    int maxBoilerNum = widget.totalBoilers;
-    for (final u in passportBoilers) {
-      if (u.boilerNumber != null && u.boilerNumber! > maxBoilerNum) {
-        maxBoilerNum = u.boilerNumber!;
-      }
-    }
-    for (final imp in widget.unitImpacts) {
-      if (imp.unitType == 'boiler' &&
-          imp.boilerNumber != null &&
-          imp.boilerNumber! > maxBoilerNum) {
-        maxBoilerNum = imp.boilerNumber!;
       }
     }
 
@@ -468,7 +461,11 @@ class _IncidentEquipmentDefectPickerState
       key: const ValueKey('incident_equipment_defect_picker'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (maxBoilerNum > 0) ...[
+        if (widget.totalBoilers > passportBoilers.length)
+          Text(summaryAsync.isLoading
+              ? 'Загружаем паспорта котлов…'
+              : 'Доступны не все паспорта. Проверьте раздел «Оборудование».'),
+        if (passportBoilers.isNotEmpty) ...[
           Text(
             'Нажмите на котёл, чтобы отметить останов, снижение мощности или сломанные узлы:',
             style: TextStyle(
@@ -480,17 +477,11 @@ class _IncidentEquipmentDefectPickerState
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: List.generate(maxBoilerNum, (index) {
-              final boilerNum = index + 1;
-              final passportUnit = passportBoilers
-                  .where((u) => u.boilerNumber == boilerNum)
-                  .firstOrNull;
+            children: List.generate(passportBoilers.length, (index) {
+              final passportUnit = passportBoilers[index];
+              final boilerNum = passportUnit.boilerNumber!;
               final impact = widget.unitImpacts
-                  .where(
-                    (imp) =>
-                        (passportUnit != null && imp.matchesUnit(passportUnit)) ||
-                        (imp.unitType == 'boiler' && imp.boilerNumber == boilerNum),
-                  )
+                  .where((imp) => imp.matchesUnit(passportUnit))
                   .firstOrNull;
               final defectCount = impact != null
                   ? (defectsByImpactKey[impact.stableKey]?.length ?? 0)
@@ -506,7 +497,7 @@ class _IncidentEquipmentDefectPickerState
               );
               final isSelected = impact != null || isLegacyInactive;
               final unitPowMw =
-                  passportUnit != null && passportUnit.effectivePowerMw > 0
+                  passportUnit.effectivePowerMw > 0
                       ? passportUnit.effectivePowerMw
                       : null;
 
@@ -517,10 +508,10 @@ class _IncidentEquipmentDefectPickerState
                   borderRadius: BorderRadius.circular(18),
                   onTap: () {
                     widget.onToggleUnitImpact(
-                      unitId: passportUnit?.id,
-                      unitLocalUuid: passportUnit?.localUuid,
+                      unitId: passportUnit.id,
+                      unitLocalUuid: passportUnit.localUuid,
                       boilerNumber: boilerNum,
-                      unitName: passportUnit?.name ?? 'Котёл №$boilerNum',
+                      unitName: passportUnit.name,
                       unitType: 'boiler',
                       unitPowerMw: unitPowMw,
                     );

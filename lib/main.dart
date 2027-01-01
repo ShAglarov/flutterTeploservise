@@ -18,6 +18,7 @@ import 'models/permission_key.dart';
 import 'utils/constants.dart';
 import 'screens/map_screen.dart';
 import 'widgets/operator_shortcuts.dart';
+import 'widgets/session_focus_scope.dart';
 import 'screens/login_screen.dart';
 import 'screens/boiler_digital_twin_screen.dart';
 import 'screens/residents_management_screen.dart';
@@ -252,12 +253,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     if (!current()) return Future.value();
     final access = ref.read(queueAuthorizationProvider);
     _drainGeneration = generation;
-    return _draining = access.authorize(force: true).then<void>((ok) async {
-      if (!ok || !current() || !access.canSend) return;
+    return _draining = prioritizeQueueRecovery(ref.read(requestPriorityProvider), () async {
+      if (!await access.authorizeRecovery() || !current()) return;
       await syncAfterReconnect(
         worker: ref.read(syncWorkerProvider),
         sender: ref.read(outboxSyncServiceProvider),
-        isCurrent: () => current() && access.canSend,
+        isCurrent: current,
+        authorization: access,
       );
     }).whenComplete(() {
       if (_drainGeneration == generation) _draining = null;
@@ -962,10 +964,17 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         if (!currentSession() || !ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) {
           throw StateError('Session paused');
         }
-        if (scopes.contains('user_permission') || scopes.contains('system')) {
-          final ok = await ref.read(requestPriorityProvider).runLive(
+        final accessChanged = scopes.contains('user_permission') || scopes.contains('system');
+        final parallel = accessChanged && _draining != null && _drainGeneration == gate.generation;
+        if (accessChanged) {
+          final rights = ref.read(requestPriorityProvider).runLive(
             ref.read(permissionStateProvider.notifier).verifyAfterChange,
           );
+          // При восстановлении оба чтения делят общий срок очереди.
+          // Профиль можно грузить сразу. Для применения изменений всё
+          // так же нужны актуальные права, для отправки — обе проверки.
+          if (parallel) ref.invalidate(currentUserProvider);
+          final ok = await rights;
           if (!currentSession() || !ok) {
             throw StateError('Current permissions could not be confirmed');
           }
@@ -973,7 +982,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         if (!currentSession() || !ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) {
           throw StateError('Session paused');
         }
-        if (scopes.any(const {'user', 'user_permission', 'system', 'organization'}.contains)) {
+        if (!parallel && (accessChanged || scopes.contains('user') || scopes.contains('organization'))) {
           ref.invalidate(currentUserProvider);
         }
         await ref.read(dataSyncServiceProvider).applyCommittedScopes(
@@ -1194,7 +1203,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         return AutoDismissScaffoldMessenger(
           session: signedIn ? session : null,
           key: scaffoldMessengerKey,
-          child: content,
+          child: SessionFocusScope(child: content),
         );
       },
       onGenerateRoute: signedIn ? financeRoute : null,

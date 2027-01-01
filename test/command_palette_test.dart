@@ -87,11 +87,14 @@ class _Theme extends ThemeController {
 
 class _AdvanceSearch extends Fake implements AdvanceApi {
   int calls = 0;
+  final queries = <String>[];
 
   @override
   Future<dynamic> post(String path, Map<String, dynamic> data) async {
     expect(path, '/assist/query');
     expect(data['mode'], 'search');
+    expect(data['limit'], 6);
+    queries.add(data['text'] as String);
     if (++calls > 1) throw const AdvanceException('Нет доступа', statusCode: 403);
     return {
       'organization_id': 17,
@@ -317,6 +320,60 @@ void main() {
     expect(f.search, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Палитра не отправляет номер ЛС в подотчёт даже при обновлении', (
+    tester,
+  ) async {
+    final api = _AdvanceSearch();
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+    await f.start(
+      tester,
+      {PermissionKey.advanceRead, PermissionKey.accountRead},
+      advances: api,
+      events: bus,
+    );
+    await f.keyboard(tester);
+    await f.enter(tester, '7736280');
+    expect(f.requests.single.path, '/accounts/');
+    expect(f.requests.single.queryParameters['search'], '7736280');
+    expect(api.queries, isEmpty);
+    expect(find.text('ЛС 7736280 · Касса'), findsOneWidget);
+    bus.publish(RealtimeDomainEvent.fromActionMap({
+      'entity_type': 'system',
+      'action_type': 'reload',
+    }));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(f.requests.where((r) => r.path == '/accounts/'), hasLength(2));
+    expect(api.queries, isEmpty);
+    for (final query in ['ЛС 7736280', '773-62-80', '7 (736) 280']) {
+      await f.enter(tester, query);
+      expect(f.requests.last.queryParameters['search'], query);
+      expect(api.queries, isEmpty, reason: query);
+    }
+    await f.enter(tester, 'Лампочки');
+    expect(api.queries, ['лампочки']);
+    expect(find.text('Учебная покупка 23'), findsOneWidget);
+    await f.enter(tester, '7736280');
+    expect(find.text('Учебная покупка 23'), findsNothing);
+    expect(api.calls, 1);
+  });
+
+  for (final number in ['23', '000125', '№ 2026-000125', 'ЗП-2026-000125']) {
+    testWidgets('Палитра ищет заявку подотчёта по номеру $number', (
+      tester,
+    ) async {
+      final api = _AdvanceSearch();
+      await f.start(tester, {PermissionKey.advanceRead}, advances: api);
+      await f.keyboard(tester);
+      await f.enter(tester, number);
+      expect(api.queries, [number.toLowerCase()]);
+      expect(find.text('Учебная покупка 23'), findsOneWidget);
+      expect(f.requests, isEmpty);
+    });
+  }
 
   testWidgets('Палитра не меняет скрытую карту и сохраняет форму', (
     tester,

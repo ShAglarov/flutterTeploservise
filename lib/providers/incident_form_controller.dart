@@ -565,6 +565,12 @@ class IncidentFormController extends _$IncidentFormController {
     final keyRebind = <String, BoilerEquipmentUnitModel>{};
 
     for (final imp in state.unitImpacts) {
+      // Не дописываем в прежнюю запись текущий паспорт по одному номеру.
+      if (state.id != null && imp.equipmentUnitId == null &&
+          (imp.equipmentUnitLocalUuid?.isEmpty ?? true)) {
+        nextImpacts.add(imp);
+        continue;
+      }
       final match = units.where((u) => imp.matchesUnit(u)).firstOrNull;
       if (match == null) {
         nextImpacts.add(imp);
@@ -629,13 +635,14 @@ class IncidentFormController extends _$IncidentFormController {
   }) {
     for (int i = 0; i < state.unitImpacts.length; i++) {
       final imp = state.unitImpacts[i];
-      if (unitId != null && imp.equipmentUnitId != null && imp.equipmentUnitId == unitId) {
-        return i;
+      if ((unitId ?? 0) > 0 && (imp.equipmentUnitId ?? 0) > 0) {
+        if (imp.equipmentUnitId == unitId) return i;
+        continue;
       }
-      if (unitLocalUuid != null &&
-          unitLocalUuid.isNotEmpty &&
-          imp.equipmentUnitLocalUuid == unitLocalUuid) {
-        return i;
+      if (unitLocalUuid != null && unitLocalUuid.isNotEmpty &&
+          imp.equipmentUnitLocalUuid?.isNotEmpty == true) {
+        if (imp.equipmentUnitLocalUuid == unitLocalUuid) return i;
+        continue;
       }
       if (unitType == 'boiler' &&
           imp.unitType == 'boiler' &&

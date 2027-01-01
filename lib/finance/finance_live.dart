@@ -12,12 +12,17 @@ class FinanceLive with WidgetsBindingObserver {
     required this.onChanged,
     required this.onConnection,
     required this.onDenied,
+    this.cancelWait,
   });
 
   final Future<dynamic> Function(String? since, int wait) fetch;
   final void Function() onChanged;
   final void Function(bool online) onConnection;
   final void Function() onDenied;
+  final void Function()? cancelWait;
+
+  int _resumeEpoch = 0;
+  int get resumeEpoch => _resumeEpoch;
 
   final _random = Random();
   Timer? _timer;
@@ -57,6 +62,13 @@ class FinanceLive with WidgetsBindingObserver {
     final hidden = _background(state);
     if (_hidden == hidden) return;
     _hidden = hidden;
+    if (hidden) {
+      // A paused transport can leave the old long poll hanging for 20 s.
+      // Let that wait unwind before starting the foreground catch-up.
+      if (_busy) cancelWait?.call();
+    } else {
+      _resumeEpoch++;
+    }
     _restart();
   }
 

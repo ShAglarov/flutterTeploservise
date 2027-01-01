@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/api_models.dart' show APIUserResponse;
+import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
@@ -79,6 +81,17 @@ class _Socket extends RealtimeService {
 }
 
 // Фиксируем точный порядок вызовов без ожидания таймера или сетевого соединения.
+class _ProfileRepository extends SyncRepository {
+  _ProfileRepository(super.db);
+  static final _transaction = Object();
+  static bool get inside => Zone.current[_transaction] == true;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function() body) => super.transaction(
+    () => runZoned(body, zoneValues: {_transaction: true}),
+  );
+}
+
 class _ObservedSync extends DataSyncService {
   _ObservedSync(super.ref, super.repo, super.ws, super.device);
 
@@ -192,6 +205,111 @@ void main() {
       dio.close(force: true);
     }
   }
+
+  group('Профиль после фиксации событий', () {
+    late ProviderContainer scope;
+    late DataSyncService live;
+    late List<bool> inTransaction;
+
+    setUp(() {
+      inTransaction = [];
+      scope = ProviderContainer(
+        overrides: [
+          offlineCacheStoreProvider.overrideWithValue(cache),
+          permissionStateProvider.overrideWith(_Permissions.new),
+          currentUserProvider.overrideWith((_) async {
+            inTransaction.add(_ProfileRepository.inside);
+            return APIUserResponse.fromJson({
+              'id': 7,
+              'username': 'employee',
+              'role': 'OFFICE_WORKER',
+              'email': 'u7@example.invalid',
+              'created_at': '2026-01-01T10:00:00Z',
+            });
+          }),
+        ],
+      );
+      addTearDown(scope.dispose);
+      live = DataSyncService(scope.read(_ref), _ProfileRepository(db), ws, device);
+      addTearDown(live.dispose);
+    });
+
+    Future<bool> presence(int id, {int? actionId, String action = 'update'}) async {
+      final result = await live.processAction({
+        'id': ?actionId,
+        'entity_type': 'user',
+        'entity_id': id,
+        'action_type': action,
+        'changes': {'is_online': true},
+      });
+      await scope.pump();
+      return result;
+    }
+
+    test('Смена статуса сотрудника не передаёт профилю транзакцию Drift', () async {
+      // Даже событие другого сотрудника может вызвать первое чтение.
+      expect(await presence(8), isTrue);
+      scope.listen(currentUserProvider, (_, _) {});
+      await scope.read(currentUserProvider.future);
+      expect(await presence(7), isTrue);
+      await scope.read(currentUserProvider.future);
+      expect(inTransaction, [false, false]);
+    });
+
+    test('Откат, повтор и аудит входа не запускают обновление профиля', () async {
+      scope.listen(currentUserProvider, (_, _) {});
+      await scope.read(currentUserProvider.future);
+      inTransaction.clear();
+      await db.customStatement(
+        "CREATE TRIGGER reject_cursor BEFORE INSERT ON sync_metadata BEGIN SELECT RAISE(ABORT, 'retry'); END",
+      );
+      expect(await presence(7, actionId: 110), isFalse);
+      expect(await cursor(), isNull);
+      expect(inTransaction, isEmpty);
+      await db.customStatement('DROP TRIGGER reject_cursor');
+      expect(await presence(7, actionId: 110), isTrue);
+      await scope.read(currentUserProvider.future);
+      expect(await presence(7, actionId: 110), isTrue);
+      expect(await presence(7, actionId: 111, action: 'login'), isTrue);
+      expect(await presence(7, actionId: 112, action: 'logout'), isTrue);
+      expect(await presence(8, actionId: 113), isTrue);
+      expect(inTransaction, [false]);
+    });
+
+    test('Пакет обновлений профиля запускает одно чтение после выхода', () async {
+      scope.listen(currentUserProvider, (_, _) {});
+      await scope.read(currentUserProvider.future);
+      inTransaction.clear();
+      live.enterBatchMode();
+      try {
+        expect(await presence(7, actionId: 120), isTrue);
+        expect(await presence(7, actionId: 121), isTrue);
+        expect(inTransaction, isEmpty);
+      } finally {
+        live.exitBatchMode();
+      }
+      await scope.read(currentUserProvider.future);
+      expect(inTransaction, [false]);
+    });
+
+    test('Проверка автора комментария при пустом профиле выполняется за пределами Drift', () async {
+      expect(await live.processAction({
+        'id': 122,
+        'entity_type': 'incident_comment',
+        'entity_id': '12',
+        'action_type': 'create',
+        'entity_data': {
+          'id': 12,
+          'incident_id': 45,
+          'user_id': 7,
+          'text': 'Сообщение',
+          'created_at': '2026-12-01T10:05:00Z',
+        },
+      }), isTrue);
+      await scope.pump();
+      expect(inTransaction, [false]);
+    });
+  });
 
   test('D1. Перенос ЛС атомарно меняет JSON и индекс дома', () async {
     await seedAccount();
@@ -312,6 +430,120 @@ void main() {
     );
     expect(await cursor(), 101);
     expect(ws.ackRequests, ['m1']);
+  });
+
+  group('Неполная история инцидента при запуске', () {
+    const path = '/api/v1/incidents/27';
+    Map<String, dynamic> change(int sequence, Map<String, dynamic> data) => {
+      'id': sequence,
+      'entity_type': 'incident',
+      'entity_id': '27',
+      'action_type': sequence == 101 ? 'create' : 'update',
+      'entity_data': data,
+    };
+    final create = change(101, {
+      'id': 27, 'title': 'Старая карточка', 'status': 'open', 'boiler_house_id': null,
+    });
+    final edit = change(102, {
+      'id': 27, 'title': null, 'status': "{'old': 'open', 'new': 'resolved'}", 'boiler_house_id': null,
+    });
+    const removed = {
+      'id': 3101, 'entity_type': 'incident', 'entity_id': '27', 'action_type': 'delete',
+    };
+
+    test('архивное создание до следующей страницы удаления не создаёт активную карточку', () async {
+      server.on('GET', path, (_) => const FakeReply(404));
+      server.on('GET', '/api/v1/incidents/', (_) => const FakeReply(200, []));
+      await container.read(incidentServiceProvider).getAllIncidents();
+      expect(repo.hasInstalledSnapshot('incident'), isTrue);
+      await replay(1001, [create, edit]);
+      expect(await repo.watchAllIncidents().first, isEmpty);
+      expect(await repo.getSyncCursor(SyncService.replayKey), 1001);
+      expect(await repo.getSyncCursor('realtime:row:incident:27'), 102);
+      expect(server.requests.last.extra[offlineNoStoreExtraKey], isTrue);
+      final count = server.calls.length;
+      await replay(3101, [edit, removed]);
+      expect(await repo.watchAllIncidents().first, isEmpty);
+      expect(server.calls, hasLength(count));
+      expect(await cursor(), 3101);
+    });
+
+    test('при обрыве не откатывает статус, после возврата применяет полную карточку', () async {
+      await repo.upsertIncidents([
+        IncidentResponse.fromJson({'id': 27, 'title': 'Из базы', 'status': 'resolved'}),
+      ]);
+      server.on('GET', path, (_) => const FakeReply.offline());
+      expect(await sync.processAction(edit), isFalse);
+      expect(await cursor(), isNull);
+      expect((await repo.watchIncidentById(27).first)?.status, IncidentStatus.resolved);
+      server.on('GET', path, (_) => const FakeReply(200, {
+        'id': 27, 'title': 'Получено', 'status': 'closed', 'created_at': '2026-01-01T10:00:00Z',
+      }));
+      expect(await sync.processAction(edit), isTrue);
+      expect((await repo.watchIncidentById(27).first)?.status, IncidentStatus.closed);
+      expect((await repo.watchIncidentById(27).first)?.title, 'Получено');
+      expect(await cursor(), 102);
+      expect(await sync.processAction(create), isTrue);
+      expect(server.calls, ['GET $path', 'GET $path']);
+    });
+
+    test('один ID не подтверждает создание, несоответствие ответа не сдвигает курсор', () async {
+      final stub = change(101, {'id': 27});
+      for (final data in [{'id': 28, 'status': 'open'}, {'id': 27}]) {
+        server.on('GET', path, (_) => FakeReply(200, data));
+        expect(await sync.processAction(stub), isFalse);
+        expect(await cursor(), isNull);
+        expect(await repo.watchAllIncidents().first, isEmpty);
+      }
+      server.on('GET', path, (_) => const FakeReply(403));
+      expect(await sync.processAction(stub), isTrue);
+      expect(await cursor(), 101);
+      expect(await repo.watchAllIncidents().first, isEmpty);
+    });
+
+    test('правка между запросом и ответом 404 сохраняется локально', () async {
+      await repo.upsertIncidents([
+        IncidentResponse.fromJson({'id': 27, 'title': 'Локальная версия', 'status': 'open'}),
+      ]);
+      container.read(dioProvider).interceptors.add(InterceptorsWrapper(
+        onRequest: (options, handler) async {
+          await repo.enqueueChange(
+            entityType: 'incident', entityId: 27, actionType: 'update',
+            payload: {'title': 'Локальная версия'},
+          );
+          handler.next(options);
+        },
+      ));
+      server.on('GET', path, (_) => const FakeReply(404));
+      expect(await sync.processAction(edit), isTrue);
+      expect((await repo.watchIncidentById(27).first)?.title, 'Локальная версия');
+      expect(await repo.pendingIds('incident'), {27});
+      expect(await repo.getSyncCursor('realtime:row:incident:27'), isNull);
+    });
+
+    test('полная карточка без заголовка устанавливается без дополнительного запроса', () async {
+      expect(await sync.processAction(change(101, {
+        'id': 27, 'status': 'in_progress', 'title': null, 'created_at': '2026-01-01T10:00:00Z',
+      })), isTrue);
+      expect((await repo.watchIncidentById(27).first)?.status, IncidentStatus.inProgress);
+      expect(server.calls, isEmpty);
+    });
+
+    test('удаление при повторе не стирает конфликт офлайн-редактирования', () async {
+      await repo.upsertIncidents([
+        IncidentResponse.fromJson({'id': 27, 'title': 'Локальная правка', 'status': 'open'}),
+      ]);
+      await repo.enqueueChange(
+        entityType: 'incident', entityId: 27, actionType: 'update', payload: {'title': 'Локальная правка'},
+      );
+      final item = (await repo.getPendingChanges()).single;
+      await repo.updatePendingStatus(item.id, 'conflict');
+      server.on('GET', path, (_) => const FakeReply(404));
+      await replay(3101, [edit, removed]);
+      expect((await repo.watchIncidentById(27).first)?.title, 'Локальная правка');
+      expect((await repo.getPendingChangeById(item.id))?.syncStatus, 'conflict');
+      expect(await repo.getSyncCursor(SyncService.replayKey), 3101);
+    });
   });
 
   test('D9. Ошибка разбора тела инцидента останавливает курсор', () async {

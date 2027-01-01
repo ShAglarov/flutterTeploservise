@@ -142,7 +142,8 @@ class OfflineCacheInterceptor extends Interceptor {
       options.extra[_snapshotKey] = _store().version(path);
     }
     if (read && options.extra[paymentWindowReadKey] == true &&
-        (path == '/payment-documents' || path == '/payment-documents/statistics') &&
+        (path == '/payment-documents' || path == '/payment-documents/statistics' ||
+            OfflineResolver._docDetailsById.hasMatch(path)) &&
         options.responseType == ResponseType.json && options.extra[deferSnapshotSaveKey] != true &&
         ListRevalidation.of(options) == null) {
       final owner = _PaymentRead(path, options.baseUrl, cacheKey(options), _store(),
@@ -282,21 +283,33 @@ class OfflineCacheInterceptor extends Interceptor {
       return;
     }
     final payment = options.extra[_paymentKey] as _PaymentRead?;
-    if (options.method == 'GET' && path.startsWith('/payment-documents') &&
-        (response.statusCode ?? 0) == 200 && CashierAttribution.filtered(options.queryParameters) &&
-        response.headers.value(CashierAttribution.header) != CashierAttribution.signature(options.queryParameters)) {
-      if (payment != null) _finishPayment(payment);
-      // A server predating cashier filters may silently return the full list.
+    if (payment != null && !_canDeliver(payment, options)) {
+      _finishPayment(payment);
       throw _denied(options);
     }
-    if (payment != null) {
-      if (!_canDeliver(payment, options)) {
-        _finishPayment(payment);
-        throw _denied(options);
+    if (options.method == 'GET' && path.startsWith('/payment-documents') &&
+        response.statusCode == 200 && CashierAttribution.filtered(options.queryParameters)) {
+      final values = response.headers[CashierAttribution.header];
+      // Never display or cache an unconfirmed selection, even if the server
+      // returned a successful status. This is not a network retry or a logout.
+      try {
+        CashierAttribution.verify(options.queryParameters, values?.singleOrNull);
+      } on CashierFilterMismatch catch (mismatch) {
+        if (payment != null) _finishPayment(payment);
+        final error = DioException.requestCancelled(
+          requestOptions: options, reason: mismatch, stackTrace: StackTrace.current,
+        );
+        error.stringBuilder = (_) => mismatch.message;
+        throw error;
       }
+    }
+    if (payment != null) {
       if (response.statusCode == 200 && response.extra[offlineCacheExtraKey] != true &&
           options.extra[offlineNoStoreExtraKey] != true && options.extra[deferSnapshotSaveKey] != true &&
-          response.data is Map && (payment.path.endsWith('/statistics') || response.data['items'] is List)) {
+          response.data is Map && (payment.path.endsWith('/statistics') ||
+              (OfflineResolver._docDetailsById.hasMatch(payment.path)
+                  ? response.data['id']?.toString() == OfflineResolver._docDetailsById.firstMatch(payment.path)![1]
+                  : response.data['items'] is List))) {
         // До первого await фиксируем JSON без ссылок на изменяемые строки
         // экрана. Заголовки запроса и токен доступа не попадают в задачу.
         unawaited(_savePayment(payment, response.data));
@@ -400,6 +413,9 @@ class OfflineCacheInterceptor extends Interceptor {
       if (!current()) return;
       final encoded = jsonEncode(body);
       if (encoded.length > _maxBodyChars) return;
+      final detail = OfflineResolver._docDetailsById.hasMatch(read.path);
+      final legalVersion = detail && canRead?.call('/legal-cases') != false
+          ? read.store.version('/legal-cases') : null;
       await read.store.saveIfCurrent(read.path, read.token, () async {
         if (!current()) throw const _ObsoleteList();
         if (read.path == '/payment-documents') {
@@ -410,6 +426,21 @@ class OfflineCacheInterceptor extends Interceptor {
           if (!complete) return;
         }
         await read.store.putHttp(read.key, read.path, encoded, 200);
+        // Detail responses also carry the legal case. Keep the two writes in
+        // one transaction and do not resurrect a revoked or superseded case.
+        if (detail) {
+          if (!current()) throw const _ObsoleteList();
+          final data = jsonDecode(encoded) as Map<String, dynamic>;
+          await OfflineResolver.absorb(read.store, read.path, const {}, data);
+          if (data['legal_case'] is Map && data['account_id'] is int) {
+            bool legalCurrent() => legalVersion != null &&
+                legalVersion == read.store.version('/legal-cases') &&
+                canRead?.call('/legal-cases') != false;
+            if (!legalCurrent()) throw const _ObsoleteList();
+            await read.store.absorbLegalCase(data['account_id'], data['legal_case']);
+            if (!legalCurrent()) throw const _ObsoleteList();
+          }
+        }
         if (!current()) throw const _ObsoleteList();
       });
     } on _ObsoleteList {

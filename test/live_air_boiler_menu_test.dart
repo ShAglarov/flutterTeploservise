@@ -42,6 +42,10 @@ import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_3d_map_layer.dart';
 import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
+import 'package:teploservice_flutter/widgets/heating_network/network_node_sheet.dart';
+import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_mini_card.dart';
+import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_sheet.dart';
+import 'package:teploservice_flutter/widgets/heating_network/schematic_line_mini_card.dart';
 import 'package:teploservice_flutter/widgets/house_form_dialog.dart';
 import 'package:teploservice_flutter/widgets/map_house_rows.dart';
 import 'package:teploservice_flutter/widgets/paged_house_list.dart';
@@ -59,12 +63,39 @@ final _house = SavedLocationResponse(
   latitude: 42.986,
   longitude: 47.507,
   boilerHouseId: 42,
-  createdAt: '2026-01-01',
+  createdAt: '2026-01-01T12:00:00Z',
 );
 
 class _Map extends MapData {
+  List<PipeSegmentModel> pipes = const [];
+
+  void renameHouse() {
+    state = state.copyWith(locations: [
+      SavedLocationResponse(
+        id: _house.id,
+        name: 'Учебная, 9',
+        latitude: _house.latitude,
+        longitude: _house.longitude,
+        boilerHouseId: 42,
+        createdAt: '2026-01-01T12:00:00Z',
+      ),
+    ]);
+  }
+
+  void showPipe() {
+    pipes = const [
+      PipeSegmentModel(
+        backendId: 12, localUuid: 'pipe', boilerHouseId: 42, name: 'Трасса',
+        startNodeLocalUuid: 'x', endNodeLocalUuid: 'y', calculatedLengthM: 90,
+        coordinates: [LatLng(42.9860, 47.503), LatLng(42.9860, 47.505)],
+      ),
+    ];
+    state = state.copyWith(pipeSegments: pipes);
+  }
+
   @override
   MapDataState build() => MapDataState(
+    pipeSegments: pipes,
     locations: [
       if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead)) _house,
     ],
@@ -74,7 +105,7 @@ class _Map extends MapData {
         address: _address,
         latitude: 42.985,
         longitude: 47.505,
-        createdAt: '2026-01-01',
+        createdAt: '2026-01-01T12:00:00Z',
       ),
     ],
   );
@@ -84,6 +115,62 @@ class _Boilers extends Fake implements BoilerHouseService {
   final deleted = <int>[];
   Future<void> Function()? beforeWrite;
   String? saved;
+
+  final createdIds = <String?>[];
+  bool includeCreated = false;
+  @override
+  Future<BoilerHouseResponse> createBoilerHouse(
+    BoilerHouseCreate boilerHouse, {
+    String? idempotencyKey,
+  }) async {
+    createdIds.add(boilerHouse.boilerHouseUUID);
+    throw DioException.connectionError(
+      requestOptions: RequestOptions(
+        method: 'POST',
+        baseUrl: 'https://test.invalid/api/v1',
+        path: '/boiler-houses/',
+        headers: {'Idempotency-Key': 'test-create-93417'},
+        extra: {'ws_command_sent': true},
+      ),
+      reason: '1012',
+    );
+  }
+
+  @override
+  Future<List<BoilerHouseResponse>> getAllBoilerHouses({bool forceRefresh = false}) async {
+    expect(forceRefresh, isTrue);
+    return [
+      for (final id in [21, if (includeCreated) 29])
+        BoilerHouseResponse(
+          id: id,
+          address: 'Учебная 93417 а',
+          latitude: 42.985,
+          longitude: 47.505,
+          createdAt: '2026-01-01T12:00:00Z',
+          boilerHouseUUID: id == 21 ? 'other' : createdIds.single,
+        ),
+    ];
+  }
+
+  int reads = 0;
+  @override
+  Future<BoilerHouseResponse> getBoilerHouse(
+    int id, {
+    bool requireServer = false,
+    bool Function()? isCurrent,
+  }) async {
+    expect(requireServer, isTrue);
+    expect(isCurrent?.call(), isTrue);
+    expect(id, 42);
+    reads++;
+    return BoilerHouseResponse(
+      id: id,
+      address: 'Учебная 93417 а',
+      latitude: 42.985,
+      longitude: 47.505,
+      createdAt: '2026-01-01T12:00:00Z',
+    );
+  }
 
   @override
   Future<BoilerHouseResponse> updateBoilerHouse(
@@ -99,12 +186,13 @@ class _Boilers extends Fake implements BoilerHouseService {
       address: saved!,
       latitude: 42.985,
       longitude: 47.505,
-      createdAt: '2026-01-01',
+      createdAt: '2026-01-01T12:00:00Z',
     );
   }
 
   @override
-  Future<void> deleteBoilerHouse(int id, {String? idempotencyKey}) async {
+  Future<void> deleteBoilerHouse(int id, {String? idempotencyKey, String? ifUnmodifiedSince}) async {
+    expect(ifUnmodifiedSince, '2026-01-01T12:00:00.000000Z');
     await beforeWrite?.call();
     deleted.add(id);
   }
@@ -216,7 +304,7 @@ class _Directory extends _Repository {
     address: address,
     latitude: 42.985,
     longitude: 47.505,
-    createdAt: '2026-01-01',
+    createdAt: '2026-01-01T12:00:00Z',
   );
 
   @override
@@ -254,6 +342,71 @@ class _Directory extends _Repository {
   }
 }
 
+class _Graph extends _Directory {
+  static const chamber = NetworkNodeModel(
+    localUuid: 'nx',
+    backendId: 41,
+    nodeType: NetworkNodeType.heatChamber,
+    boilerHouseId: 42,
+    name: 'ТК-41',
+    latitude: 42.986,
+    longitude: 47.503,
+    valves: [
+      ValveItem(
+        id: 'v',
+        type: ValveType.gateValve,
+        dnMm: 150,
+        pipeSegmentLocalUuid: 'px',
+        pipeSegmentId: 42,
+      ),
+    ],
+  );
+  static const branch = NetworkNodeModel(
+    localUuid: 'ny',
+    backendId: 43,
+    nodeType: NetworkNodeType.junction,
+    boilerHouseId: 42,
+    name: 'Точка 43',
+    latitude: 42.986,
+    longitude: 47.505,
+  );
+  static const section = PipeSegmentModel(
+    backendId: 42,
+    localUuid: 'px',
+    boilerHouseId: 42,
+    name: 'Трасса 42',
+    dnSupplyMm: 150,
+    startNodeLocalUuid: 'nx',
+    endNodeLocalUuid: 'ny',
+    calculatedLengthM: 90.0,
+    coordinates: [LatLng(42.986, 47.503), LatLng(42.986, 47.505)],
+  );
+  final nodes = StreamController<List<NetworkNodeModel>>.broadcast();
+  final segments = StreamController<List<PipeSegmentModel>>.broadcast();
+  List<NetworkNodeModel> currentNodes = const [chamber, branch];
+  List<PipeSegmentModel> currentSegments = const [section];
+  @override
+  Stream<List<NetworkNodeModel>> watchActiveNetworkNodes() => nodes.stream;
+  @override
+  Stream<List<PipeSegmentModel>> watchActivePipeSegments() => segments.stream;
+  @override
+  Future<List<NetworkNodeModel>> getActiveNetworkNodes() async => currentNodes;
+  @override
+  Future<List<PipeSegmentModel>> getActivePipeSegments() async => currentSegments;
+  void publish() {
+    nodes.add(currentNodes);
+    segments.add(currentSegments);
+  }
+
+  void register() {
+    addTearDown(nodes.close);
+    addTearDown(segments.close);
+    addTearDown(updates.close);
+    addTearDown(boilers.close);
+    addTearDown(points.close);
+  }
+}
+
 Future<_Boilers> _open(
   WidgetTester tester,
   ActionRights rights, {
@@ -262,6 +415,7 @@ Future<_Boilers> _open(
   bool canEditOffline = false,
   int Function()? session,
   _Locations? locations,
+  Future<String> Function(RequestOptions)? onReceipt,
   _Repository? repo,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -279,6 +433,11 @@ Future<_Boilers> _open(
     ..interceptors.add(
       InterceptorsWrapper(
         onRequest: (req, handler) async {
+          if (req.path == '/sync/write-receipt' && onReceipt != null) {
+            final status = await onReceipt(req);
+            handler.resolve(Response(requestOptions: req, data: {'state': status}, statusCode: 200));
+            return;
+          }
           final data = repo is _Directory ? repo.response(req) : [];
           if (repo is _Directory && req.queryParameters['with_boiler_counts'] == true) {
             await repo.delayCount?.future;
@@ -373,6 +532,260 @@ void main() {
           ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf')))
         .load();
   });
+
+  for (final wide in [false, true]) {
+    for (final scenario in [
+      'rename',
+      'diameter',
+      'rights',
+      'detach',
+      'repeat',
+      'write',
+      'abris',
+      'replaced',
+      'close',
+    ]) {
+      testWidgets('Камера. Связанные ветки, $scenario, широкий экран $wide', (t) async {
+        final dir = _Graph()..register();
+        final allowed = {
+          ..._read,
+          PermissionKey.savedLocationRead,
+          PermissionKey.heatingNetworkRead,
+          PermissionKey.heatingNetworkWrite,
+        };
+        final rights = ActionRights(allowed);
+        await _open(t, rights, wide: wide, repo: dir);
+        final scope = ProviderScope.containerOf(t.element(find.byType(MapScreen)), listen: false);
+        final ws = scope.read(realtimeEventBusProvider);
+        dir.publish();
+        await t.pumpAndSettle();
+        final panel = t.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+        panel.controller!.jumpTo(panel.minChildSize);
+        await t.pumpAndSettle();
+        final map = MapController.of(t.element(find.byType(Boiler3DBuildingLayer)));
+        const target = LatLng(42.986, 47.503);
+        map.move(target, 17);
+        await t.pumpAndSettle();
+        final point = map.camera.latLngToScreenPoint(target);
+        await t.tapAt(t.getTopLeft(find.byType(FlutterMap)) + Offset(point.x, point.y));
+        await t.pump(const Duration(milliseconds: 350));
+        await t.pumpAndSettle();
+        final choose = find.byKey(const ValueKey(('node', 'nx')));
+        if (choose.evaluate().isNotEmpty) {
+          await t.tap(choose);
+          await t.pumpAndSettle();
+        }
+        final sheet = find.byType(NetworkNodeSheet);
+        expect(sheet, findsOneWidget);
+        final input = find.widgetWithText(TextField, 'ТК-41');
+        final name = t.widget<TextField>(input).controller!;
+        await t.enterText(input, 'Черновик узла');
+        await t.pumpAndSettle();
+        final old = find.text('→ в сторону Точка 43, Ду150');
+        await t.scrollUntilVisible(
+          old,
+          160,
+          scrollable: find.descendant(of: sheet, matching: find.byType(Scrollable)).first,
+        );
+        await t.pumpAndSettle();
+        expect(old, findsOneWidget);
+        Future<void> refresh(String kind, int id) async {
+          final event = RealtimeDomainEvent(
+            entityType: kind,
+            action: RealtimeAction.reload,
+            rawAction: 'reload',
+            changes: const {'point_reload': true},
+            affectedIds: [id],
+            receivedAt: DateTime.now(),
+          );
+          ws.publishForRemoteReaders(event);
+          await t.pump();
+          dir.publish();
+          ws.publish(event, includeRemoteReaders: false);
+          await t.pumpAndSettle();
+          await t.pump(const Duration(milliseconds: 300));
+          await t.pumpAndSettle();
+        }
+
+        if (scenario == 'abris') {
+          final add = find.byKey(const ValueKey('add_abris_btn'));
+          await t.scrollUntilVisible(
+            add,
+            200,
+            scrollable: find.descendant(of: sheet, matching: find.byType(Scrollable)).first,
+          );
+          await t.pumpAndSettle();
+          await t.tap(add);
+          await t.pumpAndSettle();
+          expect(find.text('Добавить ориентир (абрис)'), findsOneWidget);
+          rights.change(_read);
+          await t.pumpAndSettle();
+          expect(find.text('Добавить ориентир (абрис)'), findsNothing);
+          expect(find.byKey(const ValueKey('abris_save_btn')), findsNothing);
+        } else if (scenario == 'rename') {
+          dir.currentNodes = [_Graph.chamber, _Graph.branch.copyWith(name: 'Новое имя', latitude: 42.987)];
+          await refresh('network_node', 43);
+          expect(scope.read(mapDataProvider).networkNodes.last.name, 'Новое имя');
+          expect(find.text('→ в сторону Новое имя, Ду150'), findsOneWidget);
+          expect(old, findsNothing);
+        } else if (scenario == 'diameter') {
+          dir.currentSegments = [_Graph.section.copyWith(dnSupplyMm: 250)];
+          await refresh('pipe_segment', 42);
+          expect(scope.read(mapDataProvider).pipeSegments.single.dnSupplyMm, 250);
+          expect(find.text('→ в сторону Точка 43, Ду250'), findsOneWidget);
+          expect(old, findsNothing);
+        } else {
+          await t.tap(old);
+          await t.pumpAndSettle();
+          expect(find.text('Редактировать задвижку'), findsOneWidget);
+          final apply = t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Сохранить')).onPressed!;
+          if (scenario == 'repeat') {
+            dir.currentNodes = [_Graph.chamber, _Graph.branch.copyWith(name: 'Новое имя')];
+            await refresh('network_node', 43);
+            await refresh('network_node', 43);
+            expect(old, findsNothing);
+            expect(find.text('→ в сторону Новое имя, Ду150'), findsWidgets);
+          } else if (scenario == 'write') {
+            rights.change({...allowed}..remove(PermissionKey.heatingNetworkWrite));
+            await t.pumpAndSettle();
+            expect(find.text('Редактировать задвижку'), findsNothing);
+            apply();
+            await t.pumpAndSettle();
+            expect(find.text('Сохранить'), findsNothing);
+          } else if (scenario == 'replaced') {
+            dir.currentNodes = [
+              _Graph.chamber.copyWith(
+                valves: const [ValveItem(id: 'v2', type: ValveType.gateValve, dnMm: 80, label: 'Замена 2')],
+              ),
+              _Graph.branch,
+            ];
+            await refresh('network_node', 41);
+            apply();
+            await t.pumpAndSettle();
+            expect(find.textContaining('Замена 2'), findsOneWidget);
+            expect(find.widgetWithText(FilledButton, 'Сохранить'), findsNothing);
+          } else if (scenario == 'rights') {
+            rights.change(_read);
+            await t.pumpAndSettle();
+            expect(find.text('Редактировать задвижку'), findsNothing);
+            expect(find.text('Сохранить'), findsNothing);
+          } else if (scenario == 'detach') {
+            dir.currentSegments = const [];
+            await refresh('pipe_segment', 42);
+            expect(scope.read(mapDataProvider).pipeSegments, isEmpty);
+            expect(old, findsNothing);
+            apply();
+            await t.pumpAndSettle();
+            expect(find.textContaining('Ветка изменилась'), findsOneWidget);
+          } else {
+            await t.tap(find.text('Отмена'));
+            await t.pumpAndSettle();
+            expect(find.text('Редактировать задвижку'), findsNothing);
+          }
+        }
+        expect(name.text, 'Черновик узла');
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
+  for (final pipe in [false, true]) {
+    testWidgets('Карточка линии закрывается при отзыве доступа, участок=$pipe', (tester) async {
+      const access = {..._read, PermissionKey.savedLocationRead, PermissionKey.heatingNetworkRead};
+      final rights = ActionRights(access);
+      await _open(tester, rights);
+      final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+      if (pipe) (scope.read(mapDataProvider.notifier) as _Map).showPipe();
+      final sheet = tester.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+      sheet.controller!.jumpTo(sheet.maxChildSize);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(_address));
+      await tester.pumpAndSettle();
+      sheet.controller!.jumpTo(sheet.minChildSize);
+      await tester.pumpAndSettle();
+      final map = MapController.of(tester.element(find.byType(Boiler3DBuildingLayer)));
+      map.move(const LatLng(42.985, 47.505), 17);
+      await tester.pumpAndSettle();
+      final target = pipe ? const LatLng(42.986, 47.504) : const LatLng(42.9855, 47.506);
+      final point = map.camera.latLngToScreenPoint(target);
+      await tester.tapAt(tester.getTopLeft(find.byType(FlutterMap)) + Offset(point.x, point.y));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      final card = find.byType(pipe ? PipeSegmentMiniCard : SchematicLineMiniCard);
+      expect(card, findsOneWidget);
+      final open = pipe ? tester.widget<PipeSegmentMiniCard>(card).onOpenFullCard : null;
+      if (!pipe) {
+        (scope.read(mapDataProvider.notifier) as _Map).renameHouse();
+        await tester.pumpAndSettle();
+        expect(tester.widget<SchematicLineMiniCard>(card).hit.location.name, 'Учебная, 9');
+      }
+      rights.change(pipe ? {..._read, PermissionKey.savedLocationRead} : _read);
+      open?.call();
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(find.byType(PipeSegmentSheet), findsNothing);
+      rights.change(access);
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+    });
+  }
+
+  for (final broadAccess in [true, false]) {
+    testWidgets('Сводка и страница одной котельной при задержке WS, все объекты=$broadAccess', (tester) async {
+      final directory = _Directory();
+      addTearDown(directory.updates.close);
+      addTearDown(directory.boilers.close);
+      addTearDown(directory.points.close);
+      final rights = ActionRights({
+        ..._read, PermissionKey.savedLocationRead,
+        if (broadAccess) PermissionKey.scopeAllObjects,
+      });
+      await _open(tester, rights, wide: !broadAccess, repo: directory);
+      final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+      final bus = scope.read(realtimeEventBusProvider);
+      final sheet = tester.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+      sheet.controller!.jumpTo(sheet.maxChildSize);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(_address));
+      await tester.pumpAndSettle();
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      for (final present in [true, false]) {
+        final delay = directory.delayPage = Completer<void>();
+        directory.serverName = present ? _house.name : null;
+        bus.publishForRemoteReaders(RealtimeDomainEvent(
+          entityType: 'saved_location',
+          action: RealtimeAction.reload,
+          rawAction: 'reload',
+          changes: const {'point_reload': true},
+          affectedIds: [_house.id],
+          receivedAt: DateTime.now(),
+        ));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        await tester.pump(Duration.zero);
+        await tester.pump(const Duration(milliseconds: 500));
+        for (var i = 0; i < 4; i++) {
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+        final count = present ? 1 : 0;
+        // The global summary is already authoritative for other consumers.
+        // The open page, by contrast, has not yet received its rows.
+        expect(directory.cached.countForBoiler(42), count);
+        expect(find.text('Карточек: $count'), findsNothing);
+        expect(find.text('Карточек: …'), findsOneWidget);
+        final title = find.byKey(const ValueKey('map_boiler_houses_filter_banner'));
+        expect(find.descendant(of: title, matching: find.textContaining('(…)')), findsOneWidget);
+        final row = find.textContaining(_house.name, findRichText: true);
+        expect(row, !present && broadAccess ? findsOneWidget : findsNothing);
+        expect(row.hitTestable(), findsNothing);
+        delay.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('Карточек: $count'), findsOneWidget);
+        expect(row, present ? findsOneWidget : findsNothing);
+      }
+      expect(directory.pageRequests, 3);
+      expect(directory.countRequests, 2);
+    });
+  }
 
   testWidgets('Карта не сбрасывает строки при точечной правке, удалении и отзыве прав', (tester) async {
     final directory = _Directory()
@@ -814,6 +1227,127 @@ void main() {
       expect(boilers.deleted, revoke ? isEmpty : [42]);
     }
   });
+
+  testWidgets('Котельная 1012. Сверяем создание по UUID, а не по похожему адресу', (tester) async {
+    final checks = <RequestOptions>[];
+    final api = await _open(
+      tester, ActionRights(_all),
+      onReceipt: (request) async {
+        checks.add(request);
+        return 'confirmed';
+      },
+    );
+    final result = showDialog<BoilerHouseResponse>(
+      context: tester.element(find.byType(MapScreen)),
+      builder: (_) => const BoilerHouseFormDialog(position: LatLng(42.985, 47.505)),
+    );
+    await tester.pumpAndSettle();
+    final form = find.byType(BoilerHouseFormDialog);
+    final field = find.descendant(of: form, matching: find.byType(EditableText)).first;
+    await tester.enterText(field, 'Учебная 93417 а');
+    await tester.pump();
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    expect(checks.single.headers['X-Command-Endpoint'], 'POST /api/v1/boiler-houses/');
+    expect(api.createdIds.single, isNotNull);
+    expect(form, findsOneWidget);
+    await tester.tap(find.descendant(of: form, matching: find.byTooltip('Закрыть')));
+    await tester.pumpAndSettle();
+    expect(find.text('Закрыть проверку?'), findsOneWidget);
+    await tester.tap(find.text('Остаться'));
+    await tester.pumpAndSettle();
+    api.includeCreated = true;
+    await tester.tap(find.text('Проверить'));
+    await tester.pumpAndSettle();
+    expect(form, findsNothing);
+    expect((await result)?.id, 29);
+    expect(api.createdIds, hasLength(1));
+    expect(checks, hasLength(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  test('Котельная 1012. Правка без выбора УК не должна отвязывать её', () {
+    final body = BoilerHouseUpdate(address: 'Учебная 93417 а', totalBoilersCount: 3).toJson();
+    expect(body.containsKey('management_company_id'), isFalse);
+    expect(BoilerHouseUpdate(managementCompanyId: '4').toJson()['management_company_id'], '4');
+  });
+
+  for (final scenario in ['confirmed', 'processing', 'rejected', 'revoked', 'changed']) {
+    testWidgets('Котельная 1012. Потеря ответа при сохранении, $scenario', (tester) async {
+      final rights = ActionRights(_edit);
+      final repo = _Repository();
+      final checks = <RequestOptions>[];
+      var writes = 0;
+      var status = scenario;
+      final delayed = Completer<void>();
+      final service = await _open(
+        tester,
+        rights,
+        repo: repo,
+        canEditOffline: true,
+        onReceipt: (request) async {
+          checks.add(request);
+          if (scenario == 'revoked' || scenario == 'changed') await delayed.future;
+          return status;
+        },
+      );
+      service.beforeWrite = () async {
+        writes++;
+        throw DioException.connectionError(
+          requestOptions: RequestOptions(
+            method: 'PUT',
+            baseUrl: 'https://test.invalid/api/v1',
+            path: '/boiler-houses/42',
+            headers: {'Idempotency-Key': 'test-command-93417'},
+            extra: {'ws_command_sent': true},
+          ),
+          reason: '1012',
+        );
+      };
+      await _menu(tester);
+      await tester.tap(find.text('Редактировать'));
+      await tester.pumpAndSettle();
+      final field = find.byWidgetPredicate((w) => w is EditableText && w.controller.text == _address);
+      await tester.enterText(field, 'Учебная 93417 а');
+      await tester.pump();
+      await tester.tap(find.text('Сохранить'));
+      await tester.pump();
+      if (scenario == 'revoked' || scenario == 'changed') {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (scenario == 'revoked') {
+          rights.change(_read);
+        } else {
+          await tester.enterText(find.byWidgetPredicate((w) => w is EditableText &&
+              w.controller.text == 'Учебная 93417 а'), 'Новый ввод');
+        }
+        status = 'confirmed';
+        delayed.complete();
+      }
+      await tester.pumpAndSettle();
+      expect(checks, isNotEmpty);
+      expect(checks.first.method, 'GET');
+      expect(checks.first.headers['X-Command-Key'], 'test-command-93417');
+      expect(checks.first.headers['X-Command-Endpoint'], 'PUT /api/v1/boiler-houses/42');
+      if (scenario == 'processing') {
+        expect(find.text('Проверить'), findsOneWidget);
+        status = 'confirmed';
+        await tester.tap(find.text('Проверить'));
+        await tester.pumpAndSettle();
+      }
+      if (scenario == 'revoked' || scenario == 'rejected' || scenario == 'changed') {
+        expect(find.byType(BoilerHouseFormDialog), findsOneWidget);
+        expect(find.text('Котельная успешно обновлена'), findsNothing);
+        if (scenario == 'changed') expect(find.text('Новый ввод'), findsOneWidget);
+        if (scenario == 'revoked') expect(service.reads, 0);
+      } else {
+        expect(find.byType(BoilerHouseFormDialog), findsNothing);
+        expect(service.reads, 1);
+      }
+      expect(repo.queued, isNull);
+      expect(writes, 1);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('Редактор с правом изменения может открыть форму котельной', (tester) async {
     await _open(tester, ActionRights(_edit));

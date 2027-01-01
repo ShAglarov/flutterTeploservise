@@ -3,14 +3,84 @@ import 'dart:js_interop';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/browser.dart' show DioForBrowser;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:web/web.dart' as web;
 
 /// XHR автоматически проходит 3xx. Для запросов с запретом перехода
 /// используем Fetch, который может остановиться до обращения к другому URL.
-Dio createPulseDio([BaseOptions? options]) {
-  final dio = Dio(options);
-  dio.httpClientAdapter = _RedirectPolicy(dio.httpClientAdapter);
-  return dio;
+Dio createPulseDio([BaseOptions? options]) =>
+    PulseWebDio(options, hidden: () => web.document.hidden);
+
+@visibleForTesting
+class PulseWebDio extends DioForBrowser {
+  PulseWebDio(super.options, {required this.hidden}) {
+    httpClientAdapter = _RedirectPolicy(httpClientAdapter);
+  }
+
+  final bool Function() hidden;
+  static final _payment = RegExp(r'/payment-documents/[0-9]+/pay(?:-auto)?$');
+
+  @override
+  Future<Response<T>> fetch<T>(RequestOptions requestOptions) {
+    final path = requestOptions.uri.path;
+    final access =
+        requestOptions.method == 'GET' &&
+        (path.endsWith('/health/ping') ||
+            path.endsWith('/users/me') ||
+            path.endsWith('/permissions/me'));
+    final payment =
+        requestOptions.method == 'POST' &&
+        requestOptions.headers['X-Offline-Write'] == '1' &&
+        _payment.hasMatch(path);
+    if (!access && !payment) return super.fetch<T>(requestOptions);
+
+    // В скрытой вкладке Chrome может запускать каждый Future() из цепочки
+    // Dio лишь на следующей секунде. Готовую работу оставляем отдельным
+    // событием. Сроки запросов, повторы и периодические таймеры не меняем.
+    var pending = true;
+    return runZoned(
+      () => super.fetch<T>(requestOptions).whenComplete(() => pending = false),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (pending && duration == Duration.zero && hidden()) {
+            return _ReadyEvent(() => zone.runGuarded(callback));
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+  }
+}
+
+class _ReadyEvent implements Timer {
+  final _channel = web.MessageChannel();
+  bool _active = true;
+  int _tick = 0;
+
+  _ReadyEvent(void Function() callback) {
+    _channel.port1.onmessage = ((web.MessageEvent _) {
+      if (!_active) return;
+      cancel();
+      _tick = 1;
+      callback();
+    }).toJS;
+    _channel.port2.postMessage(null);
+  }
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _tick;
+
+  @override
+  void cancel() {
+    if (!_active) return;
+    _active = false;
+    _channel.port1.close();
+    _channel.port2.close();
+  }
 }
 
 extension type _Headers(JSObject _) implements JSObject {

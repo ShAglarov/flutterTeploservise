@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:latlong2/latlong.dart';
+import 'package:uuid/uuid.dart';
 import '../utils/heating_network_geometry.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -17,6 +18,7 @@ import 'house_write_access.dart';
 import 'base_api_service.dart';
 import 'offline_cache_service.dart';
 import 'realtime_event_bus.dart';
+import 'request_priority.dart';
 import 'permission_service.dart';
 import 'user_cache_service.dart';
 import 'offline_cache_interceptor.dart';
@@ -24,6 +26,7 @@ import 'snapshot_pagination.dart';
 import 'offline_media_cache.dart';
 import 'tenant_service.dart';
 import '../utils/api_json.dart';
+import '../utils/app_logger.dart';
 import '../utils/offline_write.dart';
 
 // Подписана только карта открытой котельной. Ноль домов — пустой список,
@@ -108,6 +111,7 @@ final locationServiceProvider = Provider<LocationService>((ref) {
   final service = LocationService(
     dio,
     syncRepository,
+    priority: ref.watch(requestPriorityProvider),
     hasRso: ref.watch(currentOrganizationFunctionProvider).hasRso,
     online: online,
     permitted: (key) => ref.mounted && ref.read(permissionStateProvider).allowsAction(key),
@@ -160,6 +164,7 @@ typedef _MapSnapshot = ({
 class LocationService {
   final Dio _dio;
   final SyncRepository _syncRepository;
+  final RequestPriority? _priority;
   final bool _hasRso;
   final SnapshotLoader<List<SavedLocationResponse>> _allLocationsFlight;
   final SnapshotLoader<_MapSnapshot> _mapFlight;
@@ -174,12 +179,14 @@ class LocationService {
     this._dio,
     this._syncRepository, {
     bool? hasRso,
+    RequestPriority? priority,
     Future<OfflineCacheService?> Function()? locationCache,
     bool Function()? online,
     bool Function(String)? permitted,
     Duration singleFlightTtl = const Duration(seconds: 3),
     DateTime Function()? clock,
   }) : _hasRso = hasRso ?? TenantService.currentOrganizationFunction.hasRso,
+       _priority = priority,
        _locationCache = locationCache,
        _online = online,
        _permitted = permitted,
@@ -604,21 +611,27 @@ class LocationService {
   Future<SavedLocationResponse> createSavedLocation(
     SavedLocationCreate location, {
     bool allowUnassigned = false,
-  }) async {
-    final response = await sendHouseWrite(
-      _dio, 'POST', '/locations/',
-      permitted: _permitted,
-      data: location.toJson(),
-      queryParameters: {if (allowUnassigned) 'allow_unassigned': true},
-    );
-    final result = SavedLocationResponse.fromJson(response.data);
-    
-    // Cache to local DB so map UI updates immediately on this device
-    await _syncRepository.upsertSavedLocations([result]);
-    invalidateAllLocationsCache();
-    _scheduleCounts();
-    
-    return result;
+  }) {
+    Future<SavedLocationResponse> save() async {
+      final timer = Stopwatch()..start();
+      final response = await sendHouseWrite(
+        _dio, 'POST', '/locations/',
+        permitted: _permitted,
+        data: location.toJson(),
+        queryParameters: {if (allowUnassigned) 'allow_unassigned': true},
+      );
+      final confirmed = timer.elapsedMilliseconds;
+      final result = SavedLocationResponse.fromJson(response.data);
+      await _syncRepository.upsertSavedLocations([result]);
+      invalidateAllLocationsCache();
+      _scheduleCounts();
+      logDebug('[Дом] До ответа: $confirmed мс, запись на карту: ${timer.elapsedMilliseconds - confirmed} мс');
+      return result;
+    }
+
+    // Let background pages yield before the local receipt competes for
+    // the SQLite writer. The adapter only sees the command after reservation.
+    return _priority?.runLive(save) ?? save();
   }
 
   Future<void> _storeBuildingUpdate(
@@ -743,6 +756,7 @@ class LocationService {
     int id, {
     bool force = false,
     String? idempotencyKey,
+    String? ifUnmodifiedSince,
   }) async {
     try {
       await sendHouseWrite(
@@ -752,7 +766,10 @@ class LocationService {
           'device_id': 'del-${DateTime.now().millisecondsSinceEpoch}',
           if (force) 'force': true,
         },
-        options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+        options: offlineWriteOptions(
+          idempotencyKey: idempotencyKey,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
       );
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {
@@ -996,10 +1013,24 @@ class LocationService {
     return AccountResponse.fromJson(response.data);
   }
 
-  Future<void> deleteAccount(int id, {String? idempotencyKey}) async {
+  Future<void> deleteAccount(
+    int id, {
+    required String ifUnmodifiedSince,
+    String? idempotencyKey,
+  }) async {
+    if (_permitted?.call(PermissionKey.accountDelete) == false) {
+      throw const FormatException('Нет права на удаление лицевых счетов.');
+    }
+    final version = deletionVersion(ifUnmodifiedSince);
+    if (id <= 0 || version == null) {
+      throw const FormatException('Обновите лицевой счёт перед удалением.');
+    }
     await _dio.delete(
       '/accounts/$id',
-      options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+      options: offlineWriteOptions(
+        idempotencyKey: idempotencyKey ?? const Uuid().v4(),
+        ifUnmodifiedSince: version,
+      ),
     );
   }
 

@@ -43,6 +43,8 @@ class _Socket extends Fake implements RealtimeService {
   @override
   Stream<bool> get connectionState => const Stream.empty();
   @override
+  Stream<void> get onReconnect => const Stream.empty();
+  @override
   Stream<void> get onDiagnosticsChanged => const Stream.empty();
   @override
   int get incomingEventsCount => 0;

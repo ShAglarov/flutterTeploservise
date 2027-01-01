@@ -52,6 +52,53 @@ void main() {
     });
     tearDown(() => container.dispose());
 
+    const nearbyHouse = SnapTarget(
+      kind: SnapTargetKind.location,
+      point: center,
+      distancePx: 8,
+      label: 'Учебный дом',
+    );
+
+    for (final tool in [NetworkEditorTool.placeChamber, NetworkEditorTool.splitScissors]) {
+      test('Прицел ${tool.name} не притягивает точку к соседнему дому', () {
+        ctrl.enterEditor(initialAimMode: AimInputMode.centerCrosshair);
+        final aim = point(7, 2);
+        expect(ctrl.updateAim(aim, nearbyHouse), isTrue);
+        expect(state().aimCoordinate, center);
+        ctrl.setTool(tool);
+        expect(ctrl.updateAim(aim, nearbyHouse, actionHint: 'Начать от дома'), isFalse);
+        expect(state().currentSnap, isNull);
+        expect(state().snapActionHint, isNull);
+        expect(state().aimCoordinate, aim);
+        expect(state().draftPoints, isEmpty);
+        ctrl.setTool(NetworkEditorTool.drawSegment);
+        expect(ctrl.updateAim(aim, nearbyHouse), isTrue);
+        expect(state().currentSnap, nearbyHouse);
+        ctrl.toggleAimMode();
+        expect(state().snapActionHint, isNull);
+        expect(state().aimCoordinate, isNull);
+      });
+    }
+
+    test('Ножницы проецируют прицел на выбранную трубу без захвата начала участка', () {
+      ctrl.enterEditor(initialAimMode: AimInputMode.centerCrosshair);
+      final raw = point(8, 1);
+      ctrl.updateAim(raw, nearbyHouse);
+      ctrl.startEditVertices(pipe);
+      expect(state().currentSnap, isNull);
+      expect(state().aimCoordinate, isNull);
+      expect(state().snapActionHint, isNull);
+      ctrl.enterEditor(initialAimMode: AimInputMode.centerCrosshair);
+      ctrl.updateAim(raw, nearbyHouse);
+      ctrl.startScissors(pipe);
+      expect(state().currentSnap, isNull);
+      expect(state().aimCoordinate, isNull);
+      expect(state().snapActionHint, isNull);
+      expect(ctrl.updateAim(raw, nearbyHouse), isFalse);
+      expect(ctrl.addScissorsCutPoint(state().aimCoordinate!), isTrue);
+      expect(haversineDistanceM(state().scissorsCuts.single, point(8, 0)), lessThan(0.01));
+    });
+
     test('Фасад под 37°, ортогональная проекция глубины с обеих сторон и третий клик', () {
       const theta = 37 * math.pi / 180;
       final c = math.cos(theta);

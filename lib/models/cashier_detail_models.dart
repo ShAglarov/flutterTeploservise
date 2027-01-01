@@ -1,5 +1,6 @@
 import '../database/database.dart';
 import '../utils/api_json.dart';
+import '../utils/offline_write.dart' show deletionVersionOf;
 import '../repositories/offline_outbox_repository.dart';
 import '../utils/gost_qr_builder.dart';
 import '../utils/meter_number.dart';
@@ -399,6 +400,13 @@ class CashierOperationItem {
     this.hasReceiptScan = false,
   });
 
+  // В ответе receipt-data для старых чеков без серверной группы
+  // возвращается клиентский номер. ID операции передаётся вместе с ним.
+  String? get receiptGroupId {
+    if (txGroupId?.isNotEmpty == true) return txGroupId;
+    return clientTxId?.isNotEmpty == true ? clientTxId : null;
+  }
+
   factory CashierOperationItem.fromJson(Map<String, dynamic> j) {
     final recId =
         j['reconcile_item_id'] != null ? _toInt(j['reconcile_item_id']) : null;
@@ -539,6 +547,8 @@ class CashierDocumentDetails {
   bool get isActiveCourtDecision =>
       (legalCase?.isActiveCourtDecision ?? false) ||
       (legalCase == null && hasCourtDecision);
+
+  String? get deleteVersion => deletionVersionOf(raw);
 
   bool get isOffBalance => raw['is_off_balance'] == true;
   String? get offBalanceReason => raw['off_balance_reason']?.toString();

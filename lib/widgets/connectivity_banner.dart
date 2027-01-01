@@ -6,6 +6,7 @@ import '../providers/pending_count_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../services/outbox_sync_service.dart';
+import '../services/queue_authorization.dart';
 import '../services/server_reachability_service.dart';
 import '../services/sync_worker.dart';
 import 'sync_center_sheet.dart';
@@ -194,7 +195,11 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
       tintColor = const Color(0xFFFFB300);
       icon = Icons.cloud_upload_outlined;
       title = 'Ожидают отправки: $totalPending';
-      subtitle = 'Отправятся автоматически при стабильной связи';
+      subtitle = switch (ref.watch(queueAccessPhaseProvider).asData?.value) {
+        QueueAccessPhase.checking => 'Проверяем профиль и права…',
+        QueueAccessPhase.deferred => 'Проверьте доступ в центре синхронизации',
+        _ => 'Отправятся автоматически при стабильной связи',
+      };
     } else {
       _scheduleMeasure(visible: false);
       return const SizedBox.shrink();

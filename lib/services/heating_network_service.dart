@@ -10,18 +10,29 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
+import '../models/permission_key.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/offline_write.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
 import 'offline_cache_interceptor.dart';
+import 'permission_service.dart';
+import 'tenant_service.dart';
 
 final heatingNetworkServiceProvider = Provider<HeatingNetworkService>((ref) {
   final dio = ref.watch(dioProvider);
   final syncRepo = ref.watch(syncRepositoryProvider);
   final deviceIdService = ref.watch(deviceIdServiceProvider);
-  return HeatingNetworkService(dio, syncRepo, deviceIdService);
+  return HeatingNetworkService(dio, syncRepo, deviceIdService)
+    .._canReadGraph = () => ref.mounted &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.heatingNetworkRead);
 });
+
+/// Permission changed while a full graph was waiting in the request queue.
+/// Distinguish it from a newer graph version, which permits a retry.
+class NetworkReadCancelled implements Exception {
+  const NetworkReadCancelled();
+}
 
 typedef _NetworkSnapshot = ({List<NetworkNodeModel> nodes, List<PipeSegmentModel> segments});
 
@@ -30,6 +41,7 @@ class HeatingNetworkService {
   final SyncRepository _syncRepository;
   final DeviceIdService? _deviceIdService;
   final SnapshotLoader<_NetworkSnapshot> _fullFetchFlight;
+  bool Function()? _canReadGraph;
 
   HeatingNetworkService(
     this._dio,
@@ -87,17 +99,31 @@ class HeatingNetworkService {
     int? boilerHouseId,
     bool forceRefresh = false,
   }) {
+    void checkAccess() {
+      if (_canReadGraph?.call() == false) throw const NetworkReadCancelled();
+    }
+
     final full = boilerHouseId == null;
     final loader = full
         ? _fullFetchFlight
         : SnapshotLoader<_NetworkSnapshot>(_syncRepository, 'heating_network');
     return loader.run(
-      fetch: (checkCurrent) => _fetchFullNetworkImpl(checkCurrent, boilerHouseId: boilerHouseId),
-      install: (data) => _syncRepository.upsertServerNetworkGraph(
-        data.nodes,
-        data.segments,
-        reconcileMissing: full,
-      ),
+      fetch: (checkCurrent) {
+        checkAccess();
+        return _fetchFullNetworkImpl(() {
+          checkAccess();
+          checkCurrent();
+        }, boilerHouseId: boilerHouseId);
+      },
+      install: (data) async {
+        checkAccess();
+        await _syncRepository.upsertServerNetworkGraph(
+          data.nodes,
+          data.segments,
+          reconcileMissing: full,
+        );
+        checkAccess();
+      },
       complete: full,
       forceRefresh: forceRefresh,
     );
@@ -146,7 +172,33 @@ class HeatingNetworkService {
     return (nodes: nodes, segments: segments);
   }
 
+  // Если узлы не менялись, в ответе пакета есть их ID, но нет UUID.
+  // Восстанавливаем только подтверждённые сервером связи этого участка.
+  static NetworkBatchSyncResult _batchResult(
+    Map<String, dynamic> data,
+    List<dynamic> sent,
+  ) {
+    final byUuid = {for (final segment in sent.whereType<Map>()) segment['local_uuid']: segment};
+    if (data['segments'] case final List rows) {
+      data['segments'] = rows.whereType<Map>().map((row) {
+        final source = byUuid[row['local_uuid']];
+        if (source == null) return row;
+        return {
+          ...row,
+          if (row['start_node_local_uuid'] == null && source['start_node_id'] != null &&
+              row['start_node_id'] == source['start_node_id'])
+            'start_node_local_uuid': source['start_node_local_uuid'],
+          if (row['end_node_local_uuid'] == null && source['end_node_id'] != null &&
+              row['end_node_id'] == source['end_node_id'])
+            'end_node_local_uuid': source['end_node_local_uuid'],
+        };
+      }).toList();
+    }
+    return NetworkBatchSyncResult.fromJson(data);
+  }
+
   /// Атомарная пакетная синхронизация узлов и сегментов (`Nodes -> Segments -> Soft-delete`).
+  /// Возвращается подтверждение операции, актуальный граф читается из Drift.
   Future<NetworkBatchSyncResult> batchSync({
     List<NetworkNodeModel> nodes = const [],
     List<PipeSegmentModel> segments = const [],
@@ -154,13 +206,12 @@ class HeatingNetworkService {
     List<String> deletedSegmentUuids = const [],
     String? idempotencyKey,
   }) async {
+    final session = TenantService.sessionGeneration;
     final devId = await _getDeviceId();
-    final opts = _buildWriteOptions(idempotencyKey: idempotencyKey, deviceId: devId);
-
+    final snapshotVersion = _syncRepository.snapshotVersion('heating_network');
     final versions = await _syncRepository.networkBatchVersions(idempotencyKey);
-    final resp = await _dio.post(
-      '/heating-network/batch-sync',
-      data: {
+    final candidate = NetworkBatchCommand(
+      {
         'nodes': [for (final node in nodes) {
           ...node.toBatchJson(),
           'if_unmodified_since': ?versions.nodes[node.localUuid],
@@ -175,19 +226,78 @@ class HeatingNetworkService {
         'deleted_segment_versions': {for (final id in deletedSegmentUuids) id: ?versions.segments[id]},
         if (devId != null && devId.isNotEmpty) 'device_id': devId,
       },
-      options: opts,
+      {for (final node in nodes) node.localUuid: node.updatedAt},
+      {for (final seg in segments) seg.localUuid: seg.updatedAt},
     );
-    final result = NetworkBatchSyncResult.fromJson(
+    _syncRepository.checkNetworkSession(session);
+    final command = isOfflineReplay
+        ? await _syncRepository.freezeNetworkRequest(idempotencyKey, candidate)
+        : candidate;
+    _syncRepository.checkNetworkSession(session);
+    final resp = await _dio.post(
+      '/heating-network/batch-sync',
+      data: command.body,
+      options: _buildWriteOptions(
+        idempotencyKey: idempotencyKey,
+        deviceId: command.body['device_id'] as String?,
+      ),
+    );
+    _syncRepository.checkNetworkSession(session);
+    final result = _batchResult(
       Map<String, dynamic>.from(resp.data as Map),
+      command.body['segments'] as List,
     );
+    final replayed = const ['x-idempotent-replayed', 'idempotent-replayed'].any(
+      (key) => resp.headers[key]?.any((value) => value.trim().toLowerCase() == 'true') == true,
+    );
+    final changed = _syncRepository.snapshotVersion('heating_network') != snapshotVersion;
     _invalidateSnapshotAndCache();
-    await _syncRepository.reconcileBatchSyncResult(
-      result,
-      sentNodes: {for (final node in nodes) node.localUuid: node.updatedAt},
-      sentSegments: {for (final seg in segments) seg.localUuid: seg.updatedAt},
-      deletedNodeUuids: deletedNodeUuids,
-      deletedSegmentUuids: deletedSegmentUuids,
-    );
+
+    Future<void> acknowledge() async {
+      _syncRepository.checkNetworkSession(session);
+      await _syncRepository.reconcileBatchSyncResult(
+        result,
+        sentNodes: command.sentNodes,
+        sentSegments: command.sentSegments,
+        deletedNodeUuids: (command.body['deleted_node_uuids'] as List).cast<String>(),
+        deletedSegmentUuids: (command.body['deleted_segment_uuids'] as List).cast<String>(),
+      );
+      if (isOfflineReplay) await _syncRepository.acceptNetworkRequest(idempotencyKey);
+      _syncRepository.checkNetworkSession(session);
+    }
+
+    if (replayed || changed) {
+      // Повтор возвращает исходный ответ. За время отправки другая сессия
+      // могла изменить или удалить объект, пока Drift защищал его как pending.
+      // Применяем подтверждение и свежий граф одной транзакцией. Для следующей
+      // локальной правки базой остаётся версия нашей записи из подтверждения.
+      await SnapshotLoader<_NetworkSnapshot>(_syncRepository, 'heating_network').run(
+        fetch: (checkCurrent) async {
+          try {
+            _syncRepository.checkNetworkSession(session);
+            return await _fetchFullNetworkImpl(checkCurrent);
+          } on DioException catch (error) {
+            // Отказ GET не означает удаление объекта (404) или конфликт POST.
+            // Очередь должна повторить сверку с тем же ключом.
+            if (error.type != DioExceptionType.badResponse) rethrow;
+            throw StateError('Изменения приняты. Повторим сверку тепловой сети с сервером.');
+          }
+        },
+        install: (snapshot) async {
+          await acknowledge();
+          await _syncRepository.upsertServerNetworkGraph(
+            snapshot.nodes,
+            snapshot.segments,
+            reconcileMissing: true,
+          );
+          _syncRepository.checkNetworkSession(session);
+        },
+      );
+    } else if (isOfflineReplay) {
+      await _syncRepository.transaction(acknowledge);
+    } else {
+      await acknowledge();
+    }
     return result;
   }
 

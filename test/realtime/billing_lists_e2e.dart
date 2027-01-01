@@ -14,6 +14,7 @@ import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/screens/accounts_list_screen.dart';
 import 'package:teploservice_flutter/screens/payment_documents_screen.dart';
@@ -32,6 +33,7 @@ import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/constants.dart';
+import 'package:teploservice_flutter/widgets/house_selection_dialog.dart';
 import 'package:teploservice_flutter/widgets/money_label.dart';
 import '../offline/fake_adapter.dart';
 
@@ -77,6 +79,13 @@ class _Device extends DeviceIdService {
 
 void main() {
   final binding = _Binding();
+  Dio client(String device, String token) => Dio(
+    BaseOptions(
+      baseUrl: AppConstants.baseUrl,
+      headers: {'Authorization': 'Bearer $token'},
+      queryParameters: {'device_id': device},
+    ),
+  );
   testWidgets(
     'Изменения ЛС и ПД по WS видны на открытых экранах офисного сотрудника',
     (tester) async {
@@ -102,13 +111,6 @@ void main() {
       binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('flutter.baseflow.com/geolocator'),
         (_) async => 0,
-      );
-      Dio client(String device, String token) => Dio(
-        BaseOptions(
-          baseUrl: AppConstants.baseUrl,
-          headers: {'Authorization': 'Bearer $token'},
-          queryParameters: {'device_id': device},
-        ),
       );
       final reader = client('reader', env['TEPLO_TEST_READER']!);
       final grants = (await reader.get('/permissions/me')).data as Map;
@@ -436,4 +438,169 @@ void main() {
       }
     },
   );
+
+  testWidgets('Первый ПД в активном доме за пределами фильтра документов', (
+    tester,
+  ) async {
+    final env = Platform.environment;
+    int number(String key) => int.parse(env['TEPLO_TEST_$key']!);
+    final org = number('ORG');
+    final port = number('PORT');
+    AppConstants.baseUrl = 'http://127.0.0.1:$port/api/v1';
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    await TenantService.setOrganization(
+      org,
+      organizationFunction: OrganizationFunction.uk,
+    );
+    final api = client('writer', env['TEPLO_TEST_WRITER']!);
+    addTearDown(api.close);
+    final grants = (await api.get('/permissions/me')).data as Map;
+    final permissions = Map<String, bool>.from(grants['permissions'] as Map);
+    expect(permissions['account.create'], isTrue);
+    expect(permissions['saved_location.read'], isTrue);
+
+    Future<int> create(String path, Map<String, dynamic> data) async {
+      final response = await api.post(
+        path,
+        data: data,
+        queryParameters: {if (path == '/locations/') 'allow_unassigned': true},
+      );
+      return response.data['id'] as int;
+    }
+
+    const active = 'Учебный дом 36280';
+    const archived = 'Учебный дом 36281';
+    final home = await create('/locations/', {
+      'name': active,
+      'latitude': 49.1,
+      'longitude': 39.1,
+    });
+    final hidden = await create('/locations/', {
+      'name': archived,
+      'latitude': 49.2,
+      'longitude': 39.2,
+    });
+    await api.post(
+      '/locations/$hidden/off-balance',
+      data: {'is_off_balance': true},
+    );
+    final old = await create('/accounts/', {
+      'location_id': number('HOUSE'),
+      'account_number': 'DOC-OLD',
+    });
+    final account = await create('/accounts/', {
+      'location_id': home,
+      'account_number': 'DOC-NEW',
+    });
+    await create('/payment-documents/', {
+      'account_id': old,
+      'period_date': '2026-10-01',
+    });
+    final filter = await api.get('/payment-documents/locations');
+    expect((filter.data as List).single['id'], number('HOUSE'));
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final submitted = <int>[];
+    final matches = <({Object? balance, List ids})>[];
+    api.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          final request = response.requestOptions;
+          if (request.path == '/locations/' &&
+              request.queryParameters['q'] == active) {
+            matches.add((
+              balance: request.queryParameters['off_balance'],
+              ids: (response.data as List).map((row) => row['id']).toList(),
+            ));
+          }
+          if (request.path == '/payment-documents/' &&
+              request.method == 'POST') {
+            submitted.add(response.data['id'] as int);
+          }
+          handler.next(response);
+        },
+      ),
+    );
+    tester.view.physicalSize = const Size(1100, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(api),
+          databaseProvider.overrideWithValue(db),
+          currentUserIdProvider.overrideWithValue(number('WRITER_ID')),
+          isOfflineProvider.overrideWithValue(false),
+          canEditOfflineProvider.overrideWithValue(false),
+          serverReachabilityProvider.overrideWithBuild(
+            (_, _) => ServerReachability.reachable,
+          ),
+          syncActivityProvider.overrideWith((_) => const Stream.empty()),
+          outboxSyncActivityProvider.overrideWith((_) => const Stream.empty()),
+          permissionStateProvider.overrideWithBuild(
+            (_, _) =>
+                PermissionSnapshot(isLoaded: true, permissions: permissions),
+          ),
+        ],
+        child: const MaterialApp(home: PaymentDocumentsScreen()),
+      ),
+    );
+    Future<void> waitFor(String what, bool Function() ready) async {
+      final elapsed = Stopwatch()..start();
+      while (!ready()) {
+        if (elapsed.elapsed.inSeconds >= 8) fail('Не дождались: $what');
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    await waitFor(
+      'ПД первого дома',
+      () => find.textContaining('DOC-OLD').evaluate().isNotEmpty,
+    );
+    await tap(find.byTooltip('Создать платёжный документ'));
+    await tap(find.text('Выберите дом'));
+    await waitFor('справочник', () => find.text(active).evaluate().isNotEmpty);
+    expect(find.text(archived), findsNothing);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(HouseSelectionDialog),
+        matching: find.byType(TextField),
+      ),
+      active,
+    );
+    await waitFor('поиск по адресу', () => matches.isNotEmpty);
+    for (final page in matches) {
+      expect(page.balance, 'exclude');
+      expect(page.ids, [home]);
+    }
+    // Такой же адрес есть в поле поиска. Нажимаем именно на найденный дом.
+    final row = find.byWidgetPredicate(
+      (w) => w is Text && w.semanticsLabel == active,
+    );
+    await waitFor('результат поиска', () => row.evaluate().isNotEmpty);
+    await tap(row);
+    final picker = find.byType(DropdownButtonFormField<int>);
+    await waitFor('выбор ЛС', () => picker.evaluate().isNotEmpty);
+    await tap(picker);
+    await tap(find.textContaining('DOC-NEW').last);
+    await tap(find.text('Создать'));
+    await waitFor('создание ПД', () => submitted.isNotEmpty);
+    final saved = await api.get('/payment-documents/${submitted.single}');
+    expect(saved.data['account_id'], account);
+    final result = await api.get('/payment-documents/locations');
+    final counts = {
+      for (final row in result.data as List) row['id']: row['docs_count'],
+    };
+    expect(counts, {number('HOUSE'): 1, home: 1});
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

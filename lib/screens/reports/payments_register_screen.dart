@@ -16,6 +16,7 @@ import '../../models/permission_key.dart';
 import '../../finance/route_arguments.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../utils/server_recovery.dart';
 import '../../widgets/ios_ui.dart';
 import '../cashier_detail/cashier_detail_screen.dart';
 import 'cashier_filters.dart';
@@ -67,7 +68,12 @@ enum _TimeFilterMode { month, range }
 enum _DateBasis { paymentDate, billingPeriod }
 
 class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
-    with RealtimeScreenMixin<PaymentsRegisterScreen> {
+    with
+        RealtimeScreenMixin<PaymentsRegisterScreen>,
+        ServerRecovery<PaymentsRegisterScreen>,
+        CashierDeskUpdates<PaymentsRegisterScreen> {
+  final _session = TenantService.sessionGeneration;
+  bool _readRevoked = false;
   static const int _pageSize = 200;
 
   static const _monthsNom = [
@@ -131,6 +137,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   double _bankAmount = 0.0;
   int _bankCount = 0;
 
+  bool _hasCashRows = false;
   bool _isLoading = true;
   bool _isLoadingMore = false;
   bool _isExporting = false;
@@ -170,22 +177,20 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     );
 
     ref.listenManual(permissionStateProvider, (previous, next) {
-      if (previous?.hasReportAccess != true) return;
-      if (!next.hasReportAccess || (canSeeCashAccounts(previous!) && !canSeeCashAccounts(next))) {
-        ++_reqSeq;
-        setState(() {
-          _cashier = const CashierAttribution();
-          _rows = [];
-          _count = _cashierCount = _bankCount = 0;
-          _total = _cashierAmount = _bankAmount = 0;
-          _hasMore = _pendingRefresh = false;
-          _error = 'Доступ к отчёту изменился';
-        });
-        if (next.hasReportAccess) _loadPayments();
+      if (_readRevoked && next.hasReportAccess) {
+        _readRevoked = false;
+        _loadPayments();
+      } else if (previous?.hasReportAccess == true &&
+          (!next.hasReportAccess || cashDeskAccessReduced(previous, next))) {
+        _restrictAccess(next.hasReportAccess);
       }
     });
     _loadPayments();
 
+    subscribeRecovery(
+      canRead: (rights) => rights.hasReportAccess,
+      refresh: _refreshAfterReconnect,
+    );
     subscribeRealtime(
       const {
         'cashier_operation',
@@ -283,7 +288,42 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     return qp;
   }
 
+  void _clearResults() {
+    _rows = [];
+    _count = _cashierCount = _bankCount = 0;
+    _total = _cashierAmount = _bankAmount = 0;
+    _hasCashRows = _hasMore = _isLoading = _isLoadingMore = false;
+  }
+
+  void _restrictAccess(bool canRead) {
+    ++_reqSeq;
+    _searchDebounce?.cancel();
+    final selection = canRead ? removeUnavailableDesk(context, _cashier) : const CashierAttribution();
+    setState(() {
+      _readRevoked = !canRead;
+      _cashier = selection;
+      _clearResults();
+      _refreshing = _pendingRefresh = false;
+      _error = 'Доступ к отчёту изменился';
+    });
+    if (canRead) _loadPayments();
+  }
+
+  bool get _readerActive => mounted && !_readRevoked && _session == TenantService.sessionGeneration;
+
+  // GET до обрыва может ждать таймаута. Новый номер запроса сразу
+  // исключает его ответ, сохраняя фильтры и глубину прокрутки.
+  void _refreshAfterReconnect() {
+    if (!_readerActive || _searchDebounce?.isActive == true) return;
+    unawaited(_loadPayments(silent: !_isLoading && _error == null));
+  }
+
   void _refreshPayments() {
+    if (!_readerActive) return;
+    if (takePendingRecovery()) {
+      _refreshAfterReconnect();
+      return;
+    }
     if (_isLoading || _isLoadingMore || _refreshing) {
       _pendingRefresh = true;
       return;
@@ -292,6 +332,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   }
 
   Future<void> _loadPayments({bool silent = false, bool append = false}) async {
+    if (!_readerActive) return;
+    if (!append) clearDeskChanges();
     if (append && (_isLoading || _isLoadingMore || _refreshing ||
         !_hasMore || _searchDebounce?.isActive == true)) {
       return;
@@ -316,7 +358,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
       // Сохраняем ранее загруженные страницы при изменении реестра.
       final depth = silent && _rows.length > _pageSize ? _rows.length : _pageSize;
       final data = await pages.fetch(offset: skip, limit: depth.clamp(1, 1000));
-      if (!mounted || seq != _reqSeq) return;
+      if (!_readerActive || seq != _reqSeq) return;
       if (append && (_count != data['count'] || _total != data['total'])) {
         await _loadPayments();
         return;
@@ -328,7 +370,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
           offset: incoming.length,
           limit: (depth - incoming.length).clamp(1, 1000),
         );
-        if (!mounted || seq != _reqSeq) return;
+        if (!_readerActive || seq != _reqSeq) return;
         ReportPages.checkPage(data, next);
         final extra = next['docs'] as List<ReportRow>;
         if (extra.isEmpty) break;
@@ -346,6 +388,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
       setState(() {
         _rows = append ? [..._rows, ...incoming] : incoming;
+        _hasCashRows = (append && _hasCashRows) ||
+            incoming.any((row) => !CashierAttribution.bank(row));
         _total = (data['total'] as num?)?.toDouble() ?? 0.0;
         _count = (data['count'] as num?)?.toInt() ?? _rows.length;
         _hasMore = hasMore;
@@ -358,7 +402,22 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
         _error = null;
       });
     } catch (e) {
-      if (!mounted || seq != _reqSeq) return;
+      if (!mounted || !_readerActive || seq != _reqSeq) return;
+      if (e is DioException && e.response?.statusCode == 403 &&
+          _cashier.cashAccountId != null) {
+        _restrictAccess(ref.read(permissionStateProvider).hasReportAccess);
+        return;
+      }
+      // Фоновая проверка и догрузка тоже должны подтвердить выбранную
+      // пару. Перехватчик кэша передаёт ту же ошибку как причину отмены.
+      final cause = e is DioException ? e.error : e;
+      if (cause is CashierFilterMismatch) {
+        setState(() {
+          _clearResults();
+          _error = cause.message;
+        });
+        return;
+      }
       if (append) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Не удалось загрузить страницу. $e')),
@@ -592,7 +651,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
         options: Options(responseType: ResponseType.bytes),
       );
       if (resp.statusCode == 200 && mounted) {
-        CashierAttribution.verify(qp, resp.headers.value(CashierAttribution.header));
+        CashierAttribution.verify(qp, resp.headers[CashierAttribution.header]?.singleOrNull);
         final bytes = Uint8List.fromList(resp.data as List<int>);
         final saved = await FileExportHelper.exportBytes(
           bytes: bytes,
@@ -1030,6 +1089,17 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
   @override
   Widget build(BuildContext context) {
+    final rights = ref.watch(permissionStateProvider);
+    // В реестре касса видна и без фильтра. У банковских строк её нет.
+    watchDeskChanges(
+      enabled: _readerActive && rights.hasReportAccess && _paymentMethod != 'bank' &&
+          (_isLoading || _cashier.cashAccountId != null || _hasCashRows),
+      refresh: _refreshPayments,
+      onDenied: () => _restrictAccess(ref.read(permissionStateProvider).hasReportAccess),
+    );
+    if (ref.watch(tenantSessionProvider) != _session || _readRevoked) {
+      return Scaffold(appBar: AppBar(), body: const Center(child: Text('Доступ к отчёту изменился')));
+    }
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final secondaryColor = AppTheme.secondaryText(context);

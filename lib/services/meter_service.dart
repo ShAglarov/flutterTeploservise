@@ -334,8 +334,13 @@ class MeterService {
     return MeterModel.fromJson(resp.data ?? const {});
   }
 
-  Future<void> deleteMeter(int meterId) async {
-    await _dio.delete<void>('/meters/$meterId');
+  Future<void> deleteMeter(int meterId, {required String ifUnmodifiedSince}) async {
+    await _dio.delete<void>(
+      '/meters/$meterId',
+      options: _idempotentOptions(
+        extraHeaders: {'If-Unmodified-Since': ifUnmodifiedSince},
+      ),
+    );
   }
 
   Future<MeterVerifyResult> verifyMeter(

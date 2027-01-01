@@ -8,12 +8,50 @@ import '../models/permission_key.dart';
 import '../services/account_dossier_360_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../utils/server_recovery.dart';
 import '../utils/app_theme.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
 import 'incident_detail_screen.dart';
 import 'resident_dossier_screen.dart';
+
+extension _PaymentPresentation on Account360PaymentDiscipline {
+  // При нулевой базе API может вернуть условные 100% для классификации.
+  // Проверяем только наличие базы в тех же 12 периодах, в целых копейках.
+  double? get displayRate {
+    if (monthlyHistory.isEmpty) return null;
+    final recalcs = monthlyHistory.take(12).fold<int>(
+      0,
+      (sum, month) => sum + (month.recalc * 100).round(),
+    );
+    return (totalCharged12m * 100).round() + recalcs > 0
+        ? collectionRate12m
+        : null;
+  }
+
+  bool get emptyAssessment =>
+      statusCode == 'good' &&
+      currentDebt == 0 &&
+      totalCharged12m == 0 &&
+      totalPaid12m == 0 &&
+      monthsWithPayment12m == 0 &&
+      (lastPaymentAmount ?? 0) == 0 &&
+      (lastPaymentDate?.isEmpty ?? true) &&
+      recentPayments.isEmpty &&
+      monthlyHistory.every(
+        (m) =>
+            m.debtStart == 0 &&
+            m.charged == 0 &&
+            m.recalc == 0 &&
+            m.paid == 0 &&
+            m.debtEnd == 0,
+      );
+
+  String get displayStatus =>
+      emptyAssessment ? 'Недостаточно данных для оценки' : statusLabel;
+}
 
 /// Полное 360° досье по лицевому счёту:
 /// контакты (включая доп. номера и данные из обращений ГИС ЖКХ),
@@ -39,7 +77,7 @@ class AccountDossier360Screen extends ConsumerStatefulWidget {
 
 class _AccountDossier360ScreenState
     extends ConsumerState<AccountDossier360Screen>
-    with RealtimeScreenMixin<AccountDossier360Screen> {
+    with RealtimeScreenMixin<AccountDossier360Screen>, ServerRecovery<AccountDossier360Screen> {
   int _request = 0;
   bool _deleted = false;
   AccountDossier360Response? _data;
@@ -53,7 +91,23 @@ class _AccountDossier360ScreenState
   void initState() {
     super.initState();
     _tabIndex = widget.initialTab.clamp(0, 2);
-    _load();
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.accountRead),
+      refresh: () => _load(silent: true, recovery: true),
+    );
+    ref.listenManual(
+      permissionStateProvider.select((p) => p.hasPermission(PermissionKey.accountRead)),
+      (_, allowed) {
+        if (allowed) {
+          _load();
+        } else {
+          ++_request;
+          _data = null;
+          _error = null;
+        }
+      },
+      fireImmediately: true,
+    );
     subscribeRealtime(
       const {
         'account', 'resident', 'resident_profile', 'resident_document',
@@ -70,12 +124,13 @@ class _AccountDossier360ScreenState
       },
       readsFromServer: true,
       onEvents: (events) {
+        if (!recoveryAccess) return;
         if (events.any((event) => event.entityType == 'account' &&
             event.action == RealtimeAction.delete && event.affectsId(widget.accountId))) {
           _handleDeleted();
           return;
         }
-        _load(silent: true);
+        _load(silent: true, recovery: takePendingRecovery());
       },
     );
   }
@@ -95,9 +150,10 @@ class _AccountDossier360ScreenState
     }
   }
 
-  Future<void> _load({bool silent = false}) async {
-    if (_deleted) return;
+  Future<void> _load({bool silent = false, bool recovery = false}) async {
+    if (_deleted || !recoveryAccess) return;
     final request = ++_request;
+    bool current() => request == _request && (recovery ? recoveryAllowed : recoveryAccess);
     if (!silent) {
       setState(() {
         _loading = true;
@@ -108,14 +164,14 @@ class _AccountDossier360ScreenState
       final resp = await ref
           .read(accountDossier360ServiceProvider)
           .fetchDossier360(widget.accountId);
-      if (!mounted || request != _request) return;
+      if (!current()) return;
       setState(() {
         _data = resp;
         _loading = false;
         _error = null;
       });
     } catch (e) {
-      if (!mounted || request != _request) return;
+      if (!current()) return;
       if (e is DioException && e.response?.statusCode == 404) {
         _handleDeleted();
         return;
@@ -309,6 +365,13 @@ class _AccountDossier360ScreenState
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
     final narrowTabs = width < 420 || textScale >= 1.2;
     final perms = ref.watch(permissionStateProvider);
+    ref.watch(tenantSessionProvider);
+    if (!recoveryAccess) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Нет доступа к лицевому счёту')),
+      );
+    }
     final canUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canDossier = perms.hasPermission(PermissionKey.residentDossierRead);
     final data = _data;
@@ -454,7 +517,10 @@ class _AccountDossier360ScreenState
     final acc = data.account;
     final pay = data.paymentDiscipline;
     final ap = data.appealsSummary;
-    final payColor = _paymentStatusColor(context, pay.statusCode);
+    final rate = pay.displayRate;
+    final payColor = pay.emptyAssessment
+        ? _readableNeutralStatus(context)
+        : _paymentStatusColor(context, pay.statusCode);
     final apColor = _appealActivityColor(context, ap.activityLevel);
     final debtColor =
         pay.currentDebt > 100 ? _readableRed(context) : _readableGreen(context);
@@ -510,7 +576,7 @@ class _AccountDossier360ScreenState
             children: [
               IosStatusPill(
                 key: const Key('dossier360_payment_status_pill'),
-                label: pay.statusLabel,
+                label: pay.displayStatus,
                 color: payColor,
                 icon: Icons.payments_rounded,
                 maxLines: null,
@@ -547,8 +613,8 @@ class _AccountDossier360ScreenState
               final rateMetric = _miniMetric(
                 context,
                 'Оплата за 12 мес.',
-                '${pay.collectionRate12m.toStringAsFixed(0)}%',
-                payColor,
+                rate == null ? '—' : '${rate.toStringAsFixed(0)}%',
+                rate == null ? _readableNeutralStatus(context) : payColor,
               );
               final appealsMetric = _miniMetric(
                 context,
@@ -810,6 +876,8 @@ class _AccountDossier360ScreenState
     final acc = data.account;
     final prof = data.residentProfile;
     final pay = data.paymentDiscipline;
+    final rate = pay.displayRate;
+    final rateSuffix = rate == null ? '' : ' (${rate.toStringAsFixed(1)}%)';
 
     return [
       // 1. Контакты и доп. номера
@@ -985,7 +1053,7 @@ class _AccountDossier360ScreenState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _kvRow(context, 'Оценка плательщика', pay.statusLabel),
+            _kvRow(context, 'Оценка плательщика', pay.displayStatus),
             _kvRow(
               context,
               'Текущий долг${pay.latestPeriod != null ? ' (${pay.latestPeriod})' : ''}',
@@ -994,7 +1062,7 @@ class _AccountDossier360ScreenState
             _kvRow(
               context,
               'Начислено / оплачено (12 мес.)',
-              '${_fmtMoney(pay.totalCharged12m)} / ${_fmtMoney(pay.totalPaid12m)} (${pay.collectionRate12m.toStringAsFixed(1)}%)',
+              '${_fmtMoney(pay.totalCharged12m)} / ${_fmtMoney(pay.totalPaid12m)}$rateSuffix',
             ),
             _kvRow(
               context,

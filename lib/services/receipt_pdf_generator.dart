@@ -3,6 +3,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../models/cashier_detail_models.dart';
+import '../utils/detailed_receipt.dart';
 import '../utils/gost_qr_builder.dart';
 import '../utils/meter_number.dart';
 import '../utils/money_format.dart';
@@ -329,6 +330,7 @@ class ReceiptPdfGenerator {
               pw.Positioned(
                 left: halfW,
                 top: row * halfH,
+                bottom: (1 - row) * halfH,
                 child: _dashedVertical(halfH),
               ),
               pw.Positioned(
@@ -527,7 +529,7 @@ class ReceiptPdfGenerator {
       ReceiptDisplayStyle.detailed => hasPayment ? 'ЧЕК ОБ ОПЛАТЕ' : 'КВИТАНЦИЯ',
     };
     final cashier = (data.cashierName ?? '').trim();
-    final bankLine = _bankFooterLine(data.org);
+    final bankLine = receiptBankLine(data.org);
     final ppd = data.effectivePaymentPeriodDisplay;
     final hasDebt = data.totalDebt >= 0.005;
     final svcs = data.visibleServices;
@@ -967,19 +969,6 @@ class ReceiptPdfGenerator {
     );
   }
 
-  static String _bankFooterLine(Map<String, String> org) {
-    final parts = <String>[];
-    final bank = (org['bank_name'] ?? org['bank'] ?? '').trim();
-    final bik = (org['bik'] ?? '').trim();
-    final acc = (org['account_number'] ?? org['account'] ?? '').trim();
-    final corr = (org['corr_account'] ?? '').trim();
-    if (bank.isNotEmpty) parts.add('Банк: $bank');
-    if (bik.isNotEmpty) parts.add('БИК $bik');
-    if (acc.isNotEmpty) parts.add('Р/с $acc');
-    if (corr.isNotEmpty) parts.add('К/с $corr');
-    return parts.join(' · ');
-  }
-
   static pw.Widget _receiptBlock(
     ReceiptDataModel data, {
     required bool compact,
@@ -987,480 +976,508 @@ class ReceiptPdfGenerator {
     bool fullPage = false,
     String? copyBadge,
   }) {
-    final fs = fullPage ? 9.2 : (compact ? 6.2 : 7.8);
-    final titleFs = fullPage ? 12.0 : (compact ? 7.6 : 9.4);
-    final svcs = data.visibleServices;
-    final hasRecalc = svcs.any((s) => s.recalc.abs() >= 0.005) ||
-        data.totalRecalc.abs() >= 0.005;
-    final tableFs = fullPage
-        ? 8.4
-        : (compact ? (hasRecalc ? 5.2 : 5.5) : (hasRecalc ? 6.8 : 7.2));
-    final cellPadH = compact ? 2.0 : 3.5;
-    final cellPadV = compact ? 1.5 : 2.3;
+    final detail = DetailedReceipt(data);
+    return pw.Container(
+      padding: pw.EdgeInsets.all(compact ? 5 : (fullPage ? 12 : 8.5)),
+      decoration: pw.BoxDecoration(
+        border: pw.Border.all(color: _border, width: 0.7),
+        borderRadius: pw.BorderRadius.circular(3.5),
+      ),
+      child: pw.LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints!.maxWidth;
+          final height = constraints.maxHeight;
+          // Примеряем реальное содержимое, включая переносы, шрифт и QR.
+          // Сначала уменьшаем текст, сохраняя всю ширину и размер платёжного QR.
+          final sizes = <double>[
+            if (fullPage) ...[DetailedReceipt.fullPageFont, 18, 16],
+            DetailedReceipt.sectorFont,
+            13,
+            12,
+            11,
+            10,
+            9,
+            8,
+            7,
+          ];
+          pw.Widget bodyAt(double fs) => _detailedBody(
+            detail,
+            fs: fs,
+            compact: compact,
+            fullPage: fullPage,
+            qrSize: qrSize,
+            copyBadge: copyBadge,
+          );
+          for (final fs in sizes) {
+            final body = bodyAt(fs);
+            body.layout(
+              context,
+              pw.BoxConstraints.tightFor(width: width),
+              parentUsesSize: true,
+            );
+            if (body.box!.height <= height) {
+              return pw.Align(alignment: pw.Alignment.topCenter, child: body);
+            }
+          }
+          // Нестандартно длинные документы не должны заходить на соседний чек.
+          return pw.FittedBox(
+            alignment: pw.Alignment.topCenter,
+            fit: pw.BoxFit.scaleDown,
+            child: pw.SizedBox(width: width, child: bodyAt(6.2)),
+          );
+        },
+      ),
+    );
+  }
+
+  static pw.Widget _singleService(
+    ReceiptServiceLine service,
+    double fs,
+    bool hasRecalc,
+  ) {
+    pw.Widget pair(
+      String label,
+      double value, {
+      bool signed = false,
+      bool bold = false,
+    }) {
+      return pw.Padding(
+        padding: pw.EdgeInsets.symmetric(vertical: fs * 0.08),
+        child: pw.Row(
+          children: [
+            pw.Text(
+              label,
+              style: pw.TextStyle(
+                fontSize: fs,
+                color: _ink,
+                fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+              ),
+            ),
+            pw.SizedBox(width: 4),
+            pw.Expanded(
+              child: pw.Align(
+                alignment: pw.Alignment.centerRight,
+                child: pw.FittedBox(
+                  fit: pw.BoxFit.scaleDown,
+                  alignment: pw.Alignment.centerRight,
+                  child: pw.Text(
+                    formatRub(value, showSign: signed),
+                    softWrap: false,
+                    style: pw.TextStyle(
+                      fontSize: fs + 1,
+                      fontWeight: pw.FontWeight.bold,
+                      color: _ink,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return pw.Column(
+      mainAxisSize: pw.MainAxisSize.min,
+      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+      children: [
+        pw.Text(
+          service.label,
+          style: pw.TextStyle(
+            fontSize: fs + 1,
+            fontWeight: pw.FontWeight.bold,
+            color: _ink,
+          ),
+        ),
+        pair('Долг на начало', service.debtStart),
+        pair('Начислено', service.charged),
+        if (hasRecalc) pair('Перерасчёт', service.recalc, signed: true),
+        pair('Оплачено', service.paid),
+        pair(
+          service.debtEnd <= -0.005 ? 'Итого (аванс)' : 'Итого',
+          service.debtEnd,
+          bold: true,
+        ),
+      ],
+    );
+  }
+
+  static pw.Widget _servicesTable(
+    DetailedReceipt detail, {
+    required bool compact,
+    required double fs,
+  }) {
+    final services = detail.services;
+    final hasRecalc = detail.hasRecalc;
+    final font = detail.tableFont(fs, compact: compact);
+    final padH = compact ? 1.5 : 3.5;
+    final padV = compact ? 1.5 : 2.3;
+    // Подпись услуги можно переносить, а разряды и копейки должны
+    // оставаться на одной строке даже у сумм с шестью цифрами.
+    pw.TableRow row(
+      List<String> cells, {
+      bool bold = false,
+      bool stripe = false,
+    }) {
+      return pw.TableRow(
+        decoration: bold
+            ? const pw.BoxDecoration(color: _tintHeader)
+            : stripe
+            ? const pw.BoxDecoration(color: _tintSoft)
+            : null,
+        children: [
+          _cell(cells.first, font, bold: bold, padH: padH, padV: padV),
+          for (final text in cells.skip(1))
+            pw.Padding(
+              padding: pw.EdgeInsets.symmetric(
+                horizontal: padH,
+                vertical: padV,
+              ),
+              child: pw.Align(
+                alignment: pw.Alignment.centerRight,
+                child: _cell(
+                  text,
+                  font,
+                  bold: bold,
+                  align: pw.TextAlign.right,
+                  padH: 0,
+                  padV: 0,
+                  fitSingleLine: !text.contains('\n'),
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+
+    List<String> amounts(
+      String label,
+      double start,
+      double charged,
+      double recalc,
+      double paid,
+      double end,
+    ) => [
+      label,
+      formatMoneyNumber(start),
+      formatMoneyNumber(charged),
+      if (hasRecalc) formatMoneyNumber(recalc, showSign: true),
+      formatMoneyNumber(paid),
+      formatMoneyNumber(end),
+    ];
+    double sum(double Function(ReceiptServiceLine) amount) =>
+        services.fold(0.0, (total, s) => total + amount(s));
+    return pw.Table(
+      border: pw.TableBorder.all(color: _tableBorder, width: 0.7),
+      columnWidths: const {
+        0: pw.FlexColumnWidth(DetailedReceipt.serviceColumnWeight),
+      },
+      defaultColumnWidth: const pw.FlexColumnWidth(),
+      defaultVerticalAlignment: pw.TableCellVerticalAlignment.middle,
+      children: [
+        row([
+          'Услуга',
+          'Долг на\nначало',
+          'Начислено',
+          if (hasRecalc) 'Перерасчёт',
+          'Оплачено',
+          'Итого',
+        ], bold: true),
+        for (final (i, s) in services.indexed)
+          row(
+            amounts(
+              s.label,
+              s.debtStart,
+              s.charged,
+              s.recalc,
+              s.paid,
+              s.debtEnd,
+            ),
+            stripe: i.isOdd,
+          ),
+        row(
+          amounts(
+            'ИТОГО',
+            sum((s) => s.debtStart),
+            sum((s) => s.charged),
+            sum((s) => s.recalc),
+            sum((s) => s.paid),
+            detail.balance,
+          ),
+          bold: true,
+        ),
+      ],
+    );
+  }
+
+  static pw.Widget _detailedBody(
+    DetailedReceipt detail, {
+    required double fs,
+    required bool compact,
+    required double qrSize,
+    required bool fullPage,
+    required String? copyBadge,
+  }) {
+    final data = detail.data;
+    final svcs = detail.services;
     final hasPayment = data.totalPaid >= 0.005;
     final hasDebt = data.totalDebt >= 0.005;
     final docTitlePrefix = hasPayment ? 'ЧЕК ОБ ОПЛАТЕ' : 'КВИТАНЦИЯ';
-    final ppd = data.effectivePaymentPeriodDisplay;
-    final cashier = (data.cashierName ?? '').trim();
-
-    final sumStart = svcs.isNotEmpty
-        ? svcs.fold<double>(0.0, (a, s) => a + s.debtStart)
-        : data.totalDebtStart;
-    final sumCharged = svcs.isNotEmpty
-        ? svcs.fold<double>(0.0, (a, s) => a + s.charged)
-        : data.totalCharged;
-    final sumRecalc = svcs.isNotEmpty
-        ? svcs.fold<double>(0.0, (a, s) => a + s.recalc)
-        : data.totalRecalc;
-    final sumPaid = svcs.isNotEmpty
-        ? svcs.fold<double>(0.0, (a, s) => a + s.paid)
-        : data.totalPaid;
-    final sumEnd = data.overpayment >= 0.005 ? -data.overpayment : data.totalDebt;
-
-    final bankLine = _bankFooterLine(data.org);
-    final colWidths = hasRecalc
-        ? const <int, pw.TableColumnWidth>{
-            0: pw.FlexColumnWidth(2.15),
-            1: pw.FlexColumnWidth(1.65),
-            2: pw.FlexColumnWidth(1.65),
-            3: pw.FlexColumnWidth(1.6),
-            4: pw.FlexColumnWidth(1.6),
-            5: pw.FlexColumnWidth(1.55),
-          }
-        : const <int, pw.TableColumnWidth>{
-            0: pw.FlexColumnWidth(2.35),
-            1: pw.FlexColumnWidth(1.75),
-            2: pw.FlexColumnWidth(1.75),
-            3: pw.FlexColumnWidth(1.7),
-            4: pw.FlexColumnWidth(1.65),
-          };
-
-    // Автоматически переводим длинные списки месяцев в 2 аккуратные колонки,
-    // чтобы на 1/4 А4 и 1/2 А4 гарантированно помещались все 8–16 месяцев без обрезки.
+    final ppd = detail.months;
+    final cashier = detail.cashier;
+    final bankLine = detail.bankLine;
     final itemCount = ppd?.items.length ?? 0;
     final useTwoColMonths = fullPage
         ? itemCount > 12
         : (compact ? itemCount > 5 : itemCount > 7);
 
-    // Если долга нет — не тратим правую треть чека на пустой квадрат QR,
-    // отдаём всю ширину красивой расшифровке «Период оплаты»!
-    final showQrColumn = hasDebt;
+    final caption = pw.TextStyle(fontSize: fs - 1, color: _muted);
+    final heading = pw.TextStyle(
+      fontSize: fs + 1,
+      fontWeight: pw.FontWeight.bold,
+      color: _ink,
+    );
 
-    return pw.Container(
-      padding: pw.EdgeInsets.all(compact ? 5.0 : (fullPage ? 12.0 : 8.5)),
-      decoration: pw.BoxDecoration(
-        border: pw.Border.all(color: _border, width: 0.7),
-        borderRadius: pw.BorderRadius.circular(3.5),
-      ),
-      child: pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-        children: [
-          // ── 1. Шапка организации + номер чека ──
-          pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Expanded(
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(
-                      data.org['name']?.isNotEmpty == true
-                          ? data.org['name']!
-                          : 'Управляющая организация',
-                      style: pw.TextStyle(
-                        fontSize: titleFs,
-                        fontWeight: pw.FontWeight.bold,
-                        color: _ink,
-                      ),
-                    ),
-                    if ((data.org['inn'] ?? '').isNotEmpty)
-                      pw.Padding(
-                        padding: const pw.EdgeInsets.only(top: 1),
-                        child: pw.Text(
-                          'ИНН ${data.org['inn']}'
-                          '${(data.org['kpp'] ?? '').isNotEmpty ? ' / КПП ${data.org['kpp']}' : ''}'
-                          '${(data.org['phone'] ?? '').isNotEmpty ? ' · Тел: ${data.org['phone']}' : ''}',
-                          style: pw.TextStyle(fontSize: fs - 0.8, color: _muted),
-                        ),
-                      ),
-                  ],
-                ),
+    return pw.Column(
+      mainAxisSize: pw.MainAxisSize.min,
+      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+      children: [
+        pw.Row(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Expanded(
+              child: pw.Text(
+                data.org['name']?.isNotEmpty == true
+                    ? data.org['name']!
+                    : 'Управляющая организация',
+                style: heading,
               ),
-              pw.SizedBox(width: 6),
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
-                children: [
-                  pw.Text(
-                    '$docTitlePrefix ${data.receiptNumber}',
-                    style: pw.TextStyle(
-                      fontSize: titleFs - 0.6,
-                      fontWeight: pw.FontWeight.bold,
-                      color: _ink,
-                    ),
-                  ),
-                  pw.Text(
-                    'от ${formatDateRu(data.paymentDate ?? data.periodDate)}',
-                    style: pw.TextStyle(fontSize: fs - 0.5, color: _muted),
-                  ),
-                  if (copyBadge != null)
-                    pw.Container(
-                      margin: const pw.EdgeInsets.only(top: 1.5),
-                      padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                      decoration: pw.BoxDecoration(
-                        color: _tintHeader,
-                        borderRadius: pw.BorderRadius.circular(2),
-                        border: pw.Border.all(color: _border, width: 0.4),
-                      ),
-                      child: pw.Text(
-                        copyBadge,
-                        style: pw.TextStyle(
-                          fontSize: fs - 1.3,
-                          fontWeight: pw.FontWeight.bold,
-                          color: _muted,
-                        ),
-                      ),
-                    ),
-                ],
+            ),
+            if (copyBadge != null) ...[
+              pw.SizedBox(width: 4),
+              pw.Text(
+                copyBadge,
+                style: caption.copyWith(fontWeight: pw.FontWeight.bold),
               ),
             ],
-          ),
-          if (data.isOfflineReceipt) ...[
-            pw.SizedBox(height: 3),
-            _offlineStampPdf(data, fs - 0.4),
           ],
-          pw.SizedBox(height: compact ? 3 : 5),
-
-          // ── 2. Карточка абонента ──
-          pw.Container(
-            padding: pw.EdgeInsets.symmetric(
-              horizontal: compact ? 4.5 : 7,
-              vertical: compact ? 3 : 4.5,
-            ),
-            decoration: pw.BoxDecoration(
-              color: _tintSoft,
-              borderRadius: pw.BorderRadius.circular(2.5),
-              border: pw.Border.all(color: _hairline, width: 0.5),
-            ),
-            child: pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                  children: [
-                    pw.Expanded(
-                      child: pw.Text(
-                        'Л/С: ${data.accountNumber ?? '—'} · ${data.fio ?? '—'}',
-                        style: pw.TextStyle(
-                          fontSize: fs + 0.1,
-                          fontWeight: pw.FontWeight.bold,
-                          color: _ink,
-                        ),
-                      ),
-                    ),
-                    pw.SizedBox(width: 4),
-                    pw.Text(
-                      '${data.periodLabel}'
-                      '${data.area != null && data.area! > 0 ? ' · ${data.area!.toStringAsFixed(1)} м²' : ''}',
-                      style: pw.TextStyle(
-                        fontSize: fs - 0.4,
-                        fontWeight: pw.FontWeight.bold,
-                        color: _muted,
-                      ),
-                    ),
-                  ],
-                ),
-                if ((data.address ?? '').isNotEmpty || cashier.isNotEmpty)
-                  pw.Padding(
-                    padding: const pw.EdgeInsets.only(top: 1.5),
-                    child: pw.Row(
-                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                      children: [
-                        if ((data.address ?? '').isNotEmpty)
-                          pw.Expanded(
-                            child: pw.Text(
-                              'Адрес: ${data.address!}',
-                              style: pw.TextStyle(fontSize: fs - 0.4, color: _muted),
-                            ),
-                          ),
-                        if (cashier.isNotEmpty)
-                          pw.Text(
-                            'Кассир: $cashier',
-                            style: pw.TextStyle(fontSize: fs - 0.5, color: _muted),
-                          ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
+        ),
+        if ((data.org['inn'] ?? '').isNotEmpty)
+          pw.Text(
+            'ИНН ${data.org['inn']}'
+            '${(data.org['kpp'] ?? '').isNotEmpty ? ' / КПП ${data.org['kpp']}' : ''}'
+            '${(data.org['phone'] ?? '').isNotEmpty ? ' · Тел: ${data.org['phone']}' : ''}',
+            style: caption,
           ),
-          pw.SizedBox(height: compact ? 3.5 : 5.5),
-
-          // ── 3. Таблица услуг ──
-          _chargeInfo(svcs, fs),
-          if (svcs.isNotEmpty) ...[
-            pw.Table(
-              border: pw.TableBorder.all(color: _tableBorder, width: 0.7),
-              columnWidths: colWidths,
-              children: [
-                pw.TableRow(
-                  decoration: const pw.BoxDecoration(color: _tintHeader),
-                  children: [
-                    _cell('Услуга', tableFs, bold: true, padH: cellPadH, padV: cellPadV, fitSingleLine: true),
-                    _cell('Долг на начало', tableFs,
-                        bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV, fitSingleLine: true),
-                    _cell('Начислено', tableFs,
-                        bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV, fitSingleLine: true),
-                    if (hasRecalc)
-                      _cell('Перерасчёт', tableFs,
-                          bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV, fitSingleLine: true),
-                    _cell('Оплачено', tableFs,
-                        bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV, fitSingleLine: true),
-                    _cell('Итого', tableFs,
-                        bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV, fitSingleLine: true),
-                  ],
+        pw.Text(
+          '$docTitlePrefix ${data.receiptNumber} от ${formatDateRu(data.paymentDate ?? data.periodDate)}',
+          style: caption,
+        ),
+        if (data.isOfflineReceipt) ...[
+          pw.SizedBox(height: 3),
+          _offlineStampPdf(data, fs - 0.4),
+        ],
+        pw.Container(
+          margin: pw.EdgeInsets.symmetric(vertical: compact ? 3.5 : 5),
+          padding: pw.EdgeInsets.symmetric(
+            horizontal: compact ? 4.5 : 7,
+            vertical: compact ? 3 : 4.5,
+          ),
+          decoration: pw.BoxDecoration(
+            color: _tintSoft,
+            borderRadius: pw.BorderRadius.circular(2.5),
+            border: pw.Border.all(color: _hairline, width: 0.5),
+          ),
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+            children: [
+              pw.Text(
+                'Л/С: ${data.accountNumber ?? '—'} · ${data.fio ?? '—'}',
+                style: pw.TextStyle(
+                  fontSize: fs,
+                  fontWeight: pw.FontWeight.bold,
+                  color: _ink,
                 ),
-                for (var idx = 0; idx < svcs.length; idx++)
-                  () {
-                    final s = svcs[idx];
-                    return pw.TableRow(
-                      decoration: idx.isOdd
-                          ? const pw.BoxDecoration(color: _tintSoft)
-                          : null,
-                      children: [
-                        _cell(s.label, tableFs, padH: cellPadH, padV: cellPadV),
-                        _cell(formatMoneyNumber(s.debtStart), tableFs,
-                            align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
-                        _cell(formatMoneyNumber(s.charged), tableFs,
-                            align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
-                        if (hasRecalc)
-                          _cell(
-                            s.recalc.abs() >= 0.005
-                                ? formatMoneyNumber(s.recalc, showSign: true)
-                                : '0,00',
-                            tableFs,
-                            align: pw.TextAlign.right,
-                            padH: cellPadH,
-                            padV: cellPadV,
-                          ),
-                        _cell(formatMoneyNumber(s.paid), tableFs,
-                            align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
-                        _cell(formatMoneyNumber(s.debtEnd), tableFs,
-                            align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
-                      ],
-                    );
-                  }(),
-                pw.TableRow(
-                  decoration: const pw.BoxDecoration(color: _tintHeader),
-                  children: [
-                    _cell('ИТОГО', tableFs, bold: true, padH: cellPadH, padV: cellPadV),
-                    _cell(formatMoneyNumber(sumStart), tableFs,
-                        bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
-                    _cell(formatMoneyNumber(sumCharged), tableFs,
-                        bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
-                    if (hasRecalc)
-                      _cell(
-                        sumRecalc.abs() >= 0.005
-                            ? formatMoneyNumber(sumRecalc, showSign: true)
-                            : '0,00',
-                        tableFs,
-                        bold: true,
-                        align: pw.TextAlign.right,
-                        padH: cellPadH,
-                        padV: cellPadV,
-                      ),
-                    _cell(formatMoneyNumber(sumPaid), tableFs,
-                        bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
-                    _cell(formatMoneyNumber(sumEnd), tableFs,
-                        bold: true, align: pw.TextAlign.right, padH: cellPadH, padV: cellPadV),
-                  ],
-                ),
-              ],
-            ),
-            pw.SizedBox(height: compact ? 3.5 : 5.5),
-          ],
-
-          // ── 4. Главная строка итога + штамп «ОПЛАЧЕНО» когда долга нет ──
-          pw.Container(
-            padding: pw.EdgeInsets.symmetric(
-              horizontal: compact ? 5 : 8,
-              vertical: compact ? 3 : 4.5,
-            ),
-            decoration: pw.BoxDecoration(
-              color: hasDebt && !hasPayment ? _tintDebt : _tintSoft,
-              borderRadius: pw.BorderRadius.circular(2.5),
-              border: pw.Border.all(
-                color: hasDebt && !hasPayment ? _accentRed : _border,
-                width: 0.6,
               ),
+              if ((data.address ?? '').isNotEmpty)
+                pw.Text('Адрес: ${data.address!}', style: caption),
+              if (detail.period.isNotEmpty)
+                pw.Text(detail.period, style: caption),
+            ],
+          ),
+        ),
+        _chargeInfo(svcs, fs),
+        if (detail.single)
+          _singleService(svcs.single, fs, detail.hasRecalc)
+        else if (svcs.isNotEmpty)
+          _servicesTable(detail, compact: compact, fs: fs),
+        pw.Container(
+          margin: pw.EdgeInsets.symmetric(vertical: compact ? 3.5 : 5.5),
+          padding: pw.EdgeInsets.symmetric(
+            horizontal: compact ? 5 : 8,
+            vertical: compact ? 3 : 4.5,
+          ),
+          decoration: pw.BoxDecoration(
+            color: hasDebt && !hasPayment ? _tintDebt : _tintSoft,
+            borderRadius: pw.BorderRadius.circular(2.5),
+            border: pw.Border.all(
+              color: hasDebt && !hasPayment ? _accentRed : _border,
+              width: 0.6,
             ),
-            child: pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: pw.CrossAxisAlignment.center,
-              children: [
-                pw.Text(
+          ),
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.FittedBox(
+                fit: pw.BoxFit.scaleDown,
+                alignment: pw.Alignment.centerLeft,
+                child: pw.Text(
                   hasPayment
                       ? 'ИТОГО ОПЛАЧЕНО: ${formatRub(data.totalPaid)}'
                       : (hasDebt
-                          ? 'ИТОГО К ОПЛАТЕ: ${formatRub(data.totalDebt)}'
-                          : 'ЗАДОЛЖЕННОСТИ НЕТ (0,00 ₽)'),
+                            ? 'ИТОГО К ОПЛАТЕ: ${formatRub(data.totalDebt)}'
+                            : 'ЗАДОЛЖЕННОСТИ НЕТ (0,00 ₽)'),
+                  softWrap: false,
                   style: pw.TextStyle(
-                    fontSize: titleFs - 0.5,
+                    fontSize: fs + 5,
                     fontWeight: pw.FontWeight.bold,
                     color: hasDebt && !hasPayment ? _accentRed : _ink,
                   ),
                 ),
-                if (!hasDebt)
-                  pw.Container(
-                    padding: pw.EdgeInsets.symmetric(
-                      horizontal: compact ? 4 : 6,
-                      vertical: compact ? 1 : 2,
-                    ),
-                    decoration: pw.BoxDecoration(
-                      color: _tintMint,
-                      borderRadius: pw.BorderRadius.circular(2),
-                      border: pw.Border.all(color: _accentGreen, width: 0.5),
-                    ),
-                    child: pw.Text(
-                      hasPayment ? 'ОПЛАЧЕНО · ДОЛГА НЕТ' : 'ДОЛГА НЕТ',
-                      style: pw.TextStyle(
-                        fontSize: compact ? 5.0 : 6.4,
-                        fontWeight: pw.FontWeight.bold,
-                        color: _accentGreen,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          pw.SizedBox(height: compact ? 3.5 : 5.5),
-
-          // ── 5. Нижний блок: «Период оплаты» по месяцам + остаток переплаты (+ QR справа если есть долг) ──
-          pw.Expanded(
-            child: pw.Row(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Expanded(
-                  child: pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                    children: [
-                      if (ppd != null)
-                        _buildPeriodBreakdownPdf(
-                          ppd,
-                          fs: fs,
-                          compact: compact,
-                          twoColumns: useTwoColMonths,
-                          thermal: false,
-                        )
-                      else if (data.paymentPeriodLines.isNotEmpty) ...[
-                        for (final l in data.paymentPeriodLines.take(4))
-                          pw.Text(
-                            '${l['label']} ${l['value']}'.trim(),
-                            style: pw.TextStyle(fontSize: fs - 0.3, color: _ink),
-                          ),
-                      ],
-                      if (data.recalcLines.isNotEmpty) ...[
-                        pw.SizedBox(height: 2),
-                        for (final rl in data.recalcLines.take(compact ? 2 : 4))
-                          pw.Text(
-                            '${rl['label']} ${rl['value']}'.trim(),
-                            style: pw.TextStyle(fontSize: fs - 0.5, color: _muted),
-                          ),
-                      ],
-                      if (hasDebt &&
-                          (data.debtBreakdown.isNotEmpty ||
-                              data.debtPeriodLabel.isNotEmpty)) ...[
-                        pw.SizedBox(height: compact ? 2.5 : 4),
-                        _buildDebtBreakdownPdf(
-                          data,
-                          fs: fs,
-                          maxItems: compact ? 5 : 10,
-                        ),
-                      ],
-                      if (hasPayment &&
-                          hasDebt &&
-                          data.balanceAfterPayment != null) ...[
-                        pw.SizedBox(height: 2.5),
-                        pw.Text(
-                          data.balanceAfterPayment!.label,
-                          style: pw.TextStyle(
-                            fontSize: fs - 0.2,
-                            fontWeight: pw.FontWeight.bold,
-                            color: _accentRed,
-                          ),
-                        ),
-                      ],
-                      if (data.penaltiesTotal >= 0.005)
-                        pw.Padding(
-                          padding: const pw.EdgeInsets.only(top: 2),
-                          child: pw.Text(
-                            'Неустойки/пени (справочно): ${formatRub(data.penaltiesTotal)}',
-                            style: pw.TextStyle(fontSize: fs - 0.6, color: _muted),
-                          ),
-                        ),
-                    ],
+              ),
+              if (!hasDebt)
+                pw.Text(
+                  hasPayment ? 'ОПЛАЧЕНО · ДОЛГА НЕТ' : 'ДОЛГА НЕТ',
+                  style: pw.TextStyle(
+                    fontSize: fs,
+                    fontWeight: pw.FontWeight.bold,
+                    color: _accentGreen,
                   ),
                 ),
-                if (showQrColumn) ...[
-                  pw.SizedBox(width: compact ? 5 : 8),
-                  _qrSection(data, qrSize, fs - 0.8),
-                ],
-              ],
-            ),
+            ],
           ),
+        ),
 
-          // ── 5b. 3 информационных QR-кода (всегда, даже без долга) ──
-          if (data.effectiveInfoQrs.isNotEmpty) ...[
-            pw.SizedBox(height: compact ? 2.5 : (fullPage ? 6 : 3.5)),
-            _infoQrStripPdf(
-              data,
-              qrSize: fullPage ? 52.0 : (compact ? 25.0 : 28.0),
-              fs: fullPage ? 7.2 : (compact ? 4.8 : 5.4),
-              showHeading: fullPage,
+        pw.Row(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Expanded(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                children: [
+                  if (ppd != null)
+                    _buildPeriodBreakdownPdf(
+                      ppd,
+                      fs: fs,
+                      compact: compact,
+                      twoColumns: useTwoColMonths,
+                      thermal: false,
+                    )
+                  else if (data.paymentPeriodLines.isNotEmpty) ...[
+                    for (final l in data.paymentPeriodLines)
+                      pw.Text(
+                        '${l['label']} ${l['value']}'.trim(),
+                        style: pw.TextStyle(fontSize: fs - 0.3, color: _ink),
+                      ),
+                  ],
+                  if (data.recalcLines.isNotEmpty) ...[
+                    pw.SizedBox(height: 2),
+                    for (final rl in data.recalcLines)
+                      pw.Text(
+                        '${rl['label']} ${rl['value']}'.trim(),
+                        style: pw.TextStyle(fontSize: fs - 0.5, color: _muted),
+                      ),
+                  ],
+                  if (hasDebt &&
+                      (data.debtBreakdown.isNotEmpty ||
+                          data.debtPeriodLabel.isNotEmpty)) ...[
+                    pw.SizedBox(height: compact ? 2.5 : 4),
+                    _buildDebtBreakdownPdf(
+                      data,
+                      fs: fs,
+                      maxItems: compact ? 5 : 10,
+                    ),
+                  ],
+                  if (hasPayment &&
+                      hasDebt &&
+                      data.balanceAfterPayment != null) ...[
+                    pw.SizedBox(height: 2.5),
+                    pw.Text(
+                      data.balanceAfterPayment!.label,
+                      style: pw.TextStyle(
+                        fontSize: fs - 0.2,
+                        fontWeight: pw.FontWeight.bold,
+                        color: _accentRed,
+                      ),
+                    ),
+                  ],
+                  if (data.penaltiesTotal >= 0.005)
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.only(top: 2),
+                      child: pw.Text(
+                        'Неустойки/пени (справочно): ${formatRub(data.penaltiesTotal)}',
+                        style: pw.TextStyle(fontSize: fs - 0.6, color: _muted),
+                      ),
+                    ),
+                ],
+              ),
             ),
+            if (hasDebt) ...[
+              pw.SizedBox(width: compact ? 5 : 8),
+              _qrSection(data, qrSize, fs - 0.8),
+            ],
           ],
+        ),
 
-          // ── 6. Линия подписи на подробных листах (Полный А4 / 1/2 А4 / 2 копии А4) ──
-          if (!compact) ...[
-            pw.SizedBox(height: fullPage ? 8 : 3),
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                pw.Text(
+        if (data.effectiveInfoQrs.isNotEmpty) ...[
+          pw.SizedBox(height: compact ? 2.5 : (fullPage ? 6 : 3.5)),
+          _infoQrStripPdf(
+            data,
+            qrSize: fullPage ? 60 : (fs * 4).clamp(compact ? 25.0 : 28.0, 56.0),
+            fs: fs - 1.5,
+            showHeading: fullPage,
+          ),
+        ],
+
+        if (!compact) ...[
+          pw.SizedBox(height: fullPage ? 8 : 3),
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Expanded(
+                child: pw.Text(
                   cashier.isNotEmpty
                       ? 'Кассир: ___________________ / $cashier /'
                       : 'Кассир: ___________________ / __________________ /',
                   style: pw.TextStyle(fontSize: fs - 0.8, color: _muted),
                 ),
-                pw.Text(
-                  'М.П.',
-                  style: pw.TextStyle(
-                    fontSize: fs - 0.8,
-                    fontWeight: pw.FontWeight.bold,
-                    color: _muted,
-                  ),
-                ),
-              ],
-            ),
-          ],
-
-          // ── 7. Подвал с полными банковскими реквизитами ──
-          if (bankLine.isNotEmpty) ...[
-            pw.SizedBox(height: compact ? 2 : 3.5),
-            pw.Container(
-              padding: const pw.EdgeInsets.only(top: 2.5),
-              decoration: const pw.BoxDecoration(
-                border: pw.Border(
-                  top: pw.BorderSide(color: _border, width: 0.4),
+              ),
+              pw.Text(
+                'М.П.',
+                style: pw.TextStyle(
+                  fontSize: fs - 0.8,
+                  fontWeight: pw.FontWeight.bold,
+                  color: _muted,
                 ),
               ),
-              child: pw.Text(
-                bankLine,
-                style: pw.TextStyle(fontSize: fs - 1.0, color: _muted),
-              ),
-            ),
-          ],
+            ],
+          ),
         ],
-      ),
+
+        if (bankLine.isNotEmpty) ...[
+          pw.SizedBox(height: compact ? 2 : 3.5),
+          pw.Container(
+            padding: const pw.EdgeInsets.only(top: 2.5),
+            decoration: const pw.BoxDecoration(
+              border: pw.Border(top: pw.BorderSide(color: _border, width: 0.4)),
+            ),
+            child: pw.Text(
+              bankLine,
+              style: pw.TextStyle(fontSize: fs - 1.0, color: _muted),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -1823,7 +1840,7 @@ class ReceiptPdfGenerator {
         else if (s.summary.isNotEmpty)
           '${s.label} · ${s.summary}',
     ];
-    final bank = _bankFooterLine(data.org);
+    final bank = receiptBankLine(data.org);
     return pw.Container(
       padding: const pw.EdgeInsets.all(3),
       decoration: pw.BoxDecoration(border: pw.Border.all(width: 0.5, color: _ink)),
@@ -1901,7 +1918,7 @@ class ReceiptPdfGenerator {
     final hasDebt = data.totalDebt >= 0.005;
     final ppd = data.effectivePaymentPeriodDisplay;
     final cashier = (data.cashierName ?? '').trim();
-    final bankLine = _bankFooterLine(data.org);
+    final bankLine = receiptBankLine(data.org);
 
     final sumStart = svcs.isNotEmpty
         ? svcs.fold<double>(0.0, (a, s) => a + s.debtStart)
@@ -3277,7 +3294,7 @@ class ReceiptPdfGenerator {
     if (items.isEmpty) return pw.SizedBox.shrink();
 
     final compactQr = qrSize <= 42.0;
-    final labelFs = fs.clamp(4.4, 8.0);
+    final labelFs = fs.clamp(4.4, thermal ? 8.0 : 11.0);
 
     return pw.Container(
       padding: pw.EdgeInsets.symmetric(

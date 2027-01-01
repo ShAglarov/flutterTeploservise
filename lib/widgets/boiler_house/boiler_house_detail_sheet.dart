@@ -285,6 +285,8 @@ class _BoilerHouseDetailSheetState
         ? ref.watch(boilerHouseEquipmentSummaryProvider(bh.id))
         : const AsyncValue<BoilerHouseEquipmentSummaryModel>.loading();
     final eqSummary = eqSummaryAsync.asData?.value;
+    // Паспорт и счётчик должны меняться вместе даже до обновления сводки.
+    final installed = bh.totalBoilersCount ?? eqSummary?.installedBoilerCount ?? 1;
     final liveOverview = canReadEquipment
         ? ref.watch(telemetryOverviewProvider.select((items) => items[bh.id]))
         : null;
@@ -544,7 +546,7 @@ class _BoilerHouseDetailSheetState
                             icon: Icons.local_fire_department_rounded,
                             color: AppTheme.orange(context),
                             label: 'Котлов',
-                            value: '${eqSummary?.boilersTotal ?? bh.totalBoilersCount ?? 1}',
+                            value: '$installed',
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -772,7 +774,7 @@ class _BoilerHouseDetailSheetState
                             icon: Icons.local_fire_department_rounded,
                             iconColor: AppTheme.orange(context),
                             label: 'Количество котлов',
-                            value: '${bh.totalBoilersCount ?? 1} шт.',
+                            value: '$installed шт.',
                           ),
                           for (final entry in extraEntries) ...[
                             _insetDivider(context),
@@ -1436,7 +1438,9 @@ class _BoilerHouseEquipmentCard extends StatelessWidget {
             color: const Color(0xFF0D9488),
             title: s == null
                 ? 'Котлы и оборудование'
-                : 'Котлы (${s.boilersTotal}) и группы (${s.groupsCount})',
+                : s.installedBoilerCount != s.boilersTotal
+                    ? 'Паспорта котлов (${s.boilersTotal}) и группы (${s.groupsCount})'
+                    : 'Котлы (${s.boilersTotal}) и группы (${s.groupsCount})',
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [

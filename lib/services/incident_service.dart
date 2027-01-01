@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/gis_pretrial_models.dart';
 import '../models/incident_models.dart';
@@ -88,18 +89,22 @@ class IncidentService {
     }
   }
 
-  /// [idempotencyKey] — OFFLINE: постоянный ключ отложенного создания.
-  /// Повтор с тем же ключом сервер не выполняет второй раз (см.
-  /// app/core/idempotency.py на бэкенде).
-  Future<IncidentResponse> createIncident(IncidentCreate incident, {String? idempotencyKey}) async {
+  static Map<String, dynamic> _creationBody(IncidentCreate incident) {
     // Omitted fields let the API apply its creation defaults. Explicit null
     // is invalid for these lists/booleans and strands older offline drafts.
     // Keep all other fields stable for the original idempotency key.
-    final body = incident.toJson()
+    return incident.toJson()
       ..removeWhere((key, value) => value == null && const {
         'status', 'affected_house_ids', 'affected_house_details',
         'is_temporary_repair', 'boiler_stopped',
       }.contains(key));
+  }
+
+  /// [idempotencyKey] — OFFLINE: постоянный ключ отложенного создания.
+  /// Повтор с тем же ключом сервер не выполняет второй раз (см.
+  /// app/core/idempotency.py на бэкенде).
+  Future<IncidentResponse> createIncident(IncidentCreate incident, {String? idempotencyKey}) async {
+    final body = _creationBody(incident);
     final response = await _dio.post(
       '/incidents/',
       data: body,
@@ -343,11 +348,18 @@ class IncidentService {
     return incident;
   }
 
-  Future<void> deleteIncident(int id, {String? idempotencyKey}) async {
+  Future<void> deleteIncident(
+    int id, {
+    String? idempotencyKey,
+    String? ifUnmodifiedSince,
+  }) async {
     try {
       await _dio.delete(
         '/incidents/$id',
-        options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+        options: offlineWriteOptions(
+          idempotencyKey: idempotencyKey,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
       );
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {
@@ -376,14 +388,21 @@ class IncidentService {
     return incidents;
   }
 
-  Future<List<IncidentResponse>> batchCreateIncidents(List<IncidentCreate> incidents) async {
+  /// Для явного повтора передайте ключ первой попытки и тот же порядок строк.
+  /// Без ключа каждый вызов начинает отдельную команду со своим ключом для Dio.
+  Future<List<IncidentResponse>> batchCreateIncidents(
+    List<IncidentCreate> incidents, {
+    String? idempotencyKey,
+  }) async {
     final response = await _dio.post(
       '/incidents/batch-create',
-      data: incidents.map((e) => e.toJson()).toList(),
+      data: incidents.map(_creationBody).toList(),
+      options: offlineWriteOptions(idempotencyKey: idempotencyKey ?? const Uuid().v4()),
     );
     final resultList = (response.data as List)
         .map((e) => IncidentResponse.fromJson(e))
         .toList();
+    _syncRepository.invalidateSnapshot('incident');
     _allIncidentsFlight.invalidate();
     await _syncRepository.upsertIncidents(resultList);
     return resultList;

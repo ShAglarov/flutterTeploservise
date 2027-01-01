@@ -314,6 +314,87 @@ List<Polyline> buildHeatingNetworkPolylines({
   ];
 }
 
+/// A cached marker may still be in the accessibility tree when a provider
+/// changes. Never hit-test its old point if it has moved or left this view.
+bool isCurrentMapNode(
+  NetworkNodeModel marker, {
+  required Iterable<NetworkNodeModel> liveNodes,
+  required int? filterBoilerHouseId,
+  required bool canReadNetwork,
+}) {
+  if (!canReadNetwork || marker.isDeleted || marker.localUuid.isEmpty) return false;
+  return liveNodes.any((node) =>
+      !node.isDeleted &&
+      node.localUuid == marker.localUuid &&
+      node.backendId == marker.backendId &&
+      node.nodeType == marker.nodeType &&
+      node.latLng == marker.latLng &&
+      node.boilerHouseId == marker.boilerHouseId &&
+      (filterBoilerHouseId == null ||
+          node.boilerHouseId == null ||
+          node.boilerHouseId == filterBoilerHouseId));
+}
+
+/// The Web markers pass clicks to the map individually. Editing suppresses
+/// marker actions so that an AT click cannot place or split a network object.
+class HeatingNetworkNodeLayer extends StatelessWidget {
+  const HeatingNetworkNodeLayer({
+    super.key,
+    required this.markers,
+    required this.selectionEnabled,
+    required this.web,
+  });
+
+  final List<Marker> markers;
+  final bool selectionEnabled;
+  final bool web;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        excluding: web && !selectionEnabled,
+        child: IgnorePointer(
+          ignoring: !web,
+          child: MarkerLayer(markers: markers, rotate: true),
+        ),
+      );
+}
+
+/// Semantics is outside IgnorePointer: a direct pointer still belongs to the
+/// map, while activation by name uses the same overlap picker at this node.
+class _MapNodeAction extends StatelessWidget {
+  const _MapNodeAction({
+    required this.node,
+    required this.canActivate,
+    required this.child,
+  });
+
+  final NetworkNodeModel node;
+  final bool Function(NetworkNodeModel) canActivate;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        container: true,
+        excludeSemantics: true,
+        button: true,
+        label: node.displayName,
+        hint: node.nodeType.title,
+        onTap: () {
+          if (!context.mounted || !canActivate(node)) return;
+          final camera = MapController.of(context).camera;
+          final point = camera.latLngToScreenPoint(node.latLng);
+          final relative = Offset(point.x, point.y);
+          final box = context.findRenderObject()! as RenderBox;
+          final global = box.localToGlobal(box.size.center(Offset.zero));
+          MapOptions.of(context).onTap?.call(
+                TapPosition(global, relative),
+                node.latLng,
+              );
+        },
+        child: IgnorePointer(child: child),
+      );
+}
+
 /// Строит компактные ГИС-маркеры узлов теплосети:
 /// - `heat_chamber` / `pavilion`: квадрат с подписью `ТК-14` (`zoom >= 13`, подпись `>= 15`);
 /// - `junction` (Стык): белый ромб с тёмной обводкой (`zoom >= 14`), визуально «разрубает» линию;
@@ -329,7 +410,7 @@ List<Marker> buildHeatingNetworkNodeMarkers({
   int? hoveredBoilerHouseId,
   Set<String> hoveredBoilerNodeUuids = const {},
   Set<int> emergencyNodeIds = const {},
-  void Function(NetworkNodeModel node)? onNodeTap,
+  bool Function(NetworkNodeModel node)? canActivateOnMap,
 }) {
   final markers = <Marker>[];
   final isDark = brightness == Brightness.dark;
@@ -420,15 +501,17 @@ List<Marker> buildHeatingNetworkNodeMarkers({
         width: showChamberLabel ? 88 : 32 * scale,
         height: showChamberLabel ? 44 : 32 * scale,
         alignment: Alignment.center,
-        child: Tooltip(
-          message: '${node.displayName} (${node.nodeType.title})',
-          waitDuration: const Duration(milliseconds: 350),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onNodeTap != null ? () => onNodeTap(node) : null,
-            child: Center(child: iconWidget),
-          ),
-        ),
+        child: canActivateOnMap == null
+            ? Tooltip(
+                message: '${node.displayName} (${node.nodeType.title})',
+                waitDuration: const Duration(milliseconds: 350),
+                child: Center(child: iconWidget),
+              )
+            : _MapNodeAction(
+                node: node,
+                canActivate: canActivateOnMap,
+                child: Center(child: iconWidget),
+              ),
       ),
     );
   }

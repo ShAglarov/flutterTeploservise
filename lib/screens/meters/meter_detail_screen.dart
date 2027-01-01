@@ -8,6 +8,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../database/offline_identity.dart';
 import '../../models/action_log_models.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
@@ -15,8 +16,11 @@ import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/offline_write.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../utils/server_recovery.dart';
 import '../../widgets/field_label_fit.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_form_sheet.dart';
@@ -34,25 +38,140 @@ class MeterDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
-    with RealtimeScreenMixin<MeterDetailScreen> {
+    with RealtimeScreenMixin<MeterDetailScreen>, ServerRecovery<MeterDetailScreen> {
   MeterModel? _meter;
   List<MeterValueModel> _values = const [];
   List<ActionLogEntry> _logs = const [];
   bool _loading = true;
   String? _error;
   bool _showInactiveValues = false;
+  bool? _pendingInactiveValues;
   int? _selectedResourceId;
   int _loadGeneration = 0;
+  bool _reading = false;
+
+  int _writeEpoch = 0;
+  bool _deleting = false;
+  DialogRoute<bool>? _confirmation;
+
+  Future<bool> _confirm(WidgetBuilder builder) async {
+    if (_confirmation != null || !recoveryAccess) return false;
+    final route = DialogRoute<bool>(context: context, builder: builder);
+    _confirmation = route;
+    try {
+      return await Navigator.of(context, rootNavigator: true).push(route) == true;
+    } finally {
+      _confirmation = null;
+    }
+  }
+
+  // Закрываем только своё окно, даже если поверх уже открыт другой маршрут.
+  void _dismissConfirmation() {
+    final route = _confirmation;
+    if (route == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (route.isActive) route.navigator?.removeRoute(route, false);
+    });
+  }
+
+  Future<bool> _confirmDestructive({
+    required String title,
+    required String message,
+    required String label,
+    required IconData icon,
+  }) => _confirm((ctx) => AlertDialog(
+    scrollable: true,
+    title: Row(children: [
+      IosSquircleIcon(icon: icon, color: AppTheme.red(ctx), size: 32),
+      const SizedBox(width: 12),
+      Expanded(child: Text(title)),
+    ]),
+    content: Text(message),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(ctx, false),
+        child: const Text('Отмена'),
+      ),
+      FilledButton(
+        style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+        onPressed: () => Navigator.pop(ctx, true),
+        child: Text(label),
+      ),
+    ],
+  ));
+
+  void _accessChanged() {
+    if (recoveryAccess) {
+      _load();
+      return;
+    }
+    ++_writeEpoch;
+    _dismissConfirmation();
+    ++_loadGeneration;
+    setState(() {
+      _meter = null;
+      _logs = const [];
+      _values = const [];
+      _pendingInactiveValues = null;
+      _selectedResourceId = null;
+      _showInactiveValues = false;
+      _loading = false;
+    });
+  }
+
+  bool _can(String permission) =>
+      recoveryAccess && ref.read(permissionStateProvider).hasPermission(permission);
+
+  bool _stillCurrent(MeterModel shown, int epoch) {
+    if (!_can(PermissionKey.meterWrite) || epoch != _writeEpoch) return false;
+    final current = _meter;
+    if (current == null || shown.id != current.id) return false;
+    if (shown.updatedAt != current.updatedAt ||
+        shown.createdAt != current.createdAt ||
+        shown.serialNumber != current.serialNumber ||
+        shown.status != current.status) {
+      _toast('Прибор изменился. Проверьте обновлённый паспорт.', isError: true);
+      return false;
+    }
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.meterRead),
+      refresh: () => _load(silent: true, recovery: true),
+    );
+    ref.listenManual(tenantSessionProvider, (_, _) => _accessChanged());
+    ref.listenManual(offlineIdentityProvider, (_, _) => _accessChanged());
+    ref.listenManual(permissionStateProvider, (before, rights) {
+      if (before?.hasPermission(PermissionKey.meterWrite) !=
+          rights.hasPermission(PermissionKey.meterWrite)) {
+        ++_writeEpoch;
+        if (!rights.hasPermission(PermissionKey.meterWrite)) _dismissConfirmation();
+      }
+      if (!rights.hasPermission(PermissionKey.actionLogRead)) _logs = const [];
+      if (before?.hasPermission(PermissionKey.meterRead) !=
+          rights.hasPermission(PermissionKey.meterRead)) {
+        _accessChanged();
+      }
+    });
     _load();
     subscribeRealtime(
-      const {'meter', 'meter_value'},
+      const {'meter', 'meter_value', 'account'},
       readsFromServer: true,
-      where: (e) => affectsMeter(e, widget.meterId),
+      where: (e) {
+        if (e.entityType != 'account') return affectsMeter(e, widget.meterId);
+        // Переименование ЛС приходит без события ПУ. В паспорте видны
+        // и дополнительные ЛС. При первом чтении состав ещё неизвестен.
+        final meter = _meter;
+        return meter == null
+            ? _loading
+            : meter.accounts.any((a) => e.affectsId(a.accountId));
+      },
       onEvents: (events) {
+        if (!recoveryAccess) return;
         // Изменения показаний могут прийти в одной пачке с удалением ПУ.
         final passport = events.where((e) => e.entityType == 'meter').lastOrNull;
         if (passport != null &&
@@ -61,7 +180,10 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
           _markDeleted();
           return;
         }
-        _load(silent: true);
+        _load(
+          silent: true,
+          accountsOnly: events.every((e) => e.entityType == 'account'),
+        );
       },
     );
   }
@@ -70,21 +192,26 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
   void didUpdateWidget(covariant MeterDetailScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.meterId == widget.meterId) return;
+    ++_writeEpoch;
+    _dismissConfirmation();
     _meter = null;
     _values = const [];
     _logs = const [];
     _selectedResourceId = null;
     _showInactiveValues = false;
+    _pendingInactiveValues = null;
     _load();
   }
 
   void _markDeleted() {
+    _dismissConfirmation();
     ++_loadGeneration;
     setState(() {
       _loading = false;
       _meter = null;
       _values = const [];
       _logs = const [];
+      _pendingInactiveValues = null;
       _error = 'Прибор удалён на другом устройстве';
     });
     final route = ModalRoute.of(context);
@@ -94,9 +221,24 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     }
   }
 
-  Future<void> _load({bool silent = false}) async {
+  Future<void> _load({
+    bool silent = false,
+    bool recovery = false,
+    bool accountsOnly = false,
+  }) async {
+    if (!recoveryAccess) return;
     final generation = ++_loadGeneration;
-    if (!silent) {
+    bool current() => recoveryAccess && generation == _loadGeneration && (!recovery || recoveryAllowed);
+    // Обновление по событию может опередить ответ на смену фильтра.
+    // Последний запрос подтверждает сразу и строки, и состояние кнопки.
+    final pending = _pendingInactiveValues;
+    final includeInactive = pending ?? _showInactiveValues;
+    final keepVisible = _meter != null && (silent || pending != null);
+    // Если новое событие обгоняет запрос показаний, доводим его до конца
+    // вместе с паспортом. Сама правка ЛС показания не затрагивает.
+    final reuseValues = accountsOnly && keepVisible && !_reading && pending == null;
+    _reading = true;
+    if (!keepVisible) {
       setState(() {
         _loading = true;
         _error = null;
@@ -106,42 +248,71 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       final svc = ref.read(meterServiceProvider);
       final results = await Future.wait([
         svc.getMeter(widget.meterId),
-        svc.listValues(
-          widget.meterId,
-          includeInactive: _showInactiveValues,
-          limit: 200,
-        ),
+        if (!reuseValues)
+          svc.listValues(
+            widget.meterId,
+            includeInactive: includeInactive,
+            limit: 200,
+          ),
       ], eagerError: true);
-      if (!mounted || generation != _loadGeneration) return;
+      if (!current()) return;
       final meter = results[0] as MeterModel;
-      final vals = results[1] as List<MeterValueModel>;
+      final vals = reuseValues ? _values : results[1] as List<MeterValueModel>;
       setState(() {
         _meter = meter;
         _values = vals;
+        _showInactiveValues = includeInactive;
+        _pendingInactiveValues = null;
         if (!meter.resources.any((resource) => resource.id == _selectedResourceId)) {
           _selectedResourceId = meter.primaryResource?.id;
         }
         _loading = false;
         _error = null;
       });
-      unawaited(_loadAudit(svc, generation));
+      if (_can(PermissionKey.actionLogRead)) {
+        unawaited(_loadAudit(svc, generation, recovery: recovery));
+      } else if (_logs.isNotEmpty) {
+        setState(() => _logs = const []);
+      }
     } catch (e) {
-      if (!mounted || generation != _loadGeneration) return;
+      if (!current()) return;
       if (e is DioException && e.response?.statusCode == 404 && _meter != null) {
         _markDeleted();
         return;
       }
-      if (silent && _meter != null) return;
+      final error = extractMeterError(e);
+      final denied = error.statusCode == 401 || error.statusCode == 403;
+      if (keepVisible && !denied) {
+        if (pending != null || _loading) {
+          setState(() {
+            _loading = false;
+            _pendingInactiveValues = null;
+          });
+        }
+        if (pending != null) {
+          _toast('Фильтр не изменён. ${error.message}', isError: true);
+        }
+        return;
+      }
       setState(() {
         _loading = false;
-        _error = extractMeterError(e).message;
+        _pendingInactiveValues = null;
+        if (denied) {
+          _dismissConfirmation();
+          _meter = null;
+          _values = const [];
+          _logs = const [];
+        }
+        _error = error.message;
       });
+    } finally {
+      if (generation == _loadGeneration) _reading = false;
     }
   }
 
   // Журнал может быть недоступен по правам. Паспорт и показания
   // отображаются независимо от времени ответа журнала.
-  Future<void> _loadAudit(MeterService service, int generation) async {
+  Future<void> _loadAudit(MeterService service, int generation, {bool recovery = false}) async {
     List<ActionLogEntry> logs;
     try {
       logs = await service.listMeterAuditLogs(widget.meterId, limit: 20);
@@ -149,12 +320,15 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       logs = const [];
     }
     if (!mounted || generation != _loadGeneration) return;
+    if (!_can(PermissionKey.actionLogRead) || (recovery && !recoveryAllowed)) {
+      return;
+    }
     if (_logs.isEmpty && logs.isEmpty) return;
     setState(() => _logs = logs);
   }
 
   void _toast(String msg, {bool isError = false}) {
-    if (!mounted) return;
+    if (!recoveryAccess) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(msg),
@@ -234,14 +408,14 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   Future<void> _onArchive() async {
     final m = _meter;
-    if (m == null) return;
+    if (m == null || !_can(PermissionKey.meterWrite)) return;
+    final epoch = _writeEpoch;
     DateTime archiveDate = DateTime.now();
     String reason = 'dismantled';
     final noteCtrl = TextEditingController();
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dlgCtx) => StatefulBuilder(
+    final confirmed = await _confirm(
+      (dlgCtx) => StatefulBuilder(
         builder: (dlgCtx, ss) {
           final theme = Theme.of(dlgCtx);
           final isDark = theme.brightness == Brightness.dark;
@@ -435,7 +609,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                                 lastDate:
                                     DateTime.now().add(const Duration(days: 31)),
                               );
-                              if (d != null) ss(() => archiveDate = d);
+                              if (d != null && dlgCtx.mounted) ss(() => archiveDate = d);
                             },
                             child: InputDecorator(
                               decoration: InputDecoration(
@@ -575,7 +749,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     );
     final note = noteCtrl.text;
     noteCtrl.dispose();
-    if (confirmed != true) return;
+    if (!confirmed || !_stillCurrent(m, epoch)) return;
 
     try {
       await ref.read(meterServiceProvider).archiveMeter(
@@ -593,7 +767,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   Future<void> _onRestore() async {
     final m = _meter;
-    if (m == null) return;
+    if (m == null || !_can(PermissionKey.meterWrite)) return;
     try {
       await ref.read(meterServiceProvider).restoreMeter(m.id);
       _toast('Прибор восстановлен из архива');
@@ -605,25 +779,47 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   Future<void> _onDelete() async {
     final m = _meter;
-    if (m == null) return;
-    final ok = await showIosConfirmDialog(
-      context,
-      title: 'Удалить прибор № ${m.serialNumber}?',
-      message:
-          'Удаление доступно только для приборов без номера ГИС и без истории показаний.',
-      confirmLabel: 'Удалить',
-      isDestructive: true,
-      icon: Icons.delete_outline_rounded,
-    );
-    if (!ok) return;
+    if (m == null || _deleting || !_can(PermissionKey.meterWrite)) return;
+    final epoch = _writeEpoch;
+    final version = deletionVersion(m.updatedAt ?? m.createdAt);
+    if (version == null) {
+      _toast('Не удалось проверить версию. Обновите паспорт.', isError: true);
+      return;
+    }
+    _deleting = true;
     try {
-      await ref.read(meterServiceProvider).deleteMeter(m.id);
-      if (mounted) {
-        _toast('Прибор учёта удалён');
+      final ok = await _confirmDestructive(
+        title: 'Удалить прибор № ${m.serialNumber}?',
+        message: 'Удаление доступно только для приборов без номера ГИС и без истории показаний.',
+        label: 'Удалить',
+        icon: Icons.delete_outline_rounded,
+      );
+      if (!ok || !_stillCurrent(m, epoch)) return;
+      await ref.read(meterServiceProvider).deleteMeter(m.id, ifUnmodifiedSince: version);
+      if (!mounted || !recoveryAccess || widget.meterId != m.id || _meter == null) return;
+      ++_loadGeneration;
+      setState(() {
+        _meter = null;
+        _values = const [];
+        _logs = const [];
+        _loading = false;
+        _error = 'Прибор учёта удалён';
+      });
+      final route = ModalRoute.of(context);
+      if (route != null && route.isCurrent && !route.isFirst) {
+        _toast(_error!);
         Navigator.of(context).pop(true);
       }
     } catch (e) {
-      _toast(extractMeterError(e).message, isError: true);
+      if (!recoveryAccess || widget.meterId != m.id) return;
+      if (mapDeletionConflict(e)) {
+        _toast('Прибор изменился. Проверьте обновлённый паспорт.', isError: true);
+        await _load(silent: true);
+      } else {
+        _toast(extractMeterError(e).message, isError: true);
+      }
+    } finally {
+      _deleting = false;
     }
   }
 
@@ -633,16 +829,19 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
         rawDate.isEmpty ? '' : MeterUiHelper.formatIsoDateRu(rawDate);
     final datePart =
         formattedDate.isNotEmpty && formattedDate != '—' ? ' от $formattedDate' : '';
-    final ok = await showIosConfirmDialog(
-      context,
+    final ok = await _confirmDestructive(
       title: 'Отменить показание?',
       message:
           'Показание ${val.formatValuesSummary()}$datePart будет помечено как отменённое, а расход следующего периода пересчитается.',
-      confirmLabel: 'Отменить показание',
-      isDestructive: true,
+      label: 'Отменить показание',
       icon: Icons.cancel_outlined,
     );
-    if (!ok) return;
+    if (!ok || !_can(PermissionKey.meterReadings) ||
+        !_values.any((value) => value.id == val.id &&
+            value.status == 'active' && value.readingType != 'base' &&
+            value.exportedToGisAt == null && value.updatedAt == val.updatedAt)) {
+      return;
+    }
     try {
       await ref.read(meterServiceProvider).cancelValue(val.id);
       _toast('Показание отменено');
@@ -662,6 +861,12 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (!recoveryAccess) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Приборы учёта')),
+        body: const Center(child: Text('Нет доступа к приборам учёта')),
+      );
+    }
     final perms = ref.watch(permissionStateProvider);
     final canWrite = perms.hasPermission(PermissionKey.meterWrite);
     final canReadings = perms.hasPermission(PermissionKey.meterReadings);
@@ -1510,10 +1715,12 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                     ),
                   ),
                   selected: _showInactiveValues,
-                  onSelected: (v) {
-                    setState(() => _showInactiveValues = v);
-                    _load();
-                  },
+                  onSelected: _pendingInactiveValues != null
+                      ? null
+                      : (v) {
+                          setState(() => _pendingInactiveValues = v);
+                          unawaited(_load(silent: true));
+                        },
                 ),
               ],
             ),

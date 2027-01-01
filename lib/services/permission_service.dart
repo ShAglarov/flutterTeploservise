@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrint, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'access_timings.dart';
 import 'background_process_gate.dart';
 import 'base_api_service.dart';
 import 'offline_auth_vault_service.dart';
@@ -145,6 +146,13 @@ typedef _CheckAttempt = ({_Session session, int gate, Object? denial});
 
 class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   Future<bool>? _inFlightLoad;
+  bool Function()? _savingAccepted;
+
+  /// Положительный ответ уже принят. При смене владельца, отказе или
+  /// изменении прав он не может быть основанием даже для новой проверки.
+  bool savingAccepted(Future<bool> check) =>
+      identical(_inFlightLoad, check) && _savingAccepted?.call() == true;
+  Completer<bool>? _expiry;
   _CheckAttempt? _loadingFor;
   Object? _denial;
   Future<void> _writes = Future.value();
@@ -233,18 +241,20 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   Future<void> _persist(PermissionSnapshot snapshot, {bool vault = true}) {
     final session = _session;
     final service = ref.read(permissionServiceProvider);
+    final write = ref.read(accessTimingsProvider).start(AccessStep.store);
     return _writes = _writes.then((_) async {
+      write.mark(AccessStep.previous);
       if (!_current(session)) return;
       await Future.wait([
-        service.saveToCache(snapshot),
+        service.saveToCache(snapshot).whenComplete(() => write.mark(AccessStep.settings)),
         if (vault)
           ref.read(offlineAuthVaultProvider).updatePermissions(
             snapshot,
             owner: session.owner,
             current: () => _current(session),
-          ),
+          ).whenComplete(() => write.mark(AccessStep.vault)),
       ]);
-    }).catchError((Object error) {
+    }).whenComplete(() => write.finish()).catchError((Object error) {
       _permLog('Ошибка записи прав: ${error.runtimeType}');
     });
   }
@@ -271,10 +281,17 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   Future<bool> verifyFromServer() {
     final gate = ref.read(backgroundProcessGateProvider);
     final attempt = (session: _session, gate: gate.generation, denial: _denial);
-    if (_loadingFor == attempt && _inFlightLoad != null) return _inFlightLoad!;
+    if (_loadingFor == attempt && _inFlightLoad != null && _expiry?.isCompleted != true) {
+      return _inFlightLoad!;
+    }
     _loadingFor = attempt;
-    final request = _doLoadFromServer(attempt).whenComplete(() {
-      if (_loadingFor != attempt) return;
+    final expiry = _expiry = Completer<bool>();
+    final request = Future.any<bool>([
+      _doLoadFromServer(attempt, expiry),
+      expiry.future,
+    ]).whenComplete(() {
+      if (!identical(_expiry, expiry)) return;
+      _expiry = null;
       _inFlightLoad = null;
       if (_current(attempt.session) && ref.read(permissionCheckProvider) == PermissionCheck.checking) {
         // Например, во время запроса пропала сеть. Не оставлять журнал
@@ -285,6 +302,18 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     _inFlightLoad = request;
     _check(PermissionCheck.checking);
     return request;
+  }
+
+  /// Присоединиться к текущему запросу без нового GET или отмены чужой проверки.
+  Future<bool>? pendingVerification() => _inFlightLoad;
+
+  /// Тайм-аут очереди завершает только ожидаемую ею проверку. После
+  /// смены сеанса, сети или отказа 403 уже может идти другая проверка.
+  void expireVerification(Future<bool> pending) {
+    final expiry = _expiry;
+    if (identical(_inFlightLoad, pending) && expiry != null && !expiry.isCompleted) {
+      expiry.complete(false);
+    }
   }
 
   /// HTTP, запущенный до получения изменения, мог ещё не видеть правку.
@@ -302,18 +331,22 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   bool _acceptVersion(int version, {bool delta = false}) =>
       version >= 0 && (version > state.version || (!delta && version == state.version));
 
-  Future<bool> _doLoadFromServer(_CheckAttempt attempt) async {
+  Future<bool> _doLoadFromServer(_CheckAttempt attempt, Completer<bool> expiry) async {
     final session = attempt.session;
     final updates = _updates;
-    bool current() => _current(session) && _loadingFor == attempt &&
+    bool current() => !expiry.isCompleted && identical(_expiry, expiry) &&
+        _current(session) && _loadingFor == attempt &&
         ref.read(tokenRefreshCoordinatorProvider).active &&
         (session.owner.user == null || session.owner.org == TenantService.currentOrganizationId) &&
         ref.read(backgroundProcessGateProvider).generation == attempt.gate;
     var confirmed = false;
+    final measure = ref.read(accessTimingsProvider).start(AccessStep.permissions);
     try {
       final service = ref.read(permissionServiceProvider);
       final snapshot = await service.loadFromServer();
+      measure.mark(AccessStep.request);
       await _cacheLoadFuture;
+      measure.mark(AccessStep.initialRead);
       if (!current()) return false;
       // Даже при той же версии HTTP, начатый до WS, мог ещё содержать
       // старую роль или отозванный ключ. Подтвердит только новая проверка.
@@ -321,7 +354,14 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
           (updates == _updates || snapshot.version > state.version)) {
         _publish(snapshot);
         final accepted = state;
-        await _persist(accepted);
+        bool saving() => current() && updates == _updates && identical(state, accepted);
+        _savingAccepted = saving;
+        try {
+          await _persist(accepted);
+          measure.mark(AccessStep.store);
+        } finally {
+          if (identical(_savingAccepted, saving)) _savingAccepted = null;
+        }
         confirmed = accepted.isLoaded && _current(session) && identical(state, accepted);
       } else {
         await _writes;
@@ -335,6 +375,8 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
       await _persist(state);
     } catch (e) {
       _permLog('NOTIFIER ERROR: ${e.runtimeType}');
+    } finally {
+      measure.finish();
     }
     if (!current()) return false;
     _check(confirmed ? PermissionCheck.confirmed : PermissionCheck.failed);
@@ -449,6 +491,7 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     _generation++;
     _denial = null;
     _loadingFor = null;
+    _expiry = null;
     _inFlightLoad = null;
     _cacheLoadFuture = null;
   }

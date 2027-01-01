@@ -34,7 +34,7 @@ Future<void> _open(
   try {
     expect(
       db.schemaVersion,
-      40,
+      41,
       reason:
           'При смене схемы проверить поддерживаемую версию до открытия копии.',
     );

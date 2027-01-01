@@ -37,7 +37,9 @@ class _QrDecisionScreenState extends ConsumerState<QrDecisionScreen>
   final _reason = TextEditingController();
   QrResolution? _data;
   String? _action, _direction, _warning;
-  bool _sending = false, _loading = false, _again = false, _checked = false;
+  bool _sending = false, _again = false, _checked = false;
+  Object? _optionsRequest;
+  bool get _loading => _optionsRequest != null;
   bool _uncertain = false;
   String? _result;
   int? _payment;
@@ -82,10 +84,11 @@ class _QrDecisionScreenState extends ConsumerState<QrDecisionScreen>
       _again = true;
       return;
     }
-    setState(() => _loading = true);
+    final request = Object();
+    setState(() => _optionsRequest = request);
     try {
       final next = await widget.api.options(widget.row);
-      if (!_valid) return;
+      if (_optionsRequest != request || !_valid) return;
       setState(() {
         final changed = _data != null && _data!.revision != next.revision;
         if (changed) {
@@ -105,17 +108,19 @@ class _QrDecisionScreenState extends ConsumerState<QrDecisionScreen>
         }
       });
     } catch (e) {
-      if (_valid) {
+      if (_optionsRequest == request && _valid) {
         setState(() {
           _warning = qrFailure(e);
           _checked = false;
         });
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
-      if (_again) {
-        _again = false;
-        await _refresh();
+      if (mounted && _optionsRequest == request) {
+        setState(() => _optionsRequest = null);
+        if (_again) {
+          _again = false;
+          await _refresh();
+        }
       }
     }
   }
@@ -187,7 +192,12 @@ class _QrDecisionScreenState extends ConsumerState<QrDecisionScreen>
     }
     ref.listen(isOfflineProvider, (_, nowOffline) {
       if (nowOffline) {
-        setState(() => _checked = false);
+        setState(() {
+          // Forget the old GET, but leave a pending decision untouched.
+          _optionsRequest = null;
+          _again = false;
+          _checked = false;
+        });
       } else {
         _refresh();
       }

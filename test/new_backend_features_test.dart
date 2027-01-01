@@ -24,6 +24,7 @@ import 'package:teploservice_flutter/screens/subsidies_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/widgets/house_document_upload_dialog.dart';
 
@@ -427,6 +428,7 @@ void main() {
       adapter.on('GET', '/api/v1/payment-documents/55/details', (_) {
         return const FakeReply(200, {
           'id': 55,
+          'created_at': '2026-03-01T04:05:06.112233Z',
           'account_id': 10,
           'account_number': '100-01',
           'fio': 'Тестов Тест',
@@ -465,9 +467,84 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(adapter.calls, contains('DELETE /api/v1/payment-documents/55'));
+      expect(adapter.requests.singleWhere((r) => r.method == 'DELETE').headers['If-Unmodified-Since'],
+          '2026-03-01T04:05:06.112233Z');
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(Duration.zero);
     });
+
+    for (final scenario in ['нет версии', 'обновление по WS', 'ответ 409']) {
+      testWidgets('Удаление ПД не затирает изменения, $scenario', (tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final adapter = FakeAdapter();
+        const original = '2026-03-01T04:05:06.112233+03:00';
+        const updated = '2026-03-01T04:05:06.112234+03:00';
+        var reads = 0;
+        adapter.on('GET', '/api/v1/payment-documents/55/details', (_) {
+          reads++;
+          return FakeReply(200, {
+            'id': 55,
+            'account_id': 10,
+            'period_date': '2026-03-01',
+            if (reads > 1 || scenario != 'нет версии') 'updated_at': reads > 1 ? updated : original,
+            'services': [],
+            'totals': {'debt_start': 0, 'charged': 100, 'paid': 0, 'recalc': 0, 'debt_end': 100},
+            'period_history': [],
+            'ledger': [],
+          });
+        });
+        adapter.on('DELETE', '/api/v1/payment-documents/55', (_) =>
+            const FakeReply(409, {'detail': {'code': 'conflict', 'updated_at': updated}}));
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            dioProvider.overrideWithValue(fakeDio(adapter)),
+            isOfflineProvider.overrideWithValue(false),
+            permissionStateProvider.overrideWith(
+              () => _FixedPermissionNotifier(const PermissionSnapshot(
+                isLoaded: true,
+                permissions: {PermissionKey.accountRead: true, PermissionKey.accountDelete: true},
+              )),
+            ),
+          ],
+          child: const MaterialApp(home: CashierDetailScreen(docId: 55)),
+        ));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.delete_outline_rounded));
+        await tester.pumpAndSettle();
+        if (scenario != 'нет версии') {
+          expect(find.text('Удалить платёжный документ?'), findsOneWidget);
+          if (scenario == 'обновление по WS') {
+            final scope = ProviderScope.containerOf(
+              tester.element(find.byType(CashierDetailScreen)), listen: false,
+            );
+            scope.read(realtimeEventBusProvider).publish(RealtimeDomainEvent.fromActionMap({
+              'entity_type': 'payment_document',
+              'entity_id': '55',
+              'action_type': 'reload',
+            }));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 350));
+            await tester.pumpAndSettle();
+            expect(reads, greaterThan(1));
+          }
+          await tester.tap(find.text('Удалить'));
+          await tester.pumpAndSettle();
+        }
+        final deletes = adapter.requests.where((r) => r.method == 'DELETE');
+        if (scenario == 'ответ 409') {
+          expect(deletes.single.headers['If-Unmodified-Since'], original);
+        } else {
+          expect(deletes, isEmpty);
+        }
+        expect(reads, greaterThan(1));
+        expect(find.byType(CashierDetailScreen), findsOneWidget);
+        expect(find.textContaining('Документ не удалён.'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      });
+    }
 
     testWidgets('ReportsScreen: оборотная ведомость использует серверный GET /reports/turnover', (tester) async {
       final adapter = FakeAdapter();

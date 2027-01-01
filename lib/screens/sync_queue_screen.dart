@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../widgets/incident_queue_preview.dart';
@@ -11,12 +13,15 @@ import '../services/incident_service.dart';
 import '../services/offline_cache_service.dart';
 import '../services/offline_tile_warmer.dart';
 import '../services/outbox_sync_service.dart';
+import '../services/queue_authorization.dart';
 import '../services/sync_worker.dart';
 import '../services/reconnect_sync.dart';
+import '../utils/app_logger.dart';
 import '../utils/app_theme.dart';
 import '../utils/money_format.dart';
 import '../widgets/cashier_outbox_dialog.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/access_timing_tile.dart';
 import '../widgets/pending_conflict_dialog.dart';
 
 export '../widgets/cashier_outbox_dialog.dart' show discardConfirmedOutboxItem;
@@ -120,11 +125,92 @@ Widget _syncSectionHeader(BuildContext context, String text) {
 }
 
 /// OFFLINE (фаза 4.2): очередь синхронизации и данные для работы без сети.
-class SyncQueueScreen extends ConsumerWidget {
+class SyncQueueScreen extends ConsumerStatefulWidget {
   const SyncQueueScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SyncQueueScreen> createState() => _SyncQueueScreenState();
+}
+
+class _SyncQueueScreenState extends ConsumerState<SyncQueueScreen> {
+  Object? _manualRequest;
+  Timer? _noticeTimer;
+  String? _notice;
+
+  void _resetManual() {
+    _noticeTimer?.cancel();
+    _manualRequest = null;
+    _notice = null;
+  }
+
+  @override
+  void dispose() {
+    _resetManual();
+    super.dispose();
+  }
+
+  Future<void> _syncAllNow() async {
+    if (!mounted || _manualRequest != null || ref.read(isOfflineProvider)) return;
+    final actor = ref.read(outboxActorScopeProvider);
+    final access = ref.read(queueAuthorizationProvider);
+    final request = Object();
+    bool current() {
+      if (!mounted || _manualRequest != request || ref.read(isOfflineProvider) ||
+          !identical(access, ref.read(queueAuthorizationProvider))) {
+        return false;
+      }
+      final scope = ref.read(outboxActorScopeProvider);
+      return scope.userId == actor.userId && scope.organizationId == actor.organizationId;
+    }
+
+    setState(() {
+      _manualRequest = request;
+      _notice = 'Проверяем профиль и права…';
+    });
+    String? result;
+    try {
+      // Общая проверка до ожидания whenIdle. При тайм-ауте не запускаем
+      // ещё одну проверку по очереди для каждой из двух служб.
+      if (!await access.authorize() || !current() || !access.canSend) {
+        result = 'Не удалось подтвердить профиль или права. Повторите отправку.';
+        return;
+      }
+      setState(() => _notice = 'Ждём подтверждения сервера…');
+      // Задержка ответа на уже отправленный платёж не повод прерывать
+      // запрос, менять его статус или начинать параллельный повтор.
+      _noticeTimer = Timer(const Duration(seconds: 12), () {
+        if (current()) {
+          setState(() => _notice = 'Сервер пока не ответил. Не создавайте операцию повторно.');
+        }
+      });
+      await syncAfterReconnect(
+        worker: ref.read(syncWorkerProvider),
+        sender: ref.read(outboxSyncServiceProvider),
+        isCurrent: () => current() && access.canSend,
+      );
+    } catch (error) {
+      logDebug('Ручная отправка отложена: ${error.runtimeType}');
+      result = 'Не удалось проверить отправку. Проверьте очередь и связь с сервером.';
+    } finally {
+      if (mounted && _manualRequest == request) {
+        final message = current() ? result : null;
+        setState(() {
+          _resetManual();
+          _notice = message;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(queueAuthorizationProvider, (_, _) => _resetManual());
+    ref.listen(isOfflineProvider, (_, _) => _resetManual());
+    ref.listen(syncQueueSummaryProvider, (_, next) {
+      if (_manualRequest == null && !next.loading && !next.hasError && next.counts.isEmpty) {
+        _notice = null;
+      }
+    });
     final changesAsync = ref.watch(_unsyncedChangesProvider);
     final outboxItems = ref.watch(outboxActiveItemsProvider).asData?.value ?? const <OfflineOutboxDb>[];
     final summary = ref.watch(syncQueueSummaryProvider);
@@ -134,19 +220,6 @@ class SyncQueueScreen extends ConsumerWidget {
     final isOffline = ref.watch(isOfflineProvider);
     final syncing = ref.watch(syncActivityProvider).value?.isSyncing == true ||
         ref.watch(outboxSyncActivityProvider).value?.isSyncing == true;
-
-    Future<void> syncAllNow() async {
-      final actor = ref.read(outboxActorScopeProvider);
-      await syncAfterReconnect(
-        worker: ref.read(syncWorkerProvider),
-        sender: ref.read(outboxSyncServiceProvider),
-        isCurrent: () {
-          if (!context.mounted || ref.read(isOfflineProvider)) return false;
-          final current = ref.read(outboxActorScopeProvider);
-          return current.userId == actor.userId && current.organizationId == actor.organizationId;
-        },
-      );
-    }
 
     final changes = changesAsync.asData?.value ?? const <PendingChangeDb>[];
     final pendingConflicts =
@@ -195,7 +268,7 @@ class SyncQueueScreen extends ConsumerWidget {
                       organizationId: scope.organizationId,
                       userId: scope.userId,
                     );
-                await syncAllNow();
+                await _syncAllNow();
                 final skipped =
                     legacyRes.skippedConflicts + outboxRes.skippedConflicts;
                 final retried = legacyRes.retried + outboxRes.retried;
@@ -227,9 +300,11 @@ class SyncQueueScreen extends ConsumerWidget {
                 loading: loading,
                 hasError: hasError,
                 isOffline: isOffline,
-                syncing: syncing,
-                onSyncNow: syncAllNow,
+                syncing: syncing || _manualRequest != null,
+                notice: _notice,
+                onSyncNow: _syncAllNow,
               ),
+              const AccessTimingTile(),
               const SizedBox(height: 18),
               if (ref.watch(canReadOfflineProvider)) ...[
                 _syncSectionHeader(context, 'Данные для работы без сети'),
@@ -434,6 +509,7 @@ class _StatusCard extends ConsumerWidget {
   final bool hasError;
   final bool isOffline;
   final bool syncing;
+  final String? notice;
   final VoidCallback onSyncNow;
 
   const _StatusCard({
@@ -442,6 +518,7 @@ class _StatusCard extends ConsumerWidget {
     required this.hasError,
     required this.isOffline,
     required this.syncing,
+    required this.notice,
     required this.onSyncNow,
   });
 
@@ -488,7 +565,7 @@ class _StatusCard extends ConsumerWidget {
         ? 'Нет связи с сервером — правки сохранены на устройстве'
         : (counts.isEmpty
             ? 'Нет ожидающих отправки правок, платежей и сообщений'
-            : 'Нажмите синхронизацию для немедленной отправки');
+            : notice ?? 'Нажмите синхронизацию для немедленной отправки');
 
     final syncButton = syncing
         ? const SizedBox(

@@ -21,6 +21,9 @@ class SettingsEntry {
   /// (синхронизацию, экспорт или удаление) по совпадению текста.
   final Widget? page;
 
+  /// Для встроенной страницы, с которой открываются именованные маршруты.
+  final RouteSettings? pageSettings;
+
   /// Именованные маршруты проходят те же проверки сеанса и прав, что и в меню.
   final String? routeName;
 
@@ -34,7 +37,7 @@ class SettingsEntry {
     }
     return (context) => Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => destination),
+      MaterialPageRoute(settings: pageSettings, builder: (_) => destination),
     );
   }
 
@@ -71,6 +74,7 @@ class SettingsEntry {
     required this.iconColor,
     this.keywords = const [],
     this.page,
+    this.pageSettings,
     this.routeName,
     this.onTap,
     this.customBuilder,
@@ -81,7 +85,8 @@ class SettingsEntry {
     this.badgeIsError = false,
     this.searchOnly = false,
     this.quickSearch = false,
-  }) : assert(page == null || routeName == null);
+  }) : assert(page == null || routeName == null),
+       assert(pageSettings == null || page != null);
 
   bool get isInlineWidget => customBuilder != null;
 }

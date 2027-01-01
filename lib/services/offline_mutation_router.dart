@@ -39,6 +39,13 @@ const _billingCollections = {
 bool isBillingCreationMutation(String operationType, String method) =>
     method == 'POST' && _billingCollections.any((name) => operationType == 'mutation:$name');
 
+/// ЛС имеет свою очередь PendingChanges, удаление ПД требует ответа
+/// сервера. Не превращать ни одну из этих команд в общую CRUD-мутацию.
+final _recordDelete = RegExp(r'^/(accounts|payment-documents)/[1-9][0-9]*/?$');
+
+String? recordDeleteCollection(String method, String path) =>
+    method == 'DELETE' ? _recordDelete.firstMatch(path)?.group(1) : null;
+
 /// Only routes with a known RBAC policy, replay contract and response are
 /// eligible. Authentication, previews, mass billing and external sends stay
 /// server-side. Cashier, map and incident forms have their own durable queues.
@@ -566,6 +573,25 @@ class OfflineMutationInterceptor extends Interceptor {
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
+    if (recordDeleteCollection(options.method, options.path) != null) {
+      if (permissionsLoaded?.call() == false || !hasPermission(PermissionKey.accountDelete)) {
+        return handler.reject(_denied(options, 'Нет права на удаление записи.'));
+      }
+      final version = deletionVersion(options.headers['If-Unmodified-Since']);
+      if (version == null) {
+        return handler.reject(DioException(
+          requestOptions: options,
+          type: DioExceptionType.badResponse,
+          response: Response(
+            requestOptions: options,
+            statusCode: 409,
+            data: const {'detail': 'Обновите запись и подтвердите удаление заново.'},
+          ),
+        ));
+      }
+      options.headers['If-Unmodified-Since'] = version;
+      return handler.next(options);
+    }
     if (options.method == 'GET' &&
         options.responseType == ResponseType.bytes &&
         options.path.startsWith('/') &&

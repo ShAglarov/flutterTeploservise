@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind, SemanticsAction;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -64,8 +66,17 @@ class _Fixture {
   Iterable<RequestOptions> get writes => requests.where(
     (r) => r.method == 'POST' && !r.path.endsWith('preview-operation'),
   );
+  Map<String, dynamic>? paymentReply;
+  int successes = 0;
+  int reloads = 0;
+  Map<String, dynamic>? details;
   bool cap = false;
   bool pending = false;
+  Completer<void>? detailsGate;
+  bool canApply = true;
+  bool periodChip = false;
+  bool waitForPreview = false;
+  late final previewReady = Completer<void>();
   bool timeout = false;
   late final complete = Completer<void>();
   late final opened = <String?>[];
@@ -89,6 +100,12 @@ class _Fixture {
           final isWrite =
               options.method == 'POST' &&
               !options.path.endsWith('preview-operation');
+          if (waitForPreview && options.path.endsWith('preview-operation')) {
+            await previewReady.future;
+          }
+          if (options.path.endsWith('/details') && detailsGate != null) {
+            await detailsGate!.future;
+          }
           if (isWrite && pending) await complete.future;
           if (isWrite && timeout) {
             handler.reject(
@@ -100,16 +117,21 @@ class _Fixture {
             return;
           }
           final data = switch (options.path) {
-            '/payment-documents/77/details' => _details(77),
+            '/payment-documents/77/details' => details ?? _details(77),
             '/payment-documents/77/operations' => {'operations': []},
             '/import/xls-details/177' => [],
             '/payment-documents/77/preview-operation' => {
               'doc_id': 77,
               'operation': options.data['operation'],
-              'can_apply': true,
+              'can_apply': canApply,
+              if (periodChip)
+                'covered_periods': [
+                  {'kind': 'period', 'period_date': '2026-09-01', 'debt_before': 50.35},
+                ],
               'totals_diff': {'new_debt_end': 0},
             },
-            '/payment-documents/77/pay-auto' => {
+            '/payment-documents/77/pay' => paymentReply ?? {},
+            '/payment-documents/77/pay-auto' => paymentReply ?? {
               'status': 'ok',
               'tx_group_id': 'ТХ-77',
               if (cap) ...{'total_paid': 150.35, 'capped_excess': 49.65},
@@ -131,7 +153,8 @@ class _Fixture {
           canUpdate: true,
           inBottomSheet: sheet,
           initialPaySubMode: mode,
-          onOperationSuccess: () {},
+          onOperationSuccess: () => successes++,
+          onConflictReload: () => reloads++,
           onOpenReceipt: ({txGroupId, operationId}) => opened.add(txGroupId),
         ),
       ),
@@ -208,6 +231,256 @@ Future<void> _amount(WidgetTester tester, String value, {int field = 0}) async {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  testWidgets('ПД. AX получает остаток по услуге до перехода к примечанию', (t) async {
+    f.details = {
+      ..._details(77),
+      'services': [
+        {'key': 'heating', 'label': 'Отопление', 'charged': 1.67, 'debt_end': 1.67},
+      ],
+      'totals': {'charged': 1.67, 'debt_end': 1.67},
+      'debt_breakdown': [
+        {'kind': 'period', 'period_date': '2026-09-01', 'amount': 1.67},
+      ],
+    };
+    await f.open(t, full: true, width: 951);
+    t.view.physicalSize = const Size(951, 839);
+    await t.pumpAndSettle();
+    await _tap(t, _key('cashier_service_row_heating'));
+    final amount = _key('cashier_service_amount_field');
+    final chip = find.textContaining('Закрыть долг по услуге');
+    await t.ensureVisible(amount);
+    await t.enterText(amount, '1,00');
+    await t.pump(const Duration(milliseconds: 310));
+    await t.pumpAndSettle();
+    final mouse = defaultTargetPlatform == TargetPlatform.macOS;
+    final press = await t.startGesture(
+      t.getCenter(chip),
+      kind: mouse ? PointerDeviceKind.mouse : PointerDeviceKind.touch,
+    );
+    await t.pump();
+    await press.up();
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(amount).controller!.text, '1.67');
+    expect(f.previews.last.data['amount'], 1.67);
+    if (kIsWeb || !mouse) {
+      expect(t.testTextInput.editingState?['text'], '1.67');
+      expect(t.testTextInput.editingState?['selectionExtent'], 4);
+    }
+    final note = _key('cashier_note_field');
+    await _tap(t, note);
+    final input = find.descendant(of: note, matching: find.byType(EditableText));
+    expect(t.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+    expect(t.widget<TextField>(amount).controller!.text, '1.67');
+    if (kIsWeb && mouse) {
+      // The amount may already have lost focus when the preset is clicked.
+      await t.enterText(amount, '1,00');
+      await _tap(t, note);
+      await _tap(t, chip);
+      expect(t.testTextInput.editingState?['text'], '1.67');
+      await _tap(t, note);
+      expect(t.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+    }
+    expect(f.writes, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.macOS, TargetPlatform.iOS}));
+
+  for (final bottom in [false, true]) {
+    testWidgets('ПД. Выбор остатка не сдвигает примечание во время расчёта, низ=$bottom', (t) async {
+      f.periodChip = true;
+      await f.open(t, full: true, width: 951);
+      t.view.physicalSize = const Size(951, 839);
+      await t.pumpAndSettle();
+      await _tap(t, _key('cashier_service_row_heating'));
+      final amount = _key('cashier_service_amount_field');
+      final button = _key('cashier_sheet_submit_btn');
+      final note = _key('cashier_note_field');
+      await t.ensureVisible(amount);
+      await t.enterText(amount, '50,74');
+      await t.pump(const Duration(milliseconds: 310));
+      await t.pumpAndSettle();
+      if (bottom) await t.ensureVisible(button);
+      await t.pumpAndSettle();
+      final target = t.getCenter(note);
+      f.waitForPreview = true;
+      await t.tap(find.textContaining('Закрыть долг по услуге'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 80));
+      expect(t.widget<FilledButton>(button).onPressed, isNull);
+      expect(t.getRect(note).contains(target), isTrue);
+      await t.tapAt(target);
+      await t.pump();
+      expect(find.byType(DatePickerDialog), findsNothing);
+      final input = find.descendant(of: note, matching: find.byType(EditableText));
+      expect(t.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+      f.previewReady.complete();
+      await t.pumpAndSettle();
+      expect(f.writes, isEmpty);
+      expect(t.widget<FilledButton>(button).onPressed, isNotNull);
+      await t.enterText(note, 'За отопление');
+      await _tap(t, button);
+      expect(f.writes.single.data['paid_heating'], 50.35);
+      expect(f.writes.single.data['note'], 'За отопление');
+    });
+  }
+
+  for (final allowed in [true, false]) {
+    testWidgets('ПД. Старое подтверждение после сверки, оплата разрешена=$allowed', (t) async {
+      await f.open(t, full: true, width: 950);
+      await _tap(t, _key('cashier_service_row_heating'));
+      final amount = _key('cashier_service_amount_field');
+      final button = _key('cashier_sheet_submit_btn');
+      await t.enterText(amount, '7,57');
+      await t.enterText(_key('cashier_note_field'), 'Учебный платёж');
+      await t.pump(const Duration(milliseconds: 310));
+      await t.pumpAndSettle();
+      await t.ensureVisible(button);
+      await t.pumpAndSettle();
+      VoidCallback? current() => t.widget<FilledButton>(button).onPressed;
+      final stale = current()!;
+      final previous = t.getSemantics(button);
+      final previousId = previous.id;
+      final owner = previous.owner!;
+      final gate = f.detailsGate = Completer<void>();
+      f.canApply = allowed;
+      f.bus.publish(RealtimeDomainEvent.fromActionMap({
+        'entity_type': 'payment_document',
+        'entity_id': 77,
+        'action_type': 'reload',
+        'changes': {'point_reload': true},
+        'affected_ids': [77],
+      }));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(current(), isNull);
+      stale();
+      expect(f.writes, isEmpty);
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(current() != null, allowed);
+      stale();
+      await t.pumpAndSettle();
+      expect(f.writes, isEmpty);
+      owner.performAction(previousId, SemanticsAction.tap);
+      await t.pumpAndSettle();
+      expect(f.writes, isEmpty);
+      if (allowed) {
+        await _tap(t, button);
+        expect(f.writes.single.data['paid_heating'], 7.57);
+        expect(f.writes.single.data['note'], 'Учебный платёж');
+      }
+    });
+  }
+
+  for (final mode in CashierPaySubMode.values) {
+    for (final (status, review, message) in [
+      ('cancelled', false, 'Оплата отменена'),
+      ('refunded', false, 'Деньги уже возвращены'),
+      ('posted', true, 'Нужна ручная сверка'),
+    ]) {
+      testWidgets(
+        'Повтор оплаты ${mode.name} · $status, сверка $review не предлагает чек',
+        (tester) async {
+          // Кэш Idempotency-Key может вернуть обновлённый статус без replayed.
+          f.paymentReply = {
+            'finance_status': status,
+            'needs_review': review,
+            'tx_group_id': 'ТХ-77',
+            'operation_id': 12,
+            'total_paid': 10.01,
+            if (mode != CashierPaySubMode.smart) 'replayed': true,
+          };
+          final sheet = mode != CashierPaySubMode.manual;
+          await f.open(tester, width: sheet ? 375 : 1000, sheet: sheet, mode: mode);
+          await _amount(tester, '10,01');
+          await _tap(tester, _key('cashier_sheet_submit_btn'));
+          expect(
+            f.writes.single.path,
+            mode == CashierPaySubMode.smart
+                ? '/payment-documents/77/pay-auto'
+                : '/payment-documents/77/pay',
+          );
+          expect(find.textContaining('принята'), findsNothing);
+          expect(find.textContaining(message), findsOneWidget);
+          expect(tester.widget<SnackBar>(find.byType(SnackBar)).action, isNull);
+          expect(f.opened, isEmpty);
+          expect(f.successes, 0);
+          expect(f.reloads, 1);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
+  testWidgets('Повтор действующей оплаты ведёт к существующему чеку', (
+    tester,
+  ) async {
+    f.paymentReply = {
+      'tx_group_id': 'ТХ-77',
+      'operation_id': 12,
+      'total_paid': 10.01,
+      'finance_status': 'posted',
+      'needs_review': false,
+      'replayed': true,
+    };
+    await f.open(tester, sheet: true);
+    await _amount(tester, '10,01');
+    await _tap(tester, _key('cashier_sheet_submit_btn'));
+    expect(find.textContaining('уже учтена'), findsOneWidget);
+    expect(find.textContaining('принята'), findsNothing);
+    expect(f.opened, isEmpty);
+    await _tap(tester, find.text('Чек'));
+    expect(f.opened, ['ТХ-77']);
+    expect(f.writes, hasLength(1));
+  });
+
+  testWidgets('Пока считается новый остаток, запоздалый клик и Ctrl+Enter не проводят платёж',
+      (tester) async {
+    f.waitForPreview = true;
+    await f.open(tester, width: 950);
+    final submit = _key('cashier_sheet_submit_btn');
+    final amount = _key('cashier_smart_amount_field');
+    final note = _key('cashier_note_field');
+    final staleSubmit = tester.widget<FilledButton>(submit).onPressed!;
+    await tester.enterText(amount, '82,61');
+    await tester.pump();
+    staleSubmit();
+    await tester.pump(const Duration(milliseconds: 310));
+    expect(f.writes, isEmpty);
+    expect(f.previews, hasLength(1));
+    await tester.enterText(note, 'учебная оплата');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(f.writes, isEmpty);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    f.previewReady.complete();
+    await tester.pumpAndSettle();
+    expect(f.writes, isEmpty);
+    await _tap(tester, submit);
+    expect(f.writes.single.data['note'], 'учебная оплата');
+    expect(f.writes.single.data['total_amount'], 82.61);
+  });
+
+  for (final width in [950.0, 1280.0]) {
+    testWidgets('Сообщение с чеком живёт только в своём документе, ширина $width', (tester) async {
+      await f.open(tester, width: width, full: true);
+      if (width < 960) await _tap(tester, find.text('Принять оплату'));
+      await _amount(tester, '82,61');
+      await _tap(tester, _key('cashier_sheet_submit_btn'));
+      expect(f.writes.single.data['total_amount'], 82.61);
+      final snack = find.byType(SnackBar);
+      expect(snack, findsOneWidget);
+      final nav = tester.state<NavigatorState>(find.byType(Navigator));
+      unawaited(nav.pushReplacement<void, void>(MaterialPageRoute(
+        builder: (_) => const Scaffold(body: Text('Следующий документ')),
+      )));
+      await tester.pumpAndSettle();
+      expect(find.text('Следующий документ'), findsOneWidget);
+      expect(snack, findsNothing);
+    });
+  }
+
   testWidgets('Ctrl+Enter в кассе использует валидацию и защиту от повторов', (tester) async {
     Future<void> submit() async {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);

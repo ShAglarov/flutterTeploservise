@@ -8,6 +8,7 @@ import 'server_reachability_service.dart';
 import '../database/offline_identity.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/user_presence_provider.dart';
+import 'access_timings.dart';
 import 'auth_service.dart';
 import 'base_api_service.dart';
 import 'offline_auth_vault_service.dart';
@@ -325,14 +326,18 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
     });
     return withFunction(cachedProfile, cached: true);
   }
+  final measure = ref.read(accessTimingsProvider).start(AccessStep.profile);
   try {
     final response = await authService.getCurrentUser();
+    measure.mark(AccessStep.request);
     if (!current() || (identity.user != null && !matches(response))) {
       throw StateError('Профиль не принадлежит текущей сессии');
     }
     final user = await withFunction(response);
+    measure.mark(AccessStep.function);
     if (!current()) throw StateError('Сессия изменилась');
     await UserCacheService.saveUser(user);
+    measure.mark(AccessStep.cache);
     if (!current()) throw StateError('Сессия изменилась');
     // Обновляем профиль (вкл. can_edit_offline) в OfflineAuthVault для офлайн-входа.
     final vault = ref.read(offlineAuthVaultProvider);
@@ -342,10 +347,12 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
         current() && ref.read(currentOrganizationFunctionProvider).apiValue == user.organizationFunction) {
       ref.read(organizationFunctionSaveFailedProvider.notifier).update(true);
     }
+    measure.mark(AccessStep.vault);
     // Офлайн-кэш другого пользователя этого устройства — удалить.
     if (!current()) throw StateError('Сессия изменилась');
     await ref.read(offlineCacheStoreProvider).ensureOwner(user.id);
     if (!current()) throw StateError('Сессия изменилась');
+    measure.mark(AccessStep.owner);
     source.remote = user;
     return user;
   } catch (e) {
@@ -356,6 +363,8 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
       }
     }
     rethrow;
+  } finally {
+    measure.finish();
   }
 });
 

@@ -1046,14 +1046,15 @@ class IncidentEquipmentUnitImpact {
   }
 
   bool matchesUnit(BoilerEquipmentUnitModel u) {
-    if (equipmentUnitId != null && u.id != null && equipmentUnitId == u.id) {
-      return true;
+    // Номер может быть использован повторно. Нельзя связывать старый
+    // инцидент с другим паспортом, если в записи есть ID или UUID.
+    if ((equipmentUnitId ?? 0) > 0 && (u.id ?? 0) > 0) {
+      return equipmentUnitId == u.id;
     }
-    if (equipmentUnitLocalUuid != null &&
-        equipmentUnitLocalUuid!.isNotEmpty &&
-        equipmentUnitLocalUuid == u.localUuid) {
-      return true;
+    if (equipmentUnitLocalUuid?.isNotEmpty == true) {
+      return equipmentUnitLocalUuid == u.localUuid;
     }
+    if ((equipmentUnitId ?? 0) > 0) return false;
     if (unitType == 'boiler' &&
         u.isBoiler &&
         boilerNumber != null &&
@@ -1420,6 +1421,31 @@ class BoilerHouseEquipmentSummaryModel {
 
   List<BoilerEquipmentUnitModel> get boilers =>
       units.where((u) => u.isBoiler).toList();
+
+  /// Общее число паспортов включает также выведенные из эксплуатации.
+  /// Резерв, ремонт и временная авария не уменьшают состав котельной.
+  int get installedBoilerCount {
+    if (boilersTotal <= 0) return 0;
+    final retired = boilersByStatus['decommissioned'] ?? 0;
+    return boilersTotal - retired.clamp(0, boilersTotal).toInt();
+  }
+
+  /// Число агрегатов не задаёт их номера. Неоднозначные паспорта нельзя
+  /// предлагать как один котёл с произвольно выбранным идентификатором.
+  List<BoilerEquipmentUnitModel> incidentBoilers(int houseId) {
+    if (houseId <= 0 || boilerHouseId != houseId) return const [];
+    final byNumber = <int, BoilerEquipmentUnitModel?>{};
+    for (final unit in boilers) {
+      final number = unit.boilerNumber;
+      if (unit.boilerHouseId != houseId || unit.status == 'decommissioned' ||
+          number == null || number <= 0) {
+        continue;
+      }
+      byNumber[number] = byNumber.containsKey(number) ? null : unit;
+    }
+    return byNumber.values.whereType<BoilerEquipmentUnitModel>().toList()
+      ..sort((a, b) => a.boilerNumber!.compareTo(b.boilerNumber!));
+  }
 
   List<BoilerEquipmentUnitModel> get groups =>
       units.where((u) => !u.isBoiler).toList();

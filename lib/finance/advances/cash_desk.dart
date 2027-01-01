@@ -7,11 +7,17 @@ class _Desk extends StatefulWidget {
   State<_Desk> createState() => _DeskState();
 }
 
-class _DeskState extends State<_Desk> {
+class _DeskState extends State<_Desk>
+    with
+        WidgetsBindingObserver,
+        FinanceLiveState<_Desk>,
+        CashReadRecovery<_Desk>,
+        AdvanceDeskUpdates<_Desk> {
   AdvanceScope get scope => widget.scope;
   _Row? data, book;
   String? warning;
   bool busy = false, again = false;
+  Object? activeRead;
   int? selected;
   String? date;
 
@@ -36,18 +42,23 @@ class _DeskState extends State<_Desk> {
     }
   }
 
-  Future<void> _load() async {
-    if (busy) {
+  @override
+  Future<void> readDesk(bool recovered) => _load(recovered: recovered);
+
+  Future<void> _load({bool recovered = false}) async {
+    if (busy && (activeRead == null || !recovered)) {
       again = true;
       return;
     }
+    final request = activeRead = Object();
+    again = false;
     setState(() {
       busy = true;
       warning = null;
     });
     try {
       final result = await scope.api.get('/cash/desk') as _Row;
-      if (!mounted) return;
+      if (!mounted || request != activeRead) return;
       final accounts = _rows(result['accounts']);
       if (!accounts.any((a) => a['account_id'] == selected)) {
         selected = accounts.firstOrNull?['account_id'];
@@ -63,7 +74,7 @@ class _DeskState extends State<_Desk> {
                   query: {'account_id': id, 'day': date},
                 )
                 as _Row;
-      if (!mounted) return;
+      if (!mounted || request != activeRead) return;
       if (!again) {
         setState(() {
           data = result;
@@ -71,7 +82,7 @@ class _DeskState extends State<_Desk> {
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == activeRead) {
         setState(() {
           data = book = null;
           date = null;
@@ -79,7 +90,8 @@ class _DeskState extends State<_Desk> {
         });
       }
     } finally {
-      if (mounted) {
+      if (mounted && request == activeRead) {
+        activeRead = null;
         setState(() => busy = false);
         if (again) {
           again = false;
@@ -157,6 +169,7 @@ class _DeskState extends State<_Desk> {
 
   @override
   Widget build(BuildContext context) {
+    watchDesk(scope.api.deskUpdates);
     final accounts = _rows(data?['accounts']);
     final account = accounts
         .where((a) => a['account_id'] == selected)
@@ -330,6 +343,11 @@ class _DeskState extends State<_Desk> {
                             : () => _edit('record', {
                                 ...account,
                                 'entry_id': item['id'],
+                                'entry_source': item['source'],
+                                'entry_day': report['day'],
+                                'entry_series': (item['delta_cents'] as int) > 0
+                                    ? 'ПКО'
+                                    : 'РКО',
                                 'amount_cents': (item['delta_cents'] as int)
                                     .abs(),
                               }),

@@ -123,6 +123,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
       _generation++;
       _fallback?.cancel();
       if (_busy) _pendingOffset ??= _offset;
+      _busy = false;
     } else if (_history) {
       // Opening a receipt does not change the decisions. Only catch up if
       // a financial signal arrived or a previous GET was interrupted.
@@ -133,7 +134,10 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
   }
 
   void _pause({bool clear = false}) {
+    // A GET from the previous connection can outlive a reconnect. Only
+    // the current generation owns the spinner and pending refresh.
     _generation++;
+    _busy = false;
     _pendingOffset = null;
     _fallback?.cancel();
     if (clear) {
@@ -212,7 +216,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
         });
       }
     } finally {
-      if (mounted) {
+      if (mounted && generation == _generation) {
         setState(() => _busy = false);
         _resumeRefresh();
         // Older servers can create only private QR rows, with neither
@@ -437,7 +441,9 @@ class _MatchScreenState extends ConsumerState<_MatchScreen> {
   late final _code = TextEditingController(text: widget.transfer.reference);
   final _reason = TextEditingController();
   bool _confirmed = false;
-  bool _busy = false;
+  Object? _lookupRequest;
+  bool _sending = false;
+  bool get _busy => _sending || _lookupRequest != null;
   bool _uncertain = false;
   String? _error;
   QrInvoice? _invoice;
@@ -458,20 +464,27 @@ class _MatchScreenState extends ConsumerState<_MatchScreen> {
   Future<void> _lookup() async {
     if (_busy || !_authorized || !widget.transfer.canMatch) return;
     final code = _code.text.trim().toUpperCase();
+    final request = Object();
     setState(() {
       _invoice = null;
       _confirmed = false;
       _error = null;
       _reason.clear();
-      _busy = true;
+      _lookupRequest = request;
     });
     try {
       final invoice = await widget.api.find(code);
-      if (_authorized) setState(() => _invoice = invoice);
+      if (_lookupRequest == request && _authorized) {
+        setState(() => _invoice = invoice);
+      }
     } catch (e) {
-      if (_authorized) setState(() => _error = qrFailure(e));
+      if (_lookupRequest == request && _authorized) {
+        setState(() => _error = qrFailure(e));
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && _lookupRequest == request) {
+        setState(() => _lookupRequest = null);
+      }
     }
   }
 
@@ -487,7 +500,7 @@ class _MatchScreenState extends ConsumerState<_MatchScreen> {
         _reason.text.trim().length < 8) {
       return;
     }
-    setState(() => _busy = true);
+    setState(() => _sending = true);
     try {
       final result = await widget.api.match(
         widget.transfer,
@@ -508,7 +521,7 @@ class _MatchScreenState extends ConsumerState<_MatchScreen> {
         });
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -522,6 +535,8 @@ class _MatchScreenState extends ConsumerState<_MatchScreen> {
     ref.listen(isOfflineProvider, (_, disconnected) {
       if (disconnected) {
         setState(() {
+          // A manual lookup can start again. A submitted match cannot.
+          _lookupRequest = null;
           _invoice = null;
           _confirmed = false;
         });

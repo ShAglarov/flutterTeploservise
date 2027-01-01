@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database.dart';
+import '../database/offline_identity.dart';
 import '../database/saved_location_mapping.dart';
 import '../models/incident_models.dart';
 import '../models/management_company_models.dart';
@@ -30,12 +31,22 @@ import '../services/offline_blob_store.dart';
 import '../services/offline_cache_store.dart';
 import '../services/tenant_service.dart';
 
+part 'house_recovery.dart';
 part 'management_company_queue.dart';
+part 'network_queue.dart';
 
 final syncRepositoryProvider = Provider<SyncRepository>((ref) {
   final db = ref.watch(databaseProvider);
+  final owner = ref.read(offlineIdentityProvider);
+  final session = TenantService.sessionGeneration;
   final repository = SyncRepository(
     db,
+    houseOwner: owner.folder,
+    canReadHouse: () => ref.mounted &&
+        session == TenantService.sessionGeneration &&
+        owner == ref.read(offlineIdentityProvider) &&
+        !const {PermissionCheck.checking, PermissionCheck.failed}.contains(ref.read(permissionCheckProvider)) &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead),
     canQueueHouseEdit: () => ref.mounted &&
         ref.read(permissionStateProvider).allowsAction(PermissionKey.savedLocationUpdate) &&
         ref.read(canEditOfflineProvider),
@@ -207,7 +218,9 @@ class SyncRepository {
   final bool _isRsoOnly;
 
   final bool Function()? canQueueHouseEdit;
-  SyncRepository(this._db, {bool? isRsoOnly, this.canQueueHouseEdit})
+  final bool Function()? canReadHouse;
+  final String? houseOwner;
+  SyncRepository(this._db, {bool? isRsoOnly, this.canQueueHouseEdit, this.canReadHouse, this.houseOwner})
       : _isRsoOnly = isRsoOnly ?? TenantService.currentOrganizationFunction.isRsoOnly;
 
   bool _retired = false;
@@ -304,7 +317,12 @@ class SyncRepository {
       }
     }
 
+    final house = requireServer && scope == 'saved_location';
     try {
+      // A newer HTTP write can commit during a delayed repair without
+      // advancing the directory cursor or issuing another detail request.
+      final previous = house ? await _houseRow(id) : null;
+      if (house) check();
       final result = await fetch();
       if (result.cached) {
         if (requireServer) throw StateError('Offline response is not an authoritative snapshot');
@@ -318,7 +336,11 @@ class SyncRepository {
           if (requireServer && await protectsMapPoint(scope, id)) {
             throw SnapshotSuperseded(scope);
           }
+          if (house && (await _houseRow(id) != previous || _olderHouse(previous, result.row))) {
+            throw SnapshotSuperseded(scope);
+          }
           await install(result.row);
+          if (house) await OfflineCacheStore(_db).deleteRecord(_houseReads, '$id');
           check();
         });
         if (!applied) throw SnapshotSuperseded(scope);
@@ -486,38 +508,48 @@ class SyncRepository {
                     t.backendId.isBiggerThanValue(0)))
               .go();
         }
-        for (final incident in incidents) {
-          final lc = incident.lastComment;
-          if (lc != null) {
-            await (_db.delete(_db.incidentComments)
-                  ..where((t) =>
-                      t.incidentId.equals(incident.id) &
-                      t.backendId.isBiggerThanValue(lc.id)))
-                .go();
-          }
+        if (incidents.any((incident) => incident.lastComment != null)) {
+          await _db.batch((batch) {
+            for (final incident in incidents) {
+              final latest = incident.lastComment;
+              if (latest == null) continue;
+              batch.deleteWhere(_db.incidentComments, (t) =>
+                  t.incidentId.equals(incident.id) & t.backendId.isBiggerThanValue(latest.id));
+            }
+          });
         }
       }
 
-      // 1.5. Clean up temporary offline duplicate rows that have the same incidentUUID
+      // On Web each awaited query crosses the shared worker boundary. Keep
+      // the writer available for payments by matching UUIDs in bounded sets.
+      final uuids = incidents.map((i) => i.localUUID).whereType<String>()
+          .where((uuid) => uuid.isNotEmpty).toSet().toList();
+      final byUuid = <String, List<int>>{};
+      final table = _db.incidents;
+      for (var offset = 0; offset < uuids.length; offset += 400) {
+        final rows = await (_db.selectOnly(table)
+              ..addColumns([table.incidentUUID, table.backendId])
+              ..where(table.incidentUUID.isIn(uuids.skip(offset).take(400))))
+            .get();
+        for (final row in rows) {
+          final uuid = row.read(table.incidentUUID);
+          if (uuid != null) (byUuid[uuid] ??= []).add(row.read(table.backendId)!);
+        }
+      }
       for (final incident in incidents) {
-        if (incident.localUUID != null && incident.localUUID!.isNotEmpty) {
-          // Find any existing offline record with this UUID that isn't the real backend ID
-          final existingLocals = await (_db.select(_db.incidents)
-                ..where((t) => t.incidentUUID.equals(incident.localUUID!) & t.backendId.equals(incident.id).not()))
-              .get();
-              
-          for (final local in existingLocals) {
-            // A websocket ack may precede the POST response. Reattach any
-            // unsent comments, photos and documents before replacing the row.
-            if (local.backendId < 0 && incident.id > 0) {
-              await resolveTemporaryId('incident', local.backendId, incident.id);
-              continue;
-            }
-            await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(local.backendId))).go();
-            await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(local.backendId))).go();
-            await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(local.backendId))).go();
-            dev.log('🗑️ [SyncRepo] Deleted ghost offline incident ${local.backendId} matching UUID ${incident.localUUID}', name: 'SYNC');
+        final existing = byUuid.remove(incident.localUUID);
+        if (existing == null) continue;
+        for (final localId in existing) {
+          if (localId == incident.id) continue;
+          // A websocket ack may precede the POST response. Reattach any
+          // unsent comments, photos and documents before replacing the row.
+          if (localId < 0 && incident.id > 0) {
+            await resolveTemporaryId('incident', localId, incident.id);
+            continue;
           }
+          await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(localId))).go();
+          await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(localId))).go();
+          await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(localId))).go();
         }
       }
 
@@ -1622,7 +1654,7 @@ class SyncRepository {
   /// Неотправленные правки, комментарии и фото к нему теряют смысл и
   /// убираются из очереди. Если инцидент и создан без сети — на сервер
   /// не уходит ничего.
-  Future<void> deleteIncidentOffline(int id) => transaction(() async {
+  Future<void> deleteIncidentOffline(int id, {String? baseVersion}) => transaction(() async {
     _ensureActive();
     if (id < 0) {
       final create = await (_db.select(_db.pendingChanges)
@@ -1666,6 +1698,7 @@ class SyncRepository {
         entityType: 'incident',
         entityId: id,
         actionType: 'delete',
+        baseVersion: baseVersion,
         payload: {idempotencyField: const Uuid().v4()},
       );
     }
@@ -2096,6 +2129,7 @@ class SyncRepository {
       for (final task in await _networkTasks()) {
         if (task.syncStatus != 'pending') continue;
         final payload = decodePayload(task);
+        if (_hasNetworkRequest(payload)) continue;
         var dirty = false;
         for (final field in changed.keys) {
           final key = field == 'nodes' ? 'node_versions' : 'segment_versions';
@@ -2180,6 +2214,7 @@ class SyncRepository {
             ? offlineUpdate!['gis_house_kind'] as String?
             : houseKind ?? row.gisHouseKind),
         updatedAt: Value(version ?? row.updatedAt),
+        serverRevision: Value(version == null ? row.serverRevision : updatedAt),
       ));
     } else {
       final row = await (_db.select(_db.boilerHouses)
@@ -2193,6 +2228,7 @@ class SyncRepository {
         longitude: Value(center.longitude),
         additionalDataJson: data,
         updatedAt: Value(version ?? row.updatedAt),
+        serverRevision: Value(version == null ? row.serverRevision : updatedAt),
       ));
     }
     invalidateSnapshot(entity);
@@ -2320,6 +2356,7 @@ class SyncRepository {
             siteNumber: Value(bh.siteNumber),
             siteManager: Value(bh.siteManager),
             siteManagerId: Value(bh.siteManagerId),
+            serverRevision: Value(bh.updatedAt ?? bh.createdAt),
             updatedAt: Value(bh.updatedAt != null ? DateTime.parse(bh.updatedAt!) : null),
             totalBoilersCount: Value(bh.totalBoilersCount),
             additionalDataJson: Value(
@@ -2449,16 +2486,19 @@ class SyncRepository {
     required String? baseVersion,
   }) => transaction(() async {
     _verifyHouseQueueAccess();
+    final before = local.id > 0 && !await protectsMapPoint('saved_location', local.id)
+        ? await _houseRow(local.id)
+        : null;
+    // Снимок из открытой формы может не содержать последних фотографий.
+    await _upsertLocationPage([local], replacePhotos: false);
+    final undo = await _undoForHouse(before);
     await enqueueChange(
       entityType: 'saved_location',
       entityId: local.id,
       actionType: 'update',
-      payload: payload,
+      payload: {...payload, _houseUndo: ?undo},
       baseVersion: baseVersion,
     );
-    // Фильтр входящих данных в upsertSavedLocations пропустил бы наш же дом.
-    // Снимок из открытой формы может не содержать последних фотографий.
-    await _upsertLocationPage([local], replacePhotos: false);
     _verifyHouseQueueAccess();
     invalidateSnapshot('saved_location');
   });
@@ -2686,6 +2726,7 @@ class SyncRepository {
         providesHotWater: Value(loc.providesHotWater ?? false),
         heatLoadHeatingGcalH: Value(loc.heatLoadHeatingGcalH),
         heatLoadDhwGcalH: Value(loc.heatLoadDhwGcalH),
+        serverRevision: Value(loc.updatedAt ?? loc.createdAt),
         updatedAt: Value(
             loc.updatedAt != null ? DateTime.tryParse(loc.updatedAt!) : null),
         // Характеристики и ГИС: без них кэш терял введённое вручную.
@@ -3008,7 +3049,7 @@ class SyncRepository {
     return _db.transaction(() async {
       final row = await getPendingChangeById(id);
       if (row == null || row.syncStatus != 'pending') return null;
-      if (row.entityType == 'account' && row.actionType == 'update') {
+      if (row.entityType == 'account' && row.actionType != 'create') {
         // Не обгонять более раннюю правку, которая ждёт разбора.
         final older = await (accountChanges(row.entityId)..where((t) => t.id.isSmallerThanValue(id))
               ..limit(1)).getSingleOrNull();
@@ -3117,14 +3158,19 @@ class SyncRepository {
     final previous = <String, dynamic>{};
     final pending = await accountChanges(id).get();
     for (final change in pending) {
-      if (change.actionType == 'delete') return store.deleteRecord('account', '$id');
+      if (change.actionType == 'delete') {
+        if (const {'pending', 'syncing'}.contains(change.syncStatus)) {
+          return store.deleteRecord('account', '$id');
+        }
+        continue;
+      }
       for (final entry in decodePayload(change).entries) {
         if (entry.key.startsWith('_')) continue;
         if (change.actionType == 'update') previous[entry.key] = base[entry.key];
         next[entry.key] = entry.value;
       }
     }
-    if (pending.isNotEmpty) next['_offline_pending'] = true;
+    if (pending.any((r) => r.actionType != 'delete')) next['_offline_pending'] = true;
     if (previous.isNotEmpty) next['_account_previous'] = previous;
     await store.putRecords('account', [
       OfflineRecord('$id', next, parentId: OfflineCacheStore.parentFor('account', next)),
@@ -3225,6 +3271,9 @@ class SyncRepository {
         }
     }
     await deletePendingChange(current.id);
+    if (current.entityType == 'saved_location' && current.actionType == 'update' && id > 0) {
+      await _cancelHouseEdit(current);
+    }
     if (current.entityType == 'account' && current.actionType == 'update') {
       final store = OfflineCacheStore(_db);
       final local = await store.getRecord('account', '$id');
@@ -3378,6 +3427,8 @@ class SyncRepository {
         .get();
     for (final r in rows) {
       final payload = decodePayload(r);
+      // Удаление было подтверждено только для показанной версии.
+      if (r.actionType == 'delete') continue;
       if (!payload.containsKey(baseVersionField)) continue;
       payload[baseVersionField] = newBase;
       await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(r.id)))
@@ -3533,40 +3584,42 @@ class SyncRepository {
     );
   }
 
-  Future<void> deleteIncident(int backendId) async {
-    invalidateSnapshot('incident_comment:$backendId');
+  Future<void> deleteIncident(int backendId) => _deleteIncidents([backendId]);
+
+  Future<void> _deleteIncidents(List<int> ids) async {
+    if (ids.isEmpty) return;
+    for (final id in ids) {
+      invalidateSnapshot('incident_comment:$id');
+    }
     invalidateSnapshot('incident_comment');
-    await (_db.delete(_db.syncMetadata)
-          ..where((t) => t.syncKey.equals('chat_synced_at_$backendId')))
-        .go();
-    await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(backendId))).go();
-    await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(backendId) & t.backendId.isBiggerThanValue(0))).go();
-    await (_db.delete(_db.incidentComments)..where((t) => t.incidentId.equals(backendId) & t.backendId.isBiggerThanValue(0))).go();
-    await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(backendId))).go();
+    await _db.batch((batch) {
+      for (var offset = 0; offset < ids.length; offset += 400) {
+        final group = ids.skip(offset).take(400).toList();
+        batch.deleteWhere(_db.syncMetadata, (t) =>
+            t.syncKey.isIn(group.map((id) => 'chat_synced_at_$id')));
+        batch.deleteWhere(_db.affectedHouses, (t) => t.incidentId.isIn(group));
+        // Keep pending local files and messages until the outbox resolves them.
+        batch.deleteWhere(_db.incidentPhotos, (t) =>
+            t.incidentId.isIn(group) & t.backendId.isBiggerThanValue(0));
+        batch.deleteWhere(_db.incidentComments, (t) =>
+            t.incidentId.isIn(group) & t.backendId.isBiggerThanValue(0));
+        batch.deleteWhere(_db.incidents, (t) => t.backendId.isIn(group));
+      }
+    });
   }
 
   /// Remove local incidents that no longer exist on the server.
   /// Called after a full GET /incidents/ refresh to reconcile stale data.
   Future<void> reconcileIncidents(List<int> serverIncidentIds) async {
-    final dirty = await pendingIds('incident');
-
-    final localIncidents = await _db.select(_db.incidents).get();
-    final serverIdSet = serverIncidentIds.toSet()..addAll(dirty);
-
-    final toDelete = localIncidents
-        .where((inc) => inc.backendId > 0 && !serverIdSet.contains(inc.backendId))
-        .map((inc) => inc.backendId)
-        .toList();
-
-    if (toDelete.isEmpty) return;
-
     await _db.transaction(() async {
-      for (final id in toDelete) {
-        await deleteIncident(id);
-      }
+      final keep = serverIncidentIds.toSet()..addAll(await pendingIds('incident'));
+      final table = _db.incidents;
+      final local = await (_db.selectOnly(table)
+            ..addColumns([table.backendId])
+            ..where(table.backendId.isBiggerThanValue(0)))
+          .map((row) => row.read(table.backendId)!).get();
+      await _deleteIncidents(local.where((id) => !keep.contains(id)).toList());
     });
-
-    dev.log('🗑️ [SyncRepo] Reconciled: removed ${toDelete.length} stale incidents', name: 'SYNC');
   }
 
   /// Remove local boiler houses that no longer exist on the server.
@@ -4082,7 +4135,7 @@ class SyncRepository {
       boilerHouseUUID: bh.boilerHouseUUID,
       additionalData: parsedAdditional,
       createdAt: bh.updatedAt?.toIso8601String() ?? DateTime.now().toIso8601String(),
-      updatedAt: bh.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
+      updatedAt: bh.serverRevision ?? bh.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
       totalBoilersCount: bh.totalBoilersCount,
     );
   }
@@ -4160,13 +4213,7 @@ class SyncRepository {
     return rows.map(_mapPipeSegmentDb).toList();
   }
 
-  Future<
-      ({
-        List<NetworkNodeModel> pendingNodes,
-        List<PipeSegmentModel> pendingSegments,
-        List<String> deletedNodeUuids,
-        List<String> deletedSegmentUuids,
-      })> getPendingHeatingNetworkChanges() async {
+  Future<PendingNetworkGraph> getPendingHeatingNetworkChanges() async {
     final nodeRows = await (_db.select(_db.networkNodes)
           ..where((t) => t.syncStatus.equals('pending')))
         .get();
@@ -4387,7 +4434,9 @@ class SyncRepository {
     PipeSegmentModel? expectedSegment,
     NetworkNodeModel? expectedNode,
   }) async {
+    final session = TenantService.sessionGeneration;
     return _db.transaction(() async {
+      checkNetworkSession(session);
       final nowIso = DateTime.now().toUtc().toIso8601String();
       bool sameVersion(String? current, String? expected) {
         if (current == expected) return true;
@@ -4412,11 +4461,27 @@ class SyncRepository {
         }
       }
       final tasks = await _networkTasks();
-      final sending = tasks.any((t) => t.syncStatus == 'syncing');
+      PendingChangeDb? existingTask;
+      var capturing = false;
+      final sentNodes = <String>{};
+      final sentSegments = <String>{};
       final nodeVersions = <String, String>{};
       final segmentVersions = <String, String>{};
       for (final task in tasks) {
         final saved = decodePayload(task);
+        if (saved.containsKey(_networkOwner) &&
+            saved[_networkOwner] != TenantService.currentOrganizationId) {
+          throw NetworkQueueSessionChanged();
+        }
+        // Сохраняем удаление ещё не привязанного объекта только тогда,
+        // когда его создание могло дойти до сервера.
+        if (saved[_networkRequest] case final Map request) {
+          sentNodes.addAll((request['nodes'] as Map).keys.cast<String>());
+          sentSegments.addAll((request['segments'] as Map).keys.cast<String>());
+        } else if (saved[_networkAccepted] != true) {
+          if (task.syncStatus == 'syncing') capturing = true;
+          if (task.syncStatus == 'pending') existingTask ??= task;
+        }
         nodeVersions.addAll(networkVersions(saved, 'node_versions'));
         segmentVersions.addAll(networkVersions(saved, 'segment_versions'));
       }
@@ -4495,7 +4560,7 @@ class SyncRepository {
               ..where((t) => t.localUuid.equals(segUuid)))
             .getSingleOrNull();
         if (existing == null) continue;
-        if (existing.backendId == null && !sending) {
+        if (existing.backendId == null && !capturing && !sentSegments.contains(segUuid)) {
           // Ещё не отправлен на сервер — удаляем локально без следа
           await (_db.delete(_db.pipeSegments)..where((t) => t.localUuid.equals(segUuid))).go();
         } else {
@@ -4514,7 +4579,7 @@ class SyncRepository {
               ..where((t) => t.localUuid.equals(nodeUuid)))
             .getSingleOrNull();
         if (existing == null) continue;
-        if (existing.backendId == null && !sending) {
+        if (existing.backendId == null && !capturing && !sentNodes.contains(nodeUuid)) {
           await (_db.delete(_db.networkNodes)..where((t) => t.localUuid.equals(nodeUuid))).go();
         } else {
           await (_db.update(_db.networkNodes)..where((t) => t.localUuid.equals(nodeUuid))).write(
@@ -4527,15 +4592,15 @@ class SyncRepository {
         }
       }
 
-      // Коалесинг очереди: достаточно одной актуальной pending-задачи heating_network_batch
-      final existingTask = tasks.where((t) => t.syncStatus == 'pending').firstOrNull;
       final payload = {
+        _networkOwner: TenantService.currentOrganizationId,
         'batch_marker': nowIso,
         'node_versions': nodeVersions,
         'segment_versions': segmentVersions,
         idempotencyField: const Uuid().v4(),
       };
-      if (existingTask == null) {
+      final openTask = existingTask;
+      if (openTask == null) {
         await enqueueChange(
           entityType: 'heating_network_batch',
           entityId: 0,
@@ -4544,11 +4609,12 @@ class SyncRepository {
           priority: 2,
         );
       } else {
-        await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(existingTask.id)))
+        await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(openTask.id)))
             .write(PendingChangesCompanion(payload: Value(encodePayload(payload))));
       }
       // Отзыв во время batch откатывает и геометрию, и задание очереди.
       ensureWriteAllowed?.call();
+      checkNetworkSession(session);
       return nowIso;
     });
   }
@@ -4859,6 +4925,7 @@ class SyncRepository {
         for (final task in await _networkTasks()) {
           if (task.syncStatus != 'pending') continue;
           final payload = decodePayload(task);
+          if (_hasNetworkRequest(payload)) continue;
           final nodes = networkVersions(payload, 'node_versions');
           final segments = networkVersions(payload, 'segment_versions');
           for (final n in result.nodes) {
@@ -5547,7 +5614,7 @@ extension IncidentsCompanionExtension on $IncidentsTable {
       gisAnswerAt: Value(incident.gisAnswerAt),
       // Drift DateTime stores seconds. Preserve the exact revision in the
       // existing text field for all incident edits, including ordinary ones.
-      gisServerUpdatedAt: Value(incident.updatedAt),
+      gisServerUpdatedAt: Value(incident.updatedAt ?? incident.createdAt),
       accountId: Value(incident.accountId),
       gisAnswerPretrialEnabled: Value(incident.gisAnswerPretrialEnabled),
       gisAnswerPretrialAttachmentId: Value(incident.gisAnswerPretrialAttachmentId),

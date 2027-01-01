@@ -66,6 +66,7 @@ import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
 import '../utils/incident_service_impact.dart';
 import '../utils/incident_alarm_groups.dart';
+import '../widgets/heating_network/map_editor_pointer_layer.dart';
 import '../widgets/heating_network/network_editor_overlay.dart';
 import '../widgets/heating_network/network_legend_pill.dart';
 import '../widgets/heating_network/network_map_layers.dart';
@@ -155,6 +156,7 @@ class MapScreenState extends ConsumerState<MapScreen>
 
   /// Локальный фильтр «Только с инцидентами» внутри списка домов выбранной котельной
   bool _onlyHousesWithIncidents = false;
+  ({int id, int? previewCount, Future<void> done})? _boilerRefresh;
 
   /// Currently tapped item for the info popup
   dynamic _tappedItem; // BoilerHouseResponse or SavedLocationResponse
@@ -322,7 +324,10 @@ class MapScreenState extends ConsumerState<MapScreen>
     return Object.hash(
       data.networkNodes.length,
       data.pipeSegments.length,
-      Object.hashAll(data.networkNodes.map((n) => Object.hash(n.localUuid, n.latLng, n.nodeType, n.updatedAt, n.valves.length, n.hasClosedValves, n.syncStatus))),
+      Object.hashAll(data.networkNodes.map((n) => Object.hash(
+        n.localUuid, n.backendId, n.boilerHouseId, n.isDeleted, n.name, n.latLng,
+        n.nodeType, n.updatedAt, n.valves.length, n.hasClosedValves, n.syncStatus,
+      ))),
       Object.hashAll(data.pipeSegments.map((s) => Object.hash(s.localUuid, s.updatedAt, s.contour, s.dnSupplyMm, s.material, s.insulationType, s.layingMethod, s.manualLengthM, s.isDraft, s.syncStatus, s.coordinates.length, s.startNodeLocalUuid, s.endNodeLocalUuid, s.calculatedLengthM, s.coordinates.firstOrNull, s.coordinates.lastOrNull))),
       Object.hashAll(data.emergencySegmentIds),
       Object.hashAll(data.emergencyNodeIds),
@@ -703,6 +708,20 @@ class MapScreenState extends ConsumerState<MapScreen>
     super.initState();
     _registryMap = ref.read(registryMapTargetProvider);
     _registryMap.show = _openRegistryHouse;
+    // The local graph and its cached selection can outlive an access grant.
+    // Drop the selection even if access is restored before the next frame.
+    ref.listenManual(permissionStateProvider, (_, rights) {
+      if (!rights.hasPermission(PermissionKey.heatingNetworkRead)) {
+        _selectedSegmentUuid = null;
+        _selectedNodeUuid = null;
+        _hoveredSegmentUuid = null;
+        _selectedTemporaryRepairIncident = null;
+      }
+      if (!rights.hasPermission(PermissionKey.savedLocationRead) ||
+          !rights.hasPermission(PermissionKey.boilerHouseRead)) {
+        _selectedSchematicHit = null;
+      }
+    });
     ref.listenManual(canReadIncidentsProvider, (_, allowed) {
       if (!allowed) {
         _selectedTemporaryRepairIncident = null;
@@ -1566,7 +1585,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    final hit = _buildingLayerKey.currentState?.hitTestBuilding(event.localPosition);
+    final hit = _buildingLayerKey.currentState?.hitTestMapObject(event.localPosition);
     final hoveredBh = hit?.boilerHouse;
     if (hoveredBh != null) {
       if (_hoveredBoilerHouseId != hoveredBh.id ||
@@ -1595,7 +1614,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    if (!canReadNetwork || visibleSegs.isEmpty) {
+    if (!canReadNetwork || !ref.read(mapShowPipesProvider) || visibleSegs.isEmpty) {
       if (_hoveredSegmentUuid != null ||
           _hoveredBoilerHouseId != null ||
           _hoveredHouseId != null) {
@@ -1684,6 +1703,12 @@ class MapScreenState extends ConsumerState<MapScreen>
             null,
             orthoAngleDeg: resolved.angleDeg,
           );
+      return;
+    }
+    // Камера ставится в центре прицела. Ножницы сами проецируют точку
+    // на выбранную трубу, без привязки к соседнему дому или узлу.
+    if (!edState.usesSegmentSnap) {
+      ref.read(networkEditorProvider.notifier).updateAim(camera.center, null);
       return;
     }
     final bounds = camera.visibleBounds;
@@ -2395,6 +2420,22 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
+  bool _canActivateMapNode(NetworkNodeModel node) {
+    if (!_sameHouseSession) return false;
+    final editor = ref.read(networkEditorProvider);
+    if (!mapAllowsObjectSelection(editor) ||
+        (!editor.isActive && !ref.read(mapShowPipesProvider))) {
+      return false;
+    }
+    return isCurrentMapNode(
+      node,
+      liveNodes: ref.read(mapDataProvider).networkNodes,
+      filterBoilerHouseId: _selectedBoilerHouse?.id,
+      canReadNetwork: ref.read(currentOrganizationFunctionProvider).hasRso &&
+          ref.read(permissionStateProvider).hasPermission(PermissionKey.heatingNetworkRead),
+    );
+  }
+
   void _onMapTap(TapPosition tapPosition, LatLng latLng) {
     if (_isMenuOpen) {
       _closeMenu();
@@ -2590,12 +2631,17 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
 
     // Приоритет котельной / 3D-дома + Hit-testing ГИС тепловых сетей (буфер 26 pt по линиям, 22 pt по узлам)
-    final hit = _buildingLayerKey.currentState?.hitTestBuilding(tapPt,
-        fallbackRadiusPt: camera.zoom < 14 ? 9 : 0);
+    final buildings = _buildingLayerKey.currentState;
+    final radius = camera.zoom < 14 ? 9.0 : 0.0;
+    final hit = editorState.isActive
+        ? buildings?.hitTestBuilding(tapPt, fallbackRadiusPt: radius)
+        : buildings?.hitTestMapObject(tapPt, fallbackRadiusPt: radius);
     final hitBoiler = hit?.boilerHouse;
     final hitHouse = hit?.house;
 
-    if (canReadNetwork && (data.pipeSegments.isNotEmpty || data.networkNodes.isNotEmpty)) {
+    if (canReadNetwork &&
+        (editorState.isActive || ref.read(mapShowPipesProvider)) &&
+        (data.pipeSegments.isNotEmpty || data.networkNodes.isNotEmpty)) {
       final visibleNodes = _selectedBoilerHouse == null
           ? data.networkNodes
           : data.networkNodes
@@ -2784,10 +2830,57 @@ class MapScreenState extends ConsumerState<MapScreen>
     SavedLocationResponse? priorityHouse,
   }) async {
     HapticFeedback.selectionClick();
-    final chosen = await showModalBottomSheet<Object>(
+    // Keep the tap candidates stable, but resolve their data and access again
+    // both while the sheet is open and before acting on the selected row.
+    Object? resolve(Object? candidate) {
+      if (candidate == null || !_sameHouseSession) return null;
+      final rights = ref.read(permissionStateProvider);
+      final data = ref.read(mapDataProvider);
+      if (candidate is SavedLocationResponse) {
+        if (!rights.hasPermission(PermissionKey.savedLocationRead)) return null;
+        return _markerSource(data).locations.where((h) => h.id == candidate.id).firstOrNull;
+      }
+      if (!ref.read(currentOrganizationFunctionProvider).hasRso) return null;
+      if (candidate is BoilerHouseResponse) {
+        if (!rights.hasPermission(PermissionKey.boilerHouseRead)) return null;
+        return _resolveBoilerHouseById(candidate.id, data.boilerHouses);
+      }
+      if (candidate is! NetworkHitCandidate ||
+          !rights.hasPermission(PermissionKey.heatingNetworkRead)) {
+        return null;
+      }
+      final filter = _selectedBoilerHouse?.id;
+      bool visible(int? id) => filter == null || id == null || id == filter;
+      final node = candidate.node;
+      if (node != null) {
+        final live = data.networkNodes.where((n) => n.localUuid == node.localUuid &&
+            !n.isDeleted && visible(n.boilerHouseId)).firstOrNull;
+        return live == null ? null : NetworkHitCandidate.node(distancePx: candidate.distancePx, node: live);
+      }
+      final segment = data.pipeSegments.where((s) => s.localUuid == candidate.segment?.localUuid &&
+          !s.isDeleted && visible(s.boilerHouseId) && s.contour.matchesFilter(_networkContourFilter)).firstOrNull;
+      return segment == null ? null : NetworkHitCandidate.segment(distancePx: candidate.distancePx, segment: segment);
+    }
+
+    final selection = await showModalBottomSheet<Object>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) {
+      builder: (ctx) => Consumer(builder: (ctx, menuRef, _) {
+        final sameSession = menuRef.watch(houseSessionProvider) == _houseScope;
+        if (sameSession && mounted) {
+          final rights = menuRef.watch(permissionStateProvider);
+          menuRef.watch(currentOrganizationFunctionProvider);
+          final data = menuRef.watch(mapDataProvider);
+          final id = _selectedBoilerHouse?.id;
+          if (priorityHouse != null && id != null && data.directory != null &&
+              rights.hasPermission(PermissionKey.savedLocationRead) &&
+              rights.hasPermission(PermissionKey.boilerHouseRead)) {
+            menuRef.watch(boilerMarkerPageProvider(id));
+          }
+        }
+        final boiler = resolve(priorityBoilerHouse) as BoilerHouseResponse?;
+        final house = resolve(priorityHouse) as SavedLocationResponse?;
+        final currentHits = hits.map(resolve).whereType<NetworkHitCandidate>().toList();
         final theme = Theme.of(ctx);
         return Container(
           decoration: BoxDecoration(
@@ -2800,47 +2893,57 @@ class MapScreenState extends ConsumerState<MapScreen>
             child: ListView(
               shrinkWrap: true,
               children: [
-                Text(
-                  priorityBoilerHouse != null || priorityHouse != null
-                      ? 'Выберите объект на карте'
-                      : 'Выберите объект теплосети',
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                if (priorityBoilerHouse != null)
+                if (boiler == null && house == null && currentHits.isEmpty)
                   ListTile(
+                    title: const Text('Выбранные объекты больше недоступны'),
+                    trailing: const Icon(Icons.close),
+                    onTap: () => Navigator.pop(ctx),
+                  )
+                else
+                  Text(
+                    boiler != null || house != null
+                        ? 'Выберите объект на карте'
+                        : 'Выберите объект теплосети',
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                const SizedBox(height: 8),
+                if (boiler != null)
+                  ListTile(
+                    key: ValueKey(('boiler', boiler.id)),
                     dense: true,
                     leading: Icon(
                       Icons.factory_rounded,
                       color: AppTheme.orange(ctx),
                     ),
                     title: Text(
-                      boilerHouseDisplayTitle(priorityBoilerHouse),
+                      boilerHouseDisplayTitle(boiler),
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     subtitle: Text(
-                      '${priorityBoilerHouse.address} • мини-карточка котельной',
+                      '${boiler.address} • мини-карточка котельной',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    onTap: () => Navigator.pop(ctx, priorityBoilerHouse),
+                    onTap: () => Navigator.pop(ctx, boiler),
                   ),
-                if (priorityHouse != null)
+                if (house != null)
                   ListTile(
+                    key: ValueKey(('house', house.id)),
                     dense: true,
                     leading: const Icon(Icons.apartment_rounded),
                     title: Text(
-                      compactHouseAddress(priorityHouse.name).label,
-                      semanticsLabel: priorityHouse.name,
+                      compactHouseAddress(house.name).label,
+                      semanticsLabel: house.name,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     subtitle: const Text('Карточка дома'),
-                    onTap: () => Navigator.pop(ctx, priorityHouse),
+                    onTap: () => Navigator.pop(ctx, house),
                   ),
-                ...hits.map((h) {
+                ...currentHits.map((h) {
                   if (h.kind == NetworkHitKind.node && h.node != null) {
                     final n = h.node!;
                     return ListTile(
+                      key: ValueKey(('node', n.localUuid)),
                       dense: true,
                       leading: const Icon(Icons.crop_square_rounded),
                       title: Text(n.displayName),
@@ -2851,6 +2954,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                   final s = h.segment!;
                   final swatchColor = resolveNormalPipeColor(s, _networkColorMode);
                   return ListTile(
+                    key: ValueKey(('segment', s.localUuid)),
                     dense: true,
                     leading: Container(
                       width: 24,
@@ -2871,9 +2975,10 @@ class MapScreenState extends ConsumerState<MapScreen>
             ),
           ),
         );
-      },
+      }),
     );
-    if (chosen == null || !mounted) return;
+    final chosen = resolve(selection);
+    if (chosen == null) return;
     if (chosen is BoilerHouseResponse) {
       _onBoilerHouseMarkerTap(chosen);
     } else if (chosen is SavedLocationResponse) {
@@ -3047,6 +3152,12 @@ class MapScreenState extends ConsumerState<MapScreen>
         backgroundColor: Colors.transparent,
         builder: (ctx) => PipeSegmentSheet(
           segment: seg,
+          onSave: (draft) => edCtrl.saveSegmentAndNodes(
+            segment: draft,
+            upsertNodes: upsertNodes,
+            clearDrawing: isNew,
+            pendingStartEdgeCut: pendingStartEdgeCut,
+          ),
           previousTemplate: edState.lastSavedTemplate,
           canWrite: canWrite,
           isNewSegment: isNew,
@@ -3090,16 +3201,10 @@ class MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    final saved = await edCtrl.saveSegmentAndNodes(
-      segment: result.savedSegment,
-      upsertNodes: upsertNodes,
-      clearDrawing: isNew,
-      pendingStartEdgeCut: pendingStartEdgeCut,
-    );
-    if (!mounted) return;
+    final saved = result.savedSegment;
     setState(() => _selectedSegmentUuid = null);
 
-    if (result.continueFromEnd) {
+    if (result.continueFromEnd && _canContinueNetwork()) {
       NetworkNodeModel? endNode = explicitEndNode;
       if (endNode == null) {
         final allNodes = ref.read(mapDataProvider).networkNodes;
@@ -3130,6 +3235,10 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
+  bool _canContinueNetwork() => _sameHouseSession &&
+      ref.read(currentOrganizationFunctionProvider).hasRso &&
+      ref.read(permissionStateProvider).allowsAction(PermissionKey.heatingNetworkWrite);
+
   Future<void> _openNodeSheet(NetworkNodeModel node) async {
     final canWrite = ref
         .read(permissionStateProvider)
@@ -3137,25 +3246,15 @@ class MapScreenState extends ConsumerState<MapScreen>
     final canCreateIncident = ref.read(canCreateIncidentProvider);
     final edCtrl = ref.read(networkEditorProvider.notifier);
 
-    final mapDataNow = ref.read(mapDataProvider);
-    final adjacentSegs = mapDataNow.pipeSegments.where((s) {
-      if (s.isDeleted) return false;
-      final matchStart = s.startNodeLocalUuid == node.localUuid ||
-          (node.backendId != null && s.startNodeId == node.backendId);
-      final matchEnd = s.endNodeLocalUuid == node.localUuid ||
-          (node.backendId != null && s.endNodeId == node.backendId);
-      return matchStart || matchEnd;
-    }).toList();
-
     final result = await showModalBottomSheet<NetworkNodeSheetResult>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => NetworkNodeSheet(
         node: node,
+        onSave: edCtrl.saveNode,
         canWrite: canWrite,
-        adjacentSegments: adjacentSegs,
-        allNodes: mapDataNow.networkNodes,
+        followMap: true,
         onCreateIncidentHere: canCreateIncident
             ? () => _openCreateIncidentFromNode(node)
             : null,
@@ -3181,8 +3280,8 @@ class MapScreenState extends ConsumerState<MapScreen>
     setState(() => _selectedNodeUuid = null);
     if (result == null) return;
 
-    final saved = await edCtrl.saveNode(result.savedNode);
-    if (result.continueFromHere && mounted) {
+    final saved = result.savedNode;
+    if (result.continueFromHere && _canContinueNetwork()) {
       _collapseSheet();
       if (!ref.read(networkEditorProvider).isActive) {
         edCtrl.enterEditor(initialAimMode: _defaultAimMode());
@@ -3273,7 +3372,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   /// сами: переводим координаты объектов в точки экрана и берём
   /// ближайший в радиусе.
   Object? _objectUnderPoint(Offset screenPoint) {
-    final hit = _buildingLayerKey.currentState?.hitTestBuilding(
+    final hit = _buildingLayerKey.currentState?.hitTestMapObject(
         screenPoint, fallbackRadiusPt: _longPressHitRadius);
     return hit?.house ?? hit?.boilerHouse;
   }
@@ -3575,12 +3674,6 @@ class MapScreenState extends ConsumerState<MapScreen>
     final tileConfig = ref.watch(resolvedMapTileSourceProvider);
 
     final offlineTiles = ref.watch(isOfflineProvider);
-    ref.listen<bool>(isOfflineProvider, (wasOffline, offline) {
-      if (wasOffline == true && !offline &&
-          ref.read(advanceMenuProvider).asData?.value.isEmpty == true) {
-        ref.invalidate(advanceMenuProvider);
-      }
-    });
     _chooseInitialArea(rawMapData, offlineTiles);
 
     return Scaffold(
@@ -3702,9 +3795,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                     hoveredBoilerHouseId: _hoveredBoilerHouseId,
                     hoveredBoilerNodeUuids: hoveredBoilerNodeUuids,
                     emergencyNodeIds: mapVisualData.emergencyNodeIds,
-                    onNodeTap: (node) => _selectNetworkHit(
-                      NetworkHitCandidate.node(distancePx: 0, node: node),
-                    ),
+                    canActivateOnMap: kIsWeb ? _canActivateMapNode : null,
                   );
                 } else {
                   _cachedNetworkPolylines = const [];
@@ -3748,9 +3839,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                       hoveredBoilerHouseId: _hoveredBoilerHouseId,
                       hoveredBoilerNodeUuids: hoveredBoilerNodeUuids,
                       emergencyNodeIds: mapVisualData.emergencyNodeIds,
-                      onNodeTap: (node) => _selectNetworkHit(
-                        NetworkHitCandidate.node(distancePx: 0, node: node),
-                      ),
+                      canActivateOnMap: kIsWeb ? _canActivateMapNode : null,
                     );
                   }
                 }
@@ -3986,14 +4075,10 @@ class MapScreenState extends ConsumerState<MapScreen>
                           ),
                         if ((ref.watch(mapShowPipesProvider) || editorState.isActive) &&
                             _cachedNetworkNodeMarkers.isNotEmpty)
-                          IgnorePointer(
-                            // Выбор узла проходит через общий hit-test карты:
-                            // жест скрытого маркера не должен перехватывать фасад.
-                            ignoring: true,
-                            child: MarkerLayer(
-                              markers: _cachedNetworkNodeMarkers,
-                              rotate: true,
-                            ),
+                          HeatingNetworkNodeLayer(
+                            markers: _cachedNetworkNodeMarkers,
+                            selectionEnabled: mapAllowsObjectSelection(editorState),
+                            web: kIsWeb,
                           ),
                         if (canReadNetwork && _showTemporaryRepairs && _currentMapZoom >= 13.0)
                           IgnorePointer(
@@ -4133,6 +4218,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                           return MarkerLayer(markers: markers, rotate: true);
                         },
                       ),
+                      if (kIsWeb) MapEditorPointerLayer(editor: editorState),
                     ],
                   ),
                 ),
@@ -5101,7 +5187,10 @@ class MapScreenState extends ConsumerState<MapScreen>
           accentColor: Colors.teal,
           onTap: () => Navigator.push(
             context,
-            MaterialPageRoute<void>(builder: (_) => const FinanceHome()),
+            MaterialPageRoute<void>(
+              settings: FinanceHome.hostSettings,
+              builder: (_) => const FinanceHome(),
+            ),
           ),
         ),
       // Подменю отчётов: отчёты по инцидентам/сменам + реестры и конструктор из настроек.
@@ -5825,28 +5914,63 @@ class MapScreenState extends ConsumerState<MapScreen>
     if (_tappedItem != null && _tappedPosition != null) {
       return _buildInfoPopup(canReadNetwork: canReadNetwork);
     }
-    if (_selectedSegmentUuid != null && !_isSegmentSheetOpen) {
+    if (canReadNetwork && _selectedSegmentUuid != null && !_isSegmentSheetOpen) {
       return _buildPipeSegmentCallout(mapVisualData, canWriteNetwork);
     }
-    if (_selectedTemporaryRepairIncident != null && ref.read(canReadIncidentsProvider)) {
+    if (canReadNetwork && _selectedTemporaryRepairIncident != null && ref.read(canReadIncidentsProvider)) {
       return _buildTemporaryRepairCallout(
         mapVisualData,
         canWriteNetwork: canWriteNetwork,
       );
     }
     if (_selectedSchematicHit != null) {
-      final hit = _selectedSchematicHit!;
+      final selected = _selectedSchematicHit!;
+      final hit = _currentSchematic(selected, mapVisualData);
+      if (hit == null) {
+        _selectedSchematicHit = null;
+        return const SizedBox.shrink();
+      }
       return _positionMiniCardSlot(
         SchematicLineMiniCard(
           hit: hit,
           onClose: () => setState(() => _selectedSchematicHit = null),
           onStartRealRoute: canWriteNetwork
-              ? () => _startRealRouteFromSchematic(hit)
+              ? () {
+                  if (!_canContinueNetwork() || _selectedSchematicHit != selected) return;
+                  final current = _currentSchematic(selected, _visibleMapData);
+                  if (current != null) _startRealRouteFromSchematic(current);
+                }
               : null,
         ),
       );
     }
     return const SizedBox.shrink();
+  }
+
+  SchematicConnectionHit? _currentSchematic(SchematicConnectionHit hit, MapDataState data) {
+    final rights = ref.read(permissionStateProvider);
+    if (!_sameHouseSession ||
+        !ref.read(currentOrganizationFunctionProvider).hasRso ||
+        !rights.hasPermission(PermissionKey.savedLocationRead) ||
+        !rights.hasPermission(PermissionKey.boilerHouseRead) ||
+        data.connectedLocationIds.contains(hit.location.id)) {
+      return null;
+    }
+    final boiler = data.boilerHouses.where((b) => b.id == hit.boilerHouse.id).firstOrNull;
+    final house = data.locations.where((h) => h.id == hit.location.id).firstOrNull;
+    if (boiler == null || house == null || house.boilerHouseId != boiler.id ||
+        (boiler.latitude == 0 && boiler.longitude == 0)) {
+      return null;
+    }
+    return SchematicConnectionHit(
+      boilerHouse: boiler,
+      location: house,
+      distancePx: hit.distancePx,
+      straightLengthM: haversineDistanceM(
+        LatLng(boiler.latitude, boiler.longitude),
+        LatLng(house.latitude, house.longitude),
+      ),
+    );
   }
 
   /// Общая геометрия слота для всех плавающих мини-карточек (Котельная, Дом, Участок трассы, Хомут, Схематическая линия):
@@ -6061,6 +6185,13 @@ class MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
+  bool _canOpenSegment(PipeSegmentModel segment) =>
+      _sameHouseSession &&
+      _selectedSegmentUuid == segment.localUuid &&
+      ref.read(currentOrganizationFunctionProvider).hasRso &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.heatingNetworkRead) &&
+      ref.read(mapDataProvider).pipeSegments.contains(segment);
+
   Widget _buildPipeSegmentCallout(MapDataState data, bool canWriteNetwork) {
     PipeSegmentModel? selectedSeg;
     for (final s in data.pipeSegments) {
@@ -6096,9 +6227,15 @@ class MapScreenState extends ConsumerState<MapScreen>
         isEmergency: isEmergency,
         emergencySeverity: severity,
         activeTemporaryRepairsCount: activeClamps,
-        onOpenFullCard: () => _openSegmentSheet(seg),
+        onOpenFullCard: () {
+          if (_canOpenSegment(seg)) _openSegmentSheet(seg);
+        },
         onClose: () => setState(() => _selectedSegmentUuid = null),
-        onContinueFromEnd: canWriteNetwork ? () => _continueSegmentFromEnd(seg) : null,
+        onContinueFromEnd: canWriteNetwork
+            ? () {
+                if (_canOpenSegment(seg) && _canContinueNetwork()) _continueSegmentFromEnd(seg);
+              }
+            : null,
       ),
     );
   }
@@ -6914,6 +7051,7 @@ class MapScreenState extends ConsumerState<MapScreen>
           sliver: PagedHouseList(
             key: ValueKey((ref.watch(houseSessionProvider), rights.hasPermission(PermissionKey.scopeAllObjects))),
             keepRowsDuringRefresh: rights.hasPermission(PermissionKey.scopeAllObjects),
+            onBoilerRefresh: _trackBoilerRefresh,
             boilerHouseId: hasRso ? _selectedBoilerHouse?.id : null,
             houseKind: kind,
             query: query,
@@ -7987,6 +8125,17 @@ class MapScreenState extends ConsumerState<MapScreen>
   // --------------------------------------------------------------------------
   // Selected Boiler House Glass Header
   // --------------------------------------------------------------------------
+  // A directory summary may arrive while the selected boiler still has
+  // an inert preview. Never pair that preview with a different total.
+  void _trackBoilerRefresh(int id, int? previewCount, Future<void> done) {
+    setState(() => _boilerRefresh = (id: id, previewCount: previewCount, done: done));
+    unawaited(done.then((_) {
+      if (mounted && identical(_boilerRefresh?.done, done)) {
+        setState(() => _boilerRefresh = null);
+      }
+    }));
+  }
+
   int? _directoryHouseCount(
     LocationDirectory directory,
     int? boilerId,
@@ -8006,7 +8155,11 @@ class MapScreenState extends ConsumerState<MapScreen>
         ? directory
         : ref.watch(matchingHouseCountsProvider((query: query, kind: kind))).asData?.value;
     if (totals == null) return null;
-    return boilerId == null ? totals.activeCount : totals.countForBoiler(boilerId);
+    if (boilerId == null) return totals.activeCount;
+    final count = totals.countForBoiler(boilerId);
+    final refresh = _boilerRefresh;
+    if (query.isEmpty && refresh?.id == boilerId && refresh?.previewCount != count) return null;
+    return count;
   }
 
   // The boiler header describes its houses, independent of the address text.
@@ -8282,7 +8435,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       }
       return;
     }
-    // Сервер снимает привязки домов и удаляет инциденты котельной.
+    // Сервер снимает привязки домов, но не удаляет связанные инциденты.
     if (ref.read(isOfflineProvider)) {
       _showOnlineOnly('Удаление котельной');
       return;
@@ -8291,7 +8444,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     final confirm = await showIosConfirmDialog(
       context,
       title: 'Удалить котельную?',
-      message: 'Котельная «${bh.address}» и её инциденты будут удалены.\n\n'
+      message: 'Котельная «${bh.address}» будет удалена. Если есть инциденты, сначала отвяжите их в карточках.\n\n'
           'Дома и лицевые счета сохранятся. '
           '${isRsoOnly ? 'Дома без ручного решения о возврате будут сняты с баланса и исключены из расчётов и отчётов.' : 'У домов больше не будет привязки к этой котельной.'}',
       confirmLabel: 'Удалить',
@@ -8299,17 +8452,34 @@ class MapScreenState extends ConsumerState<MapScreen>
       icon: Icons.delete_outline_rounded,
     );
     
-    if (confirm && _boilerActions.delete) {
+    if (confirm && mounted && _boilerActions.delete) {
       if (ref.read(isOfflineProvider)) {
         _showOnlineOnly('Удаление котельной');
         return;
       }
       try {
-        await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id);
+        final version = deletionVersion(bh.updatedAt ?? bh.createdAt);
+        if (version == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Обновите карточку котельной перед удалением.')),
+          );
+          return;
+        }
+        await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id, ifUnmodifiedSince: version);
         if (mounted && _sameHouseSession) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Котельная удалена')));
         }
       } catch (e) {
+        if (mapDeletionConflict(e) && _boilerActions.delete) {
+          // Не повторяем DELETE даже при успешной загрузке новой версии.
+          try {
+            await ref.read(boilerHouseServiceProvider).getBoilerHouse(
+              bh.id, requireServer: true, isCurrent: () => _boilerActions.delete,
+            );
+          } catch (_) {
+            // Сохраняем исходную ошибку конфликта.
+          }
+        }
         if (mounted && _sameHouseSession) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ErrorMessageMapper.map(e))));
         }
@@ -8460,6 +8630,15 @@ class MapScreenState extends ConsumerState<MapScreen>
       if (!mounted || !_sameHouseSession || !deleted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Дом удалён')));
     } catch (error) {
+      if (mapDeletionConflict(error) && _houseActions.delete) {
+        try {
+          await ref.read(locationServiceProvider).getSavedLocation(
+            loc.id, requireServer: true, isCurrent: () => _houseActions.delete,
+          );
+        } catch (_) {
+          // Не заменяем конфликт ошибкой перечитывания.
+        }
+      }
       if (mounted && _sameHouseSession) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(houseActionError(error))));
       }

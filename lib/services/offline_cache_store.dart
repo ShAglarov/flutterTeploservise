@@ -347,7 +347,8 @@ class OfflineCacheStore {
         await (_db.select(_db.pendingChanges)..where(
               (r) =>
                   r.entityType.equals(OfflineCollections.account) &
-                  r.syncStatus.isNotIn(const ['synced', 'resolved']),
+                  r.syncStatus.isNotIn(const ['synced', 'resolved']) &
+                  (r.actionType.isNotValue('delete') | r.syncStatus.isIn(const ['pending', 'syncing'])),
             ))
             .get();
     return {

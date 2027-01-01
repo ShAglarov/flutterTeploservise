@@ -15,14 +15,18 @@ import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../models/heating_network_models.dart';
+import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../repositories/sync_repository.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/heating_network_service.dart';
+import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/heating_network_styles.dart';
 import '../live_conflict_guard.dart';
+import 'network_sheet_save.dart';
 import 'network_editor_overlay.dart';
 
 class PipeSegmentSheetResult {
@@ -39,6 +43,7 @@ class PipeSegmentSheet extends ConsumerStatefulWidget {
   final PipeSegmentModel segment;
   final PipeSegmentModel? previousTemplate;
   final bool canWrite;
+  final Future<PipeSegmentModel> Function(PipeSegmentModel)? onSave;
   final bool isNewSegment;
   final int activeTemporaryRepairsCount;
   final List<PipeInspectionModel>? initialInspections;
@@ -53,6 +58,7 @@ class PipeSegmentSheet extends ConsumerStatefulWidget {
     required this.segment,
     this.previousTemplate,
     required this.canWrite,
+    this.onSave,
     this.isNewSegment = false,
     this.activeTemporaryRepairsCount = 0,
     this.initialInspections,
@@ -68,7 +74,7 @@ class PipeSegmentSheet extends ConsumerStatefulWidget {
 }
 
 class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
-    with RealtimeScreenMixin<PipeSegmentSheet> {
+    with RealtimeScreenMixin<PipeSegmentSheet>, NetworkSheetSave<PipeSegmentSheet> {
   late PipeSegmentModel _source;
   int _photosRequest = 0;
   int _inspectionsRequest = 0;
@@ -156,7 +162,13 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
         reloadSnapshot: () async {
           final records = await ref.read(syncRepositoryProvider).getActivePipeSegments();
           final item = records.where((record) => record.backendId == _source.backendId).firstOrNull;
-          return item == null ? null : _snapshot(item);
+          if (item == null) return null;
+          // toBatchJson пропускает null. В полном снимке пропавшее поле
+          // очищено, а в частичном событии оно могло просто не измениться.
+          return {
+            for (final key in _source.toBatchJson().keys) key: null,
+            ..._snapshot(item),
+          };
         },
       )..attach(ref.read(realtimeEventBusProvider), ref: ref);
     }
@@ -191,20 +203,29 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     }
   }
 
+  // The compact map label rounds to decimetres. Never use it to initialise
+  // an editable field, including when a live update patches an open sheet.
+  static String _lengthInput(double? meters) {
+    if (meters == null) return '';
+    if (meters == 0) return '0';
+    final text = meters.toString();
+    return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
+  }
+
+  static double _roundToCentimetres(double meters) => double.parse(meters.toStringAsFixed(2));
+
+  static String _previewLength(double meters) => _lengthInput(_roundToCentimetres(meters));
+
   void _initFromModel(PipeSegmentModel s) {
     _nameCtrl = TextEditingController(text: s.name ?? '');
-    _manualLenCtrl = TextEditingController(
-      text: s.manualLengthM != null ? PipeSegmentModel.formatLengthMeters(s.manualLengthM!) : '',
-    );
+    _manualLenCtrl = TextEditingController(text: _lengthInput(s.manualLengthM));
     _installYearCtrl = TextEditingController(text: s.installYear?.toString() ?? '');
     _overhaulYearCtrl = TextEditingController(text: s.overhaulYear?.toString() ?? '');
     _wallCtrl = TextEditingController(
       text: s.wallThicknessMm != null ? s.wallThicknessMm!.toString() : '',
     );
     _depthCtrl = TextEditingController(text: s.depthM != null ? s.depthM!.toString() : '');
-    _casingLenCtrl = TextEditingController(
-      text: s.casingLengthM != null ? s.casingLengthM!.toStringAsFixed(1) : '',
-    );
+    _casingLenCtrl = TextEditingController(text: _lengthInput(s.casingLengthM));
     _casingDnCtrl = TextEditingController(text: s.casingDiameterMm?.toString() ?? '');
     _notesCtrl = TextEditingController(text: s.notes ?? '');
     _applyModelFields(s);
@@ -246,8 +267,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
       _nameCtrl.text = s.name ?? '';
     }
     if (changed == null || changed.contains('manual_length_m')) {
-      _manualLenCtrl.text =
-        s.manualLengthM != null ? PipeSegmentModel.formatLengthMeters(s.manualLengthM!) : '';
+      _manualLenCtrl.text = _lengthInput(s.manualLengthM);
     }
     if (changed == null || changed.contains('install_year')) {
       _installYearCtrl.text = s.installYear?.toString() ?? '';
@@ -262,7 +282,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
       _depthCtrl.text = s.depthM != null ? s.depthM!.toString() : '';
     }
     if (changed == null || changed.contains('casing_length_m')) {
-      _casingLenCtrl.text = s.casingLengthM != null ? s.casingLengthM!.toStringAsFixed(1) : '';
+      _casingLenCtrl.text = _lengthInput(s.casingLengthM);
     }
     if (changed == null || changed.contains('casing_diameter_mm')) {
       _casingDnCtrl.text = s.casingDiameterMm?.toString() ?? '';
@@ -764,21 +784,17 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
   }
 
   String? _manualLengthError() {
-    final raw = _manualLenCtrl.text.trim();
-    if (raw.isEmpty) return null;
-    final parsed = double.tryParse(raw.replaceAll(',', '.'));
-    if (parsed == null || parsed <= 0 || parsed > 100000) {
-      return 'Введите длину больше 0 (до 100 000 м)';
-    }
-    return null;
+    if (_manualLenCtrl.text.trim().isEmpty || _parseManualLength() != null) return null;
+    return 'Введите длину больше 0 с точностью до сантиметра (до 100 000 м)';
   }
 
   double? _parseManualLength() {
     final raw = _manualLenCtrl.text.trim();
-    if (raw.isEmpty) return null;
     final parsed = double.tryParse(raw.replaceAll(',', '.'));
-    if (parsed == null || parsed <= 0 || parsed > 100000) return null;
-    return double.parse(parsed.toStringAsFixed(2));
+    if (parsed == null || !parsed.isFinite || parsed <= 0 || parsed > 100000) return null;
+    if (parsed == _source.manualLengthM) return parsed;
+    final rounded = _roundToCentimetres(parsed);
+    return rounded > 0 ? rounded : null;
   }
 
   void _nudgeManualLength(double deltaMeters) {
@@ -786,7 +802,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     final base = _parseManualLength() ?? _source.calculatedLengthM;
     final next = (base + deltaMeters).clamp(0.5, 100000.0);
     setState(() {
-      _manualLenCtrl.text = PipeSegmentModel.formatLengthMeters(next);
+      _manualLenCtrl.text = _lengthInput(_roundToCentimetres(next));
     });
   }
 
@@ -1054,7 +1070,8 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
 
     return _source.copyWith(
       updatedAt: _conflictCtrl?.baseVersion,
-      name: _nameCtrl.text.trim().isEmpty ? _source.name : _nameCtrl.text.trim(),
+      name: _nameCtrl.text.trim(),
+      clearName: _nameCtrl.text.trim().isEmpty,
       manualLengthM: manualLen,
       clearManualLength: manualLen == null,
       networkRole: _role,
@@ -1076,7 +1093,9 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
       depthM: depthM,
       surfaceType: _surfaceType,
       installYear: installY,
+      clearInstallYear: _installYearCtrl.text.trim().isEmpty,
       overhaulYear: overhaulY,
+      clearOverhaulYear: _overhaulYearCtrl.text.trim().isEmpty,
       conditionStatus: _condition,
       wearPercent: _hasWear ? _wearPercent : null,
       pressureClass: _pressureClass,
@@ -1093,6 +1112,66 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     );
   }
 
+  final _session = TenantService.sessionGeneration;
+  bool _confirmingDelete = false;
+  String? _deleteError;
+
+  bool _checkDeleteAccess() {
+    if (widget.isNewSegment || widget.onDelete == null) return false;
+    String? error;
+    if (!widget.canWrite ||
+        _session != TenantService.sessionGeneration ||
+        !ref.read(currentOrganizationFunctionProvider).hasRso ||
+        !ref.read(permissionStateProvider).allowsAction(PermissionKey.heatingNetworkWrite)) {
+      error = 'Нет права удалять участки тепловой сети.';
+    } else if (_conflictCtrl?.hasWarning == true ||
+        (_conflictCtrl != null && _conflictCtrl!.baseVersion != widget.segment.updatedAt)) {
+      error = 'Участок изменился. Откройте его заново перед удалением.';
+    }
+    if (_deleteError != error) setState(() => _deleteError = error);
+    return error == null;
+  }
+
+  Future<void> _confirmDelete() async {
+    if (_confirmingDelete || !_checkDeleteAccess()) return;
+    _confirmingDelete = true;
+    final segment = widget.segment;
+    final name = segment.name?.trim();
+    final label = name == null || name.isEmpty ? segment.shortMapLabel : name;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: const Text('Удалить участок?'),
+          content: Text(
+            'Участок «$label» исчезнет с карты. После синхронизации его удаление '
+            'увидят другие сотрудники. Несохранённые изменения пропадут.',
+          ),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Theme.of(dialog).colorScheme.error),
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Удалить участок'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true || ModalRoute.of(context)?.isCurrent != true) return;
+      if (widget.segment.localUuid != segment.localUuid || !_checkDeleteAccess()) return;
+      final delete = widget.onDelete!;
+      Navigator.pop(context);
+      delete();
+    } finally {
+      _confirmingDelete = false;
+    }
+  }
+
   void _submit({required bool continueFromEnd}) {
     if (_conflictCtrl?.hasWarning == true) return;
     if (_manualLengthError() != null) {
@@ -1101,24 +1180,42 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
       return;
     }
     HapticFeedback.selectionClick();
-    Navigator.pop(
-      context,
-      PipeSegmentSheetResult(
-        savedSegment: _buildResultModel(),
+    saveNetworkSheet(
+      draft: _buildResultModel(),
+      save: widget.onSave,
+      result: (saved) => PipeSegmentSheetResult(
+        savedSegment: saved,
         continueFromEnd: continueFromEnd,
       ),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => networkSheet(
+    hasWriter: widget.onSave != null,
+    canWrite: widget.canWrite,
+    content: _content,
+  );
+
+  Widget _content(bool canWrite, Widget notice) {
     final theme = Theme.of(context);
     final previewModel = _buildResultModel();
     final previewColor = resolveNormalPipeColor(previewModel, NetworkColorMode.material);
     final effLen = previewModel.effectiveLengthM;
     final singlePipeLen = previewModel.singlePipeLengthM;
     final age = previewModel.ageYears();
-    final readOnly = !widget.canWrite;
+    final readOnly = !canWrite;
+    // У черновика уже стоит pending до первой записи в локальную очередь.
+    // Статус участка не определяет доступность сети.
+    final syncLabel = switch (_source.syncStatus) {
+      'failed' => 'Ошибка отправки',
+      'conflict' => 'Конфликт изменений',
+      _ when widget.isNewSegment => 'Не сохранён',
+      'pending' => 'Ожидает отправки',
+      'syncing' => 'Отправляется',
+      'synced' => null,
+      _ => 'Не синхронизирован',
+    };
 
     return DraggableScrollableSheet(
       initialChildSize: 0.78,
@@ -1182,28 +1279,41 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                           Text(
                             widget.isNewSegment
                                 ? 'Новый участок теплотрассы'
-                                : (widget.segment.name?.isNotEmpty == true
-                                    ? widget.segment.name!
+                                : (_source.name?.isNotEmpty == true
+                                    ? _source.name!
                                     : 'Участок теплотрассы'),
                             style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          Text(
-                            'Трасса: ${PipeSegmentModel.formatLengthMeters(effLen)} м'
-                            '${previewModel.isManualLength ? ' (вруч.)' : ''}'
-                            ' • $_pipeCount-тр: ${PipeSegmentModel.formatLengthMeters(singlePipeLen)} м'
-                            '${age != null ? ' • Возраст: $age л.' : ''}',
-                            style: theme.textTheme.bodySmall,
+                          // В неподвижной шапке занимаем ещё одну строку только
+                          // когда статус не умещается рядом с длиной трассы.
+                          Wrap(
+                            spacing: 12,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                'Трасса: ${_previewLength(effLen)} м'
+                                '${previewModel.isManualLength ? ' (вруч.)' : ''}'
+                                ' • $_pipeCount-тр: ${_previewLength(singlePipeLen)} м'
+                                '${age != null ? ' • Возраст: $age л.' : ''}',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                              if (syncLabel != null)
+                                Text(
+                                  syncLabel,
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color: switch (_source.syncStatus) {
+                                      'failed' || 'conflict' => theme.colorScheme.error,
+                                      _ => theme.colorScheme.primary,
+                                    },
+                                  ),
+                                ),
+                            ],
                           ),
                         ],
                       ),
                     ),
-                    if (widget.segment.isPendingSync)
-                      const Chip(
-                        label: Text('Офлайн', style: TextStyle(fontSize: 11)),
-                        visualDensity: VisualDensity.compact,
-                      ),
                   ],
                 ),
               ),
@@ -1469,88 +1579,8 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                       const SizedBox(height: 8),
                     ],
 
-                    // ─── ТЕПЛОВАЯ НАГРУЗКА И ПРОПУСКНАЯ СПОСОБНОСТЬ (Гкал/ч) ───
-                    if (_heatLoadNotice != null)
-                      _retryButton('segment_load_retry', _heatLoadNotice!, _loadSegmentHeatLoad),
-                    if (_heatLoad != null) ...[
-                      Builder(
-                        builder: (_) {
-                          final hl = _heatLoad!;
-                          final accent = hl.isBottleneck
-                              ? HeatingNetworkPalette.ageDilapidated
-                              : HeatingNetworkPalette.steelPpuPe;
-                          return Container(
-                            key: const ValueKey('segment_heat_load_card'),
-                            margin: const EdgeInsets.only(bottom: 10),
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: accent.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: accent.withValues(alpha: 0.45)),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Icon(Icons.whatshot_rounded, size: 16, color: accent),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        'Тепловая нагрузка участка: ${hl.totalLoadGcalH.toStringAsFixed(3)} Гкал/ч',
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: accent,
-                                        ),
-                                      ),
-                                    ),
-                                    if (hl.loadRatioPercent != null)
-                                      Text(
-                                        '${hl.loadRatioPercent!.toStringAsFixed(0)}%',
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: accent,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  'Отопление: ${hl.heatingLoadGcalH.toStringAsFixed(3)} • ГВС: ${hl.dhwLoadGcalH.toStringAsFixed(3)} Гкал/ч'
-                                  '${hl.maxCapacityGcalH != null ? ' • Макс. для Ду${hl.dnSupplyMm ?? '?'} (${hl.tempSchedule ?? '95/70'}): ${hl.maxCapacityGcalH!.toStringAsFixed(2)} Гкал/ч' : ''}'
-                                  ' • Домов ниже: ${hl.downstreamHousesCount}',
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                                if (hl.isBottleneck) ...[
-                                  const SizedBox(height: 4),
-                                  Container(
-                                    key: const ValueKey('segment_bottleneck_badge'),
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                    decoration: BoxDecoration(
-                                      color: accent.withValues(alpha: 0.18),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      'Гидравлическое узкое место: нагрузка превышает пропускную способность Ду${hl.dnSupplyMm ?? '?'}',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: accent,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-
                     // Инструменты геометрии существующего участка
-                    if (widget.canWrite && !widget.isNewSegment) ...[
+                    if (canWrite && !widget.isNewSegment) ...[
                       Wrap(
                         spacing: 8,
                         runSpacing: 6,
@@ -1578,20 +1608,19 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: HeatingNetworkPalette.emergencyFull,
                               ),
-                              onPressed: () {
-                                Navigator.pop(context);
-                                widget.onDelete!();
-                              },
+                              onPressed: _confirmDelete,
                               icon: const Icon(Icons.delete_outline_rounded, size: 16),
                               label: const Text('Удалить'),
                             ),
+                          if (_deleteError != null)
+                            Text(_deleteError!, style: TextStyle(color: theme.colorScheme.error)),
                         ],
                       ),
                       const SizedBox(height: 10),
                     ],
 
                     // Переключатель «Заполнить как предыдущий участок» (ускорение рисования цепи!)
-                    if (widget.canWrite && widget.previousTemplate != null) ...[
+                    if (canWrite && widget.previousTemplate != null) ...[
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         dense: true,
@@ -1610,7 +1639,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                     ],
 
                     // Готовые типовые шаблоны труб РСО (заполнение в 1 нажатие без ручного перебора!)
-                    if (widget.canWrite) ...[
+                    if (canWrite) ...[
                       const _SectionTitle('Быстрый выбор типовой трубы (1 нажатие)'),
                       _HorizontalMouseScroll(
                         builder: (context, scrollController) => SingleChildScrollView(
@@ -1712,6 +1741,88 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                       const SizedBox(height: 10),
                     ],
 
+                    // Нагрузка приходит асинхронно. Карточка и кнопка повтора
+                    // не должны сдвигать инструменты и шаблоны под пальцем.
+                    // ─── ТЕПЛОВАЯ НАГРУЗКА И ПРОПУСКНАЯ СПОСОБНОСТЬ (Гкал/ч) ───
+                    if (_heatLoadNotice != null)
+                      _retryButton('segment_load_retry', _heatLoadNotice!, _loadSegmentHeatLoad),
+                    if (_heatLoad != null) ...[
+                      Builder(
+                        builder: (_) {
+                          final hl = _heatLoad!;
+                          final accent = hl.isBottleneck
+                              ? HeatingNetworkPalette.ageDilapidated
+                              : HeatingNetworkPalette.steelPpuPe;
+                          return Container(
+                            key: const ValueKey('segment_heat_load_card'),
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: accent.withValues(alpha: 0.45)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(Icons.whatshot_rounded, size: 16, color: accent),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        'Тепловая нагрузка участка: ${hl.totalLoadGcalH.toStringAsFixed(3)} Гкал/ч',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: accent,
+                                        ),
+                                      ),
+                                    ),
+                                    if (hl.loadRatioPercent != null)
+                                      Text(
+                                        '${hl.loadRatioPercent!.toStringAsFixed(0)}%',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: accent,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'Отопление: ${hl.heatingLoadGcalH.toStringAsFixed(3)} • ГВС: ${hl.dhwLoadGcalH.toStringAsFixed(3)} Гкал/ч'
+                                  '${hl.maxCapacityGcalH != null ? ' • Макс. для Ду${hl.dnSupplyMm ?? '?'} (${hl.tempSchedule ?? '95/70'}): ${hl.maxCapacityGcalH!.toStringAsFixed(2)} Гкал/ч' : ''}'
+                                  ' • Домов ниже: ${hl.downstreamHousesCount}',
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                                if (hl.isBottleneck) ...[
+                                  const SizedBox(height: 4),
+                                  Container(
+                                    key: const ValueKey('segment_bottleneck_badge'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: accent.withValues(alpha: 0.18),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      'Гидравлическое узкое место: нагрузка превышает пропускную способность Ду${hl.dnSupplyMm ?? '?'}',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: accent,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+
                     // Название участка
                     TextField(
                       controller: _nameCtrl,
@@ -1729,15 +1840,15 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                     Builder(
                       builder: (context) {
                         final calcLen = _source.calculatedLengthM;
-                        final calcStr = PipeSegmentModel.formatLengthMeters(calcLen);
+                        final calcStr = _previewLength(calcLen);
                         final manualVal = _parseManualLength();
                         final manualErr = _manualLengthError();
                         final hasText = _manualLenCtrl.text.trim().isNotEmpty;
-                        final singleStr = PipeSegmentModel.formatLengthMeters(singlePipeLen);
-                        final diff = manualVal != null ? manualVal - calcLen : null;
+                        final singleStr = _previewLength(singlePipeLen);
+                        final diff = manualVal != null ? _roundToCentimetres(manualVal - calcLen) : null;
                         final diffPrefix = diff != null && diff > 0 ? '+' : '';
                         final diffStr = diff != null
-                            ? '$diffPrefix${PipeSegmentModel.formatLengthMeters(diff)}'
+                            ? '$diffPrefix${_previewLength(diff)}'
                             : null;
                         final isManual = manualVal != null;
                         final badgeColor = isManual
@@ -2296,7 +2407,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                       ?.copyWith(fontWeight: FontWeight.w700),
                                 ),
                               ),
-                              if (widget.canWrite)
+                              if (canWrite)
                                 TextButton.icon(
                                   key: const ValueKey('add_crossing_btn'),
                                   onPressed: () => _showCrossingDialog(),
@@ -2338,10 +2449,10 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                   backgroundColor: accent.withValues(alpha: 0.13),
                                   side: BorderSide(color: accent.withValues(alpha: 0.5)),
                                   label: Text(label, style: const TextStyle(fontSize: 12)),
-                                  onPressed: widget.canWrite
+                                  onPressed: canWrite
                                       ? () => _showCrossingDialog(existing: item, editIndex: idx)
                                       : null,
-                                  onDeleted: widget.canWrite
+                                  onDeleted: canWrite
                                       ? () => setState(() => _crossings.removeAt(idx))
                                       : null,
                                 );
@@ -2548,7 +2659,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                   ? 'Фото шурфов и вскрытий'
                                   : 'Фото шурфов и вскрытий (${_photos.length})'),
                             ),
-                            if (widget.canWrite)
+                            if (canWrite)
                               TextButton.icon(
                                 onPressed: _uploadingPhoto ? null : _pickAndUploadPhoto,
                                 icon: _uploadingPhoto
@@ -2635,7 +2746,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                       ?.copyWith(fontWeight: FontWeight.w700),
                                 ),
                               ),
-                              if (widget.canWrite)
+                              if (canWrite)
                                 TextButton.icon(
                                   key: const ValueKey('add_inspection_btn'),
                                   onPressed: _savingInspection ? null : _showAddInspectionDialog,
@@ -2764,7 +2875,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                           ),
                                         )
                                       : null,
-                                  trailing: widget.canWrite
+                                  trailing: canWrite
                                       ? IconButton(
                                           tooltip: 'Удалить проверку',
                                           icon: const Icon(Icons.close_rounded, size: 18),
@@ -2782,7 +2893,8 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
               ),
 
               // Нижняя панель кнопок: Сохранить + «+ Продолжить с другой трубой»
-              if (widget.canWrite)
+              notice,
+              if (canWrite)
                 SafeArea(
                   top: false,
                   child: Padding(

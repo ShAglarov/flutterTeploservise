@@ -13,9 +13,11 @@ import '../utils/global_snack.dart' show scaffoldMessengerKey;
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import '../models/management_company_models.dart';
 import 'base_api_service.dart';
 import 'queue_authorization.dart';
+import 'permission_service.dart';
 import 'boiler_house_service.dart';
 import 'comment_service.dart';
 import 'comment_replay_access.dart';
@@ -48,6 +50,8 @@ final syncWorkerProvider = Provider<SyncWorker>((ref) {
     cacheStore: ref.watch(offlineCacheStoreProvider),
     dio: ref.watch(dioProvider),
     authorization: ref.watch(queueAuthorizationProvider),
+    canReadHouse: () => ref.mounted &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead),
     isServerUnreachable: () => ref.read(isOfflineProvider),
     probeServer: () => ref.read(serverReachabilityProvider.notifier).probeNow(),
   );
@@ -102,6 +106,7 @@ class SyncWorker {
   final Dio _dio;
   final bool Function() _isServerUnreachable;
   final QueueAuthorization? _authorization;
+  final bool Function()? _canReadHouse;
   bool get _canSend => !_disposed && (_authorization?.canSend ?? true);
   final Future<bool> Function()? _probeServer;
   StreamSubscription<void>? _inserts;
@@ -145,6 +150,7 @@ class SyncWorker {
     required Dio dio,
     required bool Function() isServerUnreachable,
     QueueAuthorization? authorization,
+    bool Function()? canReadHouse,
     Future<bool> Function()? probeServer,
     DateTime Function() now = DateTime.now,
   })  : _repository = repository,
@@ -159,6 +165,7 @@ class SyncWorker {
         _dio = dio,
         _probeServer = probeServer,
         _authorization = authorization,
+        _canReadHouse = canReadHouse,
         _isServerUnreachable = isServerUnreachable,
         _now = now;
 
@@ -380,7 +387,13 @@ class SyncWorker {
       if (change.entityType == 'account' && await _cacheStore.accountScope() == null) {
         return _Outcome.deferred;
       }
-      if (change.entityType != 'heating_network_batch') {
+      PendingNetworkGraph? network;
+      if (change.entityType == 'heating_network_batch') {
+        final batch = await _repository.claimNetworkBatch(change.id, attemptAt);
+        if (batch == null) return _Outcome.deferred;
+        network = batch.graph;
+        change = batch.change;
+      } else {
         final locked = await _repository.claimPending(change.id, attemptAt);
         if (locked == null) return _Outcome.deferred;
         change = locked;
@@ -402,7 +415,20 @@ class SyncWorker {
       // Служебные поля очереди — в заголовки, не в тело запроса.
       _idemKey = (payload.remove(SyncRepository.idempotencyField) as String?) ??
           'pc-${change.id}-${change.createdAt.millisecondsSinceEpoch}';
-      _baseVersion = payload.remove(SyncRepository.baseVersionField) as String?;
+      final base = payload.remove(SyncRepository.baseVersionField);
+      final mapDelete = change.actionType == 'delete' &&
+          const {'incident', 'boiler_house', 'saved_location'}.contains(change.entityType);
+      _baseVersion = mapDelete || change.entityType == 'account' && change.actionType == 'delete'
+          ? deletionVersion(base)
+          : base as String?;
+      if (mapDelete && (change.entityId ?? 0) > 0 && _baseVersion == null) {
+        // У старой очереди нет снимка, удаление которого подтвердили.
+        // Можно перечитать текущую запись, но нельзя удалять её по новой версии.
+        await _repository.updatePendingStatus(change.id, 'conflict',
+            lastError: 'Неизвестна версия записи. Снимите удаление в очереди и проверьте карточку заново.');
+        await _refreshFromServer(change);
+        return _Outcome.rejected;
+      }
 
       switch (change.entityType) {
         case 'incident':
@@ -426,7 +452,7 @@ class SyncWorker {
         case 'account':
           return await _processAccountChange(change, payload);
         case 'heating_network_batch':
-          await _processHeatingNetworkBatch(change);
+          await _processHeatingNetworkBatch(network);
           break;
         case 'equipment_batch':
           await _processEquipmentBatch();
@@ -447,7 +473,7 @@ class SyncWorker {
       await _repository.updatePendingStatus(change.id, 'pending');
       return _Outcome.deferred;
     } catch (e) {
-      if (deliveryPaused(e) ||
+      if (e is NetworkQueueSessionChanged || deliveryPaused(e) ||
           (e is DioException && e.type == DioExceptionType.cancel && !_canSend)) {
         await _repository.updatePendingStatus(change.id, 'pending');
         return _Outcome.deferred;
@@ -537,9 +563,20 @@ class SyncWorker {
     }
     if (isPermanentError(e) || e is UnsupportedError || e is FormatException ||
         newRetryCount >= maxServerErrorRetries) {
-      await _repository.updatePendingStatus(change.id, 'failed',
-          retryCount: newRetryCount, lastError: humanizeError(e), attemptedAt: attemptAt);
-      if (change.entityType == 'incident' || SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
+      // Правка дома уже видна на карте. После окончательного отказа
+      // возвращаем серверную карточку, сохраняя отклонённую правку в очереди.
+      final rejectedHouse = change.entityType == 'saved_location' &&
+          change.actionType == 'update' && const {400, 403, 422}.contains(status);
+      if (rejectedHouse && (change.entityId ?? 0) > 0) {
+        await _repository.rejectHouseEdit(change,
+            retryCount: newRetryCount, error: humanizeError(e), at: attemptAt);
+      } else {
+        await _repository.updatePendingStatus(change.id, 'failed',
+            retryCount: newRetryCount, lastError: humanizeError(e), attemptedAt: attemptAt);
+      }
+      if (rejectedHouse || change.entityType == 'incident' ||
+          change.entityType == 'account' && change.actionType == 'delete' ||
+          SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
         await _refreshFromServer(change);
       }
       _showToast('Ошибка синхронизации ($label): ${humanizeError(e)}');
@@ -617,7 +654,16 @@ class SyncWorker {
           await _boilerHouseService.getBoilerHouse(id, requireServer: true);
           break;
         case 'saved_location':
-          await _locationService.getSavedLocation(id, requireServer: true);
+          // Ответ 403 мог запустить проверку прав. Дожидаемся только
+          // начатой проверки в том же сеансе. readMapPoint повторно
+          // проверяет допуск и защищает более свежую правку в Drift.
+          if (!_canSend) {
+            final access = _authorization;
+            if (_disposed || access == null || !await access.waitForRecheck()) return;
+          }
+          bool current() => _canSend && (_canReadHouse?.call() ?? true);
+          if (!current()) return;
+          await _locationService.getSavedLocation(id, requireServer: true, isCurrent: current);
           break;
         case 'account':
           // Конфликт не снимается загрузкой. База для отмены и поля,
@@ -635,11 +681,15 @@ class SyncWorker {
           await _repository.transaction(() async {
             final current = await _repository.getPendingChangeById(change.id);
             if (!_canSend || current?.entityId != id ||
-                !const {'conflict', 'synced'}.contains(current?.syncStatus)) {
+                !(const {'conflict', 'synced'}.contains(current?.syncStatus) ||
+                  change.actionType == 'delete' && current?.syncStatus == 'failed')) {
               return;
             }
             final local = await _cacheStore.getRecord('account', '$id');
-            if (local != null) {
+            if (change.actionType == 'delete') {
+              await _repository.projectAccount(id, data);
+              await _cacheStore.invalidateHttpByPathPrefix('/accounts');
+            } else if (local != null) {
               await _repository.projectAccount(id, {...SyncRepository.accountBase(local), ...data});
             }
           });
@@ -870,7 +920,8 @@ class SyncWorker {
         final id = change.entityId;
         if (id == null || id == 0) break;
         if (id < 0) break; // создание так и не ушло — удалять на сервере нечего
-        await _incidentService.deleteIncident(id, idempotencyKey: _idemKey);
+        await _incidentService.deleteIncident(id,
+            idempotencyKey: _idemKey, ifUnmodifiedSince: _baseVersion);
         break;
       case 'comment':
         // Старый формат очереди (до incident_comment).
@@ -1010,6 +1061,7 @@ class SyncWorker {
           await _boilerHouseService.deleteBoilerHouse(
             change.entityId!,
             idempotencyKey: _idemKey,
+            ifUnmodifiedSince: _baseVersion,
           );
         }
         break;
@@ -1034,6 +1086,7 @@ class SyncWorker {
           await _locationService.deleteSavedLocation(
             change.entityId!,
             idempotencyKey: _idemKey,
+            ifUnmodifiedSince: _baseVersion,
           );
         }
         break;
@@ -1118,7 +1171,18 @@ class SyncWorker {
         await accounts.accept(change, response.data is Map<String, dynamic> ? response.data : {});
       case 'delete':
         if (id < 0) throw const _DependencyNotReady();
-        await _locationService.deleteAccount(id, idempotencyKey: _idemKey);
+        final version = _baseVersion;
+        if (version == null) {
+          // Старая очередь не запоминала показанный снимок. Новый GET
+          // нужен для проверки пользователем, а не для повтора DELETE.
+          await _repository.updatePendingStatus(change.id, 'conflict',
+              lastError: 'Версия ЛС неизвестна. Снимите удаление в очереди и проверьте лицевой счёт заново.');
+          await _refreshFromServer(change);
+          return _Outcome.rejected;
+        }
+        await _locationService.deleteAccount(
+          id, idempotencyKey: _idemKey, ifUnmodifiedSince: version,
+        );
         await _repository.transaction(() async {
           await _cacheStore.deleteRecord(OfflineCollections.account, '$id');
           await _repository.updatePendingStatus(change.id, 'synced', clearError: true);
@@ -1132,26 +1196,11 @@ class SyncWorker {
 
   /// Атомарная пакетная выгрузка всех pending узлов, участков и удалений теплосети
   /// (Nodes -> Segments -> Soft-delete), затем догрузка ожидающих фото шурфов/ТК.
-  Future<void> _processHeatingNetworkBatch(PendingChangeDb change) async {
+  Future<void> _processHeatingNetworkBatch(PendingNetworkGraph? pending) async {
     final service = _heatingNetworkService;
     if (service == null) throw const _DependencyNotReady();
 
-    // Freeze the list and its coalesced idempotency key atomically. Mutations
-    // made during the request are assigned a new queue item.
-    final pending = await _repository.transaction(() async {
-      final fresh = await _repository.getPendingChangeById(change.id);
-      if (fresh == null) throw const _DependencyNotReady();
-      final payload = SyncRepository.decodePayload(fresh);
-      _idemKey = payload[SyncRepository.idempotencyField] as String? ?? _idemKey;
-      await _repository.updatePendingStatus(change.id, 'syncing');
-      return _repository.getPendingHeatingNetworkChanges();
-    });
-    final hasGraphChanges = pending.pendingNodes.isNotEmpty ||
-        pending.pendingSegments.isNotEmpty ||
-        pending.deletedNodeUuids.isNotEmpty ||
-        pending.deletedSegmentUuids.isNotEmpty;
-
-    if (hasGraphChanges) {
+    if (pending != null) {
       await service.batchSync(
         nodes: pending.pendingNodes,
         segments: pending.pendingSegments,

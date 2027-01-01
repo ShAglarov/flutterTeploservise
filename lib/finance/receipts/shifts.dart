@@ -14,6 +14,7 @@ Future<_Row> _loadShift(
       identical(ref.read(financeApiProvider), api) &&
       financeSyncFor(api)?.denied != true &&
       !financeIsOffline(api);
+  final remember = ref.read(selectedShiftProvider.notifier).startRead();
   if (!verify) {
     final copy = await api.get(path) as _Row;
     // Снимок подходит для чтения, но не для смены режима всей кассы.
@@ -24,14 +25,42 @@ Future<_Row> _loadShift(
     final paused = copy['enabled'] == false;
     if (copy['enabled'] is! bool ||
         paused == ref.read(cashierPausedProvider.notifier).serverPaused) {
+      remember(copy);
       return copy;
     }
   }
   final data = await api.getFresh(path) as _Row;
   if (current()) {
     ref.read(cashierPausedProvider.notifier).updateFrom(data);
+    remember(data);
   }
   return data;
+}
+
+// Уведомление об открытии смены может сменить версию снимков во время
+// первого чтения. Один раз повторяем всю выборку, но никогда саму запись.
+Future<T> _readShifts<T>(
+  WidgetRef ref,
+  FinanceApi api,
+  Future<T> Function() read,
+) async {
+  final context = ref.context;
+  try {
+    return await read();
+  } on FinanceReadInvalidated {
+    if (!context.mounted ||
+        !identical(ref.read(financeApiProvider), api) ||
+        financeSyncFor(api)?.denied == true ||
+        financeIsOffline(api) ||
+        !const [
+          'finance.cashier',
+          'finance.reconcile',
+          'finance.read',
+        ].any(ref.read(permissionStateProvider).hasPermission)) {
+      rethrow;
+    }
+    return read();
+  }
 }
 
 String _difference(int delta) => switch (delta) {
@@ -176,35 +205,54 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
         .hasPermission('finance.cashier');
     final pending = cashier ? _pendingHere(ref) : 0;
     final api = widget.api;
+    final owner = ref.watch(_shiftOwnerProvider);
+    Future<_Row> read({bool verify = false}) async {
+      final pendingKeys = Map.of(requests);
+      final directory = await _loadShift(ref, api, _shiftPath, verify: verify);
+      final sync = financeSyncFor(api);
+      // После потери ответа открытие может подтвердить и обычное
+      // обновление с сервера. Снимок и более ранний запрос не подходят.
+      if (pendingKeys.isNotEmpty &&
+          mounted &&
+          identical(ref.read(financeApiProvider), api) &&
+          sync?.denied != true &&
+          !financeIsOffline(api) &&
+          sync?.snapshotFor(const [_shiftPath]) == null) {
+        for (final shift in _rows(directory['shifts'])) {
+          final id = shift['account_id'];
+          if (shift['status'] == 'open' &&
+              shift['can_close'] == true &&
+              pendingKeys[id] == requests[id]) {
+            requests.remove(id);
+          }
+        }
+      }
+      return directory;
+    }
+
     return _Page(
       api: api,
       title: 'Кассовые смены',
       readKeys: const [_shiftPath],
-      load: () => _loadShift(ref, api, _shiftPath),
-      loadFresh: () async {
-        final directory = await _loadShift(ref, api, _shiftPath, verify: true);
-        // Первый POST мог сохраниться, даже если его ответ был потерян.
-        // Только сервер может подтвердить, что касса уже открыта.
-        if (mounted && !financeIsOffline(api)) {
-          for (final shift in _rows(directory['shifts'])) {
-            if (shift['status'] == 'open' && shift['can_close'] == true) {
-              requests.remove(shift['account_id']);
-            }
-          }
-        }
-        return directory;
+      load: () => _readShifts(ref, api, read),
+      loadFresh: () => read(verify: true),
+      showVerifiedWhileRefreshing: (before, after) {
+        // Только переход своей открытой смены в закрытые. Пока кассир
+        // подтверждает открытие, форму не снимаем между двумя чтениями.
+        final own = _rows(before['shifts'])
+            .where((s) => s['status'] == 'open' && s['can_close'] == true)
+            .firstOrNull;
+        return own != null &&
+            _rows(
+              after['shifts'],
+            ).any((s) => s['id'] == own['id'] && s['status'] == 'closed');
       },
       content: (data, reload) {
         final paused = data['enabled'] == false;
         final starting = data['cashier_started'] == false;
         final accounts = _rows(data['accounts']);
         final all = _rows(data['shifts']);
-        final yearAccounts = _yearAccounts(
-          data['year_accounts'] == null
-              ? accounts
-              : _rows(data['year_accounts']),
-          all,
-        );
+        final yearAccounts = _yearAccounts(data);
         final active = all.where((s) => s['status'] == 'open');
         final own = active.where((s) => s['can_close'] == true).firstOrNull;
         final featured =
@@ -229,6 +277,19 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
             )
             .toList();
         final point = available.where((a) => a['id'] == account).firstOrNull;
+        Future<void> inspect(int id) async {
+          if (!mounted || !identical(ref.read(financeApiProvider), api)) return;
+          final route = _ShiftRoute(
+            _ShiftDetail(api, id, data),
+            owner,
+            ref.read(permissionStateProvider),
+          );
+          await Navigator.of(
+            context,
+          ).push(MaterialPageRoute<void>(builder: (_) => route));
+          if (mounted) reload();
+        }
+
         Future<void> visit(Widget page) async {
           await _open(context, api, page);
           if (mounted) reload();
@@ -237,7 +298,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
         return ListView.builder(
           padding: const EdgeInsets.all(14),
           itemCount: shifts.length + 1,
-          itemBuilder: (_, i) {
+          itemBuilder: (itemContext, i) {
             if (i == 0) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -253,8 +314,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                     _ShiftTile(
                       featured,
                       current: !paused,
-                      onTap: () =>
-                          visit(_ShiftDetail(api, featured['id'], data)),
+                      onTap: () => inspect(featured['id']),
                     ),
                   ],
                   FinanceGuide(
@@ -270,7 +330,9 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                       'Перед закрытием проверьте очередь устройств и пересчитайте кассу. При расхождении укажите причину и проверяющего.',
                     ],
                   ),
-                  if (cashier &&
+                  if (_EditingStatus.rechecking(itemContext))
+                    const ReceiptHint('Проверяем доступность касс…')
+                  else if (cashier &&
                       own == null &&
                       !paused &&
                       (accounts.isEmpty ||
@@ -330,13 +392,21 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                                   () => const Uuid().v4(),
                                 ),
                               });
-                              if (!mounted) return;
+                              if (!mounted ||
+                                  !identical(
+                                    ref.read(financeApiProvider),
+                                    api,
+                                  ) ||
+                                  financeSyncFor(api)?.denied == true) {
+                                return;
+                              }
+                              ref
+                                  .read(selectedShiftProvider.notifier)
+                                  .confirm(opened);
                               account = null;
                               requests.remove(id);
                               attention = false;
-                              await visit(
-                                _ShiftDetail(api, opened['id'], data),
-                              );
+                              await inspect(opened['id']);
                             },
                           ),
                         ],
@@ -385,7 +455,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                   if (yearAccounts.isNotEmpty)
                     OutlinedButton.icon(
                       icon: const Icon(Icons.calendar_today_outlined),
-                      onPressed: () => visit(_CashYear(api, yearAccounts)),
+                      onPressed: () => visit(_CashYear(api)),
                       label: const Text('Касса за год'),
                     ),
                   _heading(context, 'История смен'),
@@ -411,10 +481,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
               );
             }
             final shift = shifts[i - 1];
-            return _ShiftTile(
-              shift,
-              onTap: () => visit(_ShiftDetail(api, shift['id'], data)),
-            );
+            return _ShiftTile(shift, onTap: () => inspect(shift['id']));
           },
         );
       },
@@ -422,8 +489,122 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
   }
 }
 
+// Этот маркер переживает обновление прав, но не смену сотрудника,
+// организации, режима или повторный вход под тем же именем.
+final _shiftOwnerProvider = Provider.autoDispose<Object?>((ref) {
+  final (org, _) = ref.watch(cashierSessionProvider);
+  final owner = ref.watch(offlineIdentityProvider);
+  final mode = ref.watch(currentOrganizationFunctionProvider);
+  final auth = ref.watch(tokenRefreshCoordinatorProvider);
+  void changed() => ref.invalidateSelf();
+  auth.sessionChanges.addListener(changed);
+  ref.onDispose(() => auth.sessionChanges.removeListener(changed));
+  if (!auth.active ||
+      !mode.hasUk ||
+      (org ?? 0) <= 0 ||
+      org != owner.org ||
+      (owner.user ?? 0) <= 0 ||
+      owner.folder.isEmpty ||
+      owner.folder == 'guest') {
+    return null;
+  }
+  return Object();
+});
+
+// Только чтение карточки. Вложенные формы, чеки и подтверждения
+// по-прежнему привязаны к исходному API через _inSession.
+class _ShiftRoute extends ConsumerStatefulWidget {
+  const _ShiftRoute(this.initial, this.owner, this.access);
+  final _ShiftDetail initial;
+  final Object? owner;
+  final PermissionSnapshot access;
+
+  @override
+  ConsumerState<_ShiftRoute> createState() => _ShiftRouteState();
+}
+
+class _ShiftRouteState extends ConsumerState<_ShiftRoute> {
+  late _ShiftDetail card = widget.initial;
+  late PermissionSnapshot access = widget.access;
+
+  bool expanded(PermissionSnapshot next) =>
+      next.isLoaded &&
+      next.version >= access.version &&
+      access.permissions.keys
+          .where(access.hasPermission)
+          .every(next.hasPermission) &&
+      PermissionKey.financeKeys.any(
+        (key) =>
+            key.startsWith('finance.') &&
+            next.hasPermission(key) &&
+            !access.hasPermission(key),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final owner = ref.watch(_shiftOwnerProvider);
+    final api = ref.watch(financeApiProvider);
+    final rights = ref.watch(permissionStateProvider);
+    if (owner != widget.owner) return _unavailable();
+    if (identical(api, card.api)) return _inSession(api, card);
+    if (owner == null || !expanded(rights)) return _unavailable();
+
+    final sync = financeSyncFor(api);
+    void reopen() {
+      if (!identical(ref.read(financeApiProvider), api) ||
+          ref.read(_shiftOwnerProvider) != owner ||
+          !identical(ref.read(permissionStateProvider), rights) ||
+          sync?.denied == true ||
+          financeIsOffline(api)) {
+        return;
+      }
+      setState(() {
+        access = rights;
+        card = _ShiftDetail(api, card.id, null, verifyFirstRead: true);
+      });
+    }
+
+    Widget prompt() {
+      if (sync?.denied == true) return _unavailable(api);
+      final offline = financeIsOffline(api);
+      return Scaffold(
+        appBar: AppBar(title: const Text('Касса')),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              const ReceiptHint(
+                'Права доступа расширены. Обновите карточку смены, чтобы получить актуальные данные с сервера.',
+                icon: Icons.verified_user_outlined,
+              ),
+              if (offline)
+                const Text('Для обновления нужно подключение к сети.'),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                icon: const Icon(Icons.refresh),
+                label: const Text('Обновить карточку'),
+                onPressed: offline ? null : reopen,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return sync == null
+        ? prompt()
+        : ListenableBuilder(listenable: sync, builder: (_, _) => prompt());
+  }
+}
+
 class _ShiftDetail extends ConsumerWidget {
-  const _ShiftDetail(this.api, this.id, this.directory);
+  const _ShiftDetail(
+    this.api,
+    this.id,
+    this.directory, {
+    this.verifyFirstRead = false,
+  });
+  final bool verifyFirstRead;
   final FinanceApi api;
   final int id;
   final _Row? directory;
@@ -451,8 +632,9 @@ class _ShiftDetail extends ConsumerWidget {
     return _Page(
       api: api,
       title: 'Смена № $id',
+      verifyFirstRead: verifyFirstRead,
       readKeys: [_shiftPath, '$_shiftPath/$id'],
-      load: load,
+      load: () => _readShifts(ref, api, load),
       loadFresh: () => load(verify: true),
       content: (data, reload) {
         final (shift, directory) = data as (_Row, _Row);
@@ -1286,7 +1468,7 @@ class _ShiftFormState extends ConsumerState<_ShiftForm>
                               liveError != null) {
                             return;
                           }
-                          await api.post(
+                          final result = await api.post(
                             '$_shiftPath/${shift['id']}/${widget.action.name}',
                             {
                               'version': shift['version'],
@@ -1312,6 +1494,11 @@ class _ShiftFormState extends ConsumerState<_ShiftForm>
                             },
                           );
                           if (!current) return;
+                          if (close && result is Map) {
+                            ref
+                                .read(selectedShiftProvider.notifier)
+                                .confirm(result);
+                          }
                           if (draft != null) {
                             await _draftOperation(_ShiftDraft.delete);
                             if (context.mounted && draftError != null) {

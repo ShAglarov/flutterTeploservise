@@ -9,6 +9,13 @@ class FinanceOfflineException implements Exception {
   String toString() => message;
 }
 
+/// An in-flight GET lost its snapshot. This is distinct from a failed write,
+/// a server-side conflict, revoked access, or a missing offline copy.
+final class FinanceReadInvalidated extends FinanceOfflineException {
+  const FinanceReadInvalidated()
+    : super('Данные изменились. Обновите страницу.');
+}
+
 String _hash(String text) => sha256.convert(utf8.encode(text)).toString();
 
 Object? _ordered(Object? value) {
@@ -58,6 +65,8 @@ class _LocalFinance extends FinanceSync {
   ) {
     _live = FinanceLive(
       fetch: _poll,
+      // Never cancel writes or replay the offline queue on lifecycle changes.
+      cancelWait: () => _pollToken?.cancel(),
       onChanged: () => unawaited(_refresh()),
       onConnection: (ok) {
         _liveDisconnected = !ok;
@@ -105,6 +114,8 @@ class _LocalFinance extends FinanceSync {
 
   @override
   bool get offline => _noNetwork || _unreachable;
+  @override
+  int get resumeEpoch => _live.resumeEpoch;
   @override
   int get pending => queue.count;
   @override
@@ -559,18 +570,14 @@ class _LocalFinance extends FinanceSync {
       final value = await api._remote('GET', path, query: query);
       _guard();
       if (generation != _revision) {
-        throw const FinanceOfflineException(
-          'Данные изменились. Обновите страницу.',
-        );
+        throw const FinanceReadInvalidated();
       }
       if (!current()) return value;
       if (cacheable && (value is Map || value is List)) {
         await FinanceVault.withSnapshots(() async {
           try {
             if ((await vault.read(_versionsKey))?[group] != version) {
-              throw const FinanceOfflineException(
-                'Данные изменились. Обновите страницу.',
-              );
+              throw const FinanceReadInvalidated();
             }
             _guard();
             if (!current()) return;
@@ -592,9 +599,7 @@ class _LocalFinance extends FinanceSync {
       }
       _guard();
       if (generation != _revision) {
-        throw const FinanceOfflineException(
-          'Данные изменились. Обновите страницу.',
-        );
+        throw const FinanceReadInvalidated();
       }
       if (!current()) return value;
       if (_stale.remove(key) != null || _unreachable) {
@@ -606,6 +611,9 @@ class _LocalFinance extends FinanceSync {
       final code = e.response?.statusCode;
       if (code == 401 || (code == 403 && path == '/context')) {
         _deny();
+      } else if (!current() && _fallback(e)) {
+        // A superseded GET must not mark the new connection or its cache stale.
+        throw const FinanceReadInvalidated();
       } else if (current() && (code == 403 || code == 404)) {
         try {
           await vault.remove(key);
