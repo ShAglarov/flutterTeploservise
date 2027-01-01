@@ -1360,8 +1360,19 @@ class DataSyncService {
       final eventIds = reset || permissionsChanged ? const <String, Set<String>>{} : entityIds;
       final events = [for (final scope in notifications) _committedEvent(scope, eventIds)];
       final bus = _ref.read(realtimeEventBusProvider);
-      // Never read ahead while permissions or the local epoch are changing.
-      final readAhead = !recovery && !reset && access == null;
+      // Recovery can include a house and a payment in the same page. Once
+      // stale HTTP replies are evicted, online readers can fetch the current
+      // balance without waiting for map I/O. Local events and ACK stay ordered.
+      final mixedRecovery = recovery && liveSession != null &&
+          selected.any(_mapGrants.containsKey) &&
+          selected.any(const {'payment_document', 'cashier_operation', 'cashier_shift'}.contains);
+      final readAhead = (!recovery || mixedRecovery) && !reset && access == null;
+      var sentToReaders = false;
+      void notifyReaders() {
+        if (recovery && (!liveSession!() || !_canStartServerReads(selected))) return;
+        sentToReaders = true;
+        events.forEach(bus.publishForRemoteReaders);
+      }
       await _refreshScopes(
         permissionsChanged ? {'system'} : selected,
         recovery: recovery,
@@ -1376,12 +1387,12 @@ class DataSyncService {
             !selected.expand(realtimeHttpPrefixes).any(const {'/accounts', '/payment-documents'}.contains),
         actionHead: actionHead,
         beforeMapRead: recovery ? stopHint : null,
-        onInvalidated: readAhead ? () => events.forEach(bus.publishForRemoteReaders) : null,
+        onInvalidated: readAhead ? notifyReaders : null,
       );
       if (generation != _generation) throw StateError('Session changed during recovery');
       if (access != null) _appliedAccess = access;
       for (final event in events) {
-        bus.publish(event, includeRemoteReaders: !readAhead);
+        bus.publish(event, includeRemoteReaders: !sentToReaders);
       }
     }, scopes: scopes).whenComplete(stopHint);
     // Never hold the bootstrap lane while waiting for an earlier replay or
@@ -1468,7 +1479,7 @@ class DataSyncService {
 
     final full = scopes.isEmpty || scopes.contains('all') || scopes.contains('system');
     final store = _ref.read(offlineCacheStoreProvider);
-    final early = onInvalidated != null && _canStartServerReads(scopes);
+    final early = !recovery && onInvalidated != null && _canStartServerReads(scopes);
     if (full) {
       await store.invalidateAllHttp();
     } else {

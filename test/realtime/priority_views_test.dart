@@ -106,7 +106,7 @@ class _Client {
   bool waiting = false;
   int after = 0;
 
-  _Client(Set<String> grants, {bool network = false}) {
+  _Client(Set<String> grants, {bool network = false, bool Function()? liveSession}) {
     SharedPreferences.setMockInitialValues({});
     rights = ActionRights({...grants, PermissionKey.announcementRead});
     scope = ProviderContainer(
@@ -142,7 +142,15 @@ class _Client {
         outboxSyncActivityProvider.overrideWith((_) => const Stream.empty()),
       ],
     );
-    transport.bind(sync.applyCommittedScopes);
+    transport.bind(
+      (scopes, {required recovery, required entityIds, required actionHead}) => sync.applyCommittedScopes(
+        scopes,
+        recovery: recovery,
+        entityIds: entityIds,
+        actionHead: actionHead,
+        liveSession: liveSession,
+      ),
+    );
     transport.open(dio.options.baseUrl, outgoing.add);
     transport.handle({'type': 'ready', 'v': 3, 'replay': true, 'organization_id': _org, 'user_id': _me});
     api.on(
@@ -386,6 +394,94 @@ void main() {
     expect(find.byTooltip('Создать пользователя'), findsNothing);
     expect(find.textContaining('права доступа'), findsOneWidget);
     expect(await c.cache.getRecord('user', '$_me'), isNull);
+    await c.finish(tester);
+  });
+
+  testWidgets('v3. Долг в кассе не ждёт дома при восполнении пропущенных правок', (tester) async {
+    final c = _Client({
+      PermissionKey.savedLocationRead,
+      PermissionKey.accountRead,
+      PermissionKey.accountCreate,
+    }, liveSession: () => true);
+    var paid = 0;
+    c.api.on('GET', '/api/v1/payment-documents/77/details', (_) => FakeReply(200, _details(paid)));
+    c.api.on(
+      'GET',
+      '/api/v1/payment-documents/77/operations',
+      (_) => const FakeReply(200, {'operations': []}),
+    );
+    c.api.on('GET', '/api/v1/import/xls-details/10', (_) => const FakeReply(200, []));
+    c.api.on('GET', '/api/v1/payment-documents/77', (_) => FakeReply(200, _details(paid)));
+    c.api.on(
+      'GET',
+      '/api/v1/payment-documents/',
+      (_) => FakeReply(200, {
+        'items': [_details(paid)],
+      }),
+    );
+    await c.cache.putRecords('payment_document', [OfflineRecord('77', _details(paid), parentId: 10)]);
+    await c.start(tester, const CashierDetailScreen(docId: 77));
+    final debt = find.byKey(const Key('cashier_debt_badge_amount'));
+    expect(tester.widget<Text>(debt).data, '1\u00a0000\u00a0₽');
+    int reads() => c.api.calls.where((v) => v.endsWith('/77/details')).length;
+    final before = reads();
+    final waitForHouse = Completer<void>();
+    var requested = false;
+    c.api.on(
+      'GET',
+      '/api/v1/locations/42',
+      (_) => const FakeReply(200, {
+        'id': 42,
+        'name': 'Учебный дом',
+        'latitude': 42.98,
+        'longitude': 47.50,
+        'created_at': '2027-01-01T10:00:00Z',
+      }),
+    );
+    c.dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (r, h) async {
+          if (r.requestOptions.uri.path.endsWith('/locations/42')) {
+            requested = true;
+            await waitForHouse.future;
+          }
+          h.next(r);
+        },
+      ),
+    );
+    paid = 350;
+    c.transport.handle({
+      'type': 'changes',
+      'v': 3,
+      'epoch': 'test',
+      'organization_id': _org,
+      'after': 0,
+      'through': 1,
+      'head': 2,
+      'recovery': true,
+      'effects': {
+        'saved_location': ['42'],
+        'payment_document': ['77'],
+        'cashier_operation': ['11'],
+      },
+      'last_action_id': 101,
+      'bootstrap_ids': true,
+    });
+    try {
+      await _turn(tester);
+      expect(requested, isTrue);
+      expect(c.outgoing.last['type'], 'resume');
+      expect(tester.widget<Text>(debt).data, '650\u00a0₽');
+    } finally {
+      waitForHouse.complete();
+      await _turn(tester);
+    }
+    expect(c.transport.diagnostics.issue, isNull);
+    expect(c.outgoing.last['applied_through'], 1);
+    expect(reads(), before + 1);
+    c.after = 1;
+    expect((await c.cache.getRecord('payment_document', '77'))?['totals']['paid'], 350);
+    expect(tester.widget<Text>(debt).data, '650\u00a0₽');
     await c.finish(tester);
   });
 
