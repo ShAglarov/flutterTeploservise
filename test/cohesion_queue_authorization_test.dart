@@ -268,6 +268,9 @@ void main() {
           'permissions': {
             PermissionKey.savedLocationRead: true,
             PermissionKey.savedLocationUpdate: true,
+            // В снимке ещё есть доступ, но сам раздел уже отвечает 403.
+            // Без права запрос меню не выполняется и отказ не проверяется.
+            PermissionKey.advanceBuy: true,
           },
         }),
       );
