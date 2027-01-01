@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -69,6 +70,8 @@ class _Fixture {
   int reloads = 0;
   bool cap = false;
   bool pending = false;
+  Completer<void>? detailsGate;
+  bool canApply = true;
   bool waitForPreview = false;
   late final previewReady = Completer<void>();
   bool timeout = false;
@@ -97,6 +100,9 @@ class _Fixture {
           if (waitForPreview && options.path.endsWith('preview-operation')) {
             await previewReady.future;
           }
+          if (options.path.endsWith('/details') && detailsGate != null) {
+            await detailsGate!.future;
+          }
           if (isWrite && pending) await complete.future;
           if (isWrite && timeout) {
             handler.reject(
@@ -114,7 +120,7 @@ class _Fixture {
             '/payment-documents/77/preview-operation' => {
               'doc_id': 77,
               'operation': options.data['operation'],
-              'can_apply': true,
+              'can_apply': canApply,
               'totals_diff': {'new_debt_end': 0},
             },
             '/payment-documents/77/pay' => paymentReply ?? {},
@@ -218,6 +224,55 @@ Future<void> _amount(WidgetTester tester, String value, {int field = 0}) async {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  for (final allowed in [true, false]) {
+    testWidgets('ПД. Старое подтверждение после сверки, оплата разрешена=$allowed', (t) async {
+      await f.open(t, full: true, width: 950);
+      await _tap(t, _key('cashier_service_row_heating'));
+      final amount = _key('cashier_service_amount_field');
+      final button = _key('cashier_sheet_submit_btn');
+      await t.enterText(amount, '7,57');
+      await t.enterText(_key('cashier_note_field'), 'Учебный платёж');
+      await t.pump(const Duration(milliseconds: 310));
+      await t.pumpAndSettle();
+      await t.ensureVisible(button);
+      await t.pumpAndSettle();
+      VoidCallback? current() => t.widget<FilledButton>(button).onPressed;
+      final stale = current()!;
+      final previous = t.getSemantics(button);
+      final previousId = previous.id;
+      final owner = previous.owner!;
+      final gate = f.detailsGate = Completer<void>();
+      f.canApply = allowed;
+      f.bus.publish(RealtimeDomainEvent.fromActionMap({
+        'entity_type': 'payment_document',
+        'entity_id': 77,
+        'action_type': 'reload',
+        'changes': {'point_reload': true},
+        'affected_ids': [77],
+      }));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(current(), isNull);
+      stale();
+      expect(f.writes, isEmpty);
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(current() != null, allowed);
+      stale();
+      await t.pumpAndSettle();
+      expect(f.writes, isEmpty);
+      owner.performAction(previousId, SemanticsAction.tap);
+      await t.pumpAndSettle();
+      expect(f.writes, isEmpty);
+      if (allowed) {
+        await _tap(t, button);
+        expect(f.writes.single.data['paid_heating'], 7.57);
+        expect(f.writes.single.data['note'], 'Учебный платёж');
+      }
+    });
+  }
+
   for (final mode in CashierPaySubMode.values) {
     for (final (status, review, message) in [
       ('cancelled', false, 'Оплата отменена'),

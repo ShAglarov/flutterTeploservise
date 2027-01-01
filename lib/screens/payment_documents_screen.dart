@@ -1220,7 +1220,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     if (!_readerActive || request != _statisticsRequest) return;
     _skippedEmptyStats = false;
     setState(() {
-      _updatingStats = false;
+      // Пока этот GET выполнялся, пришло следующее изменение. Не показываем
+      // промежуточный долг как окончательный до ответа по новой выборке.
+      _updatingStats = _queuedWindow != null;
       _stats = next;
     });
     _stopWaitingForStats();
