@@ -24,7 +24,6 @@ import '../services/offline_cache_interceptor.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
-import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_cache_service.dart';
 import '../utils/app_theme.dart';
@@ -37,6 +36,7 @@ import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../utils/server_recovery.dart';
 import '../widgets/filter_strip.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_payment_docs_actions.dart';
@@ -513,7 +513,8 @@ class PaymentDocumentsScreen extends ConsumerStatefulWidget {
 }
 
 class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
-    with RealtimeScreenMixin<PaymentDocumentsScreen>, CashierDeskUpdates<PaymentDocumentsScreen> {
+    with RealtimeScreenMixin<PaymentDocumentsScreen>, ServerRecovery<PaymentDocumentsScreen>,
+        CashierDeskUpdates<PaymentDocumentsScreen> {
   // Пагинация (умная подгрузка при скролле без жёсткого потолка в 200 строк)
   static const int _pageSize = 100;
   static const double _prefetchThresholdPx = 700.0;
@@ -541,9 +542,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   bool? _queuedWindow;
   bool _queuedPeriods = false;
   bool _queuedLocations = false;
-  final _session = TenantService.sessionGeneration;
+  late final int _session;
   bool _readRevoked = false;
-  bool get _readerActive => mounted && !_readRevoked && _session == TenantService.sessionGeneration;
+  bool get _readerActive => mounted && !_readRevoked && _session == ref.read(tenantSessionProvider);
   int _statisticsRequest = 0;
   int _periodsRequest = 0;
   int _locationsRequest = 0;
@@ -672,9 +673,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   // Debounce таймеры
   Timer? _searchDebounce;
-  ProviderSubscription<ServerReachability>? _reachabilitySub;
   ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
-  bool _wasOffline = false;
 
   bool _matchesDocFilters(Map<String, dynamic> doc, AddressSearchQuery search) {
     if (widget.accountId != null && doc['account_id'] != widget.accountId) {
@@ -937,6 +936,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   @override
   void initState() {
     super.initState();
+    _session = ref.read(tenantSessionProvider);
     _listScrollController.addListener(_onListScroll);
     ref.listenManual(permissionStateProvider, (previous, next) {
       if (_cashier.cashAccountId != null && cashDeskAccessReduced(previous, next) &&
@@ -982,24 +982,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _loadLocations();
     _loadDocuments();
 
-    // При возврате интернета или отправке офлайн-платежей автоматически
-    // перечитываем свежие данные с сервера (в т.ч. изменения других пользователей).
-    _wasOffline =
-        ref.read(serverReachabilityProvider) == ServerReachability.unreachable;
-    _reachabilitySub = ref.listenManual<ServerReachability>(
-      serverReachabilityProvider,
-      (prev, next) {
-        if (next == ServerReachability.unreachable) {
-          _wasOffline = true;
-        } else if (next == ServerReachability.reachable && _wasOffline) {
-          _wasOffline = false;
-          if (mounted) {
-            _loadPeriods();
-            _loadLocations();
-            _loadDocuments(preserveScroll: true);
-          }
-        }
-      },
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.accountRead),
+      refresh: _refreshAfterReconnect,
     );
     _outboxSyncSub = ref.listenManual<AsyncValue<OutboxSyncActivity>>(
       outboxSyncActivityProvider,
@@ -1040,6 +1025,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       readsFromServer: true,
       onEvents: (events) {
         if (!_readerActive) return;
+        if (takePendingRecovery()) {
+          _refreshAfterReconnect();
+          return;
+        }
         // В этот момент новое состояние ещё может не попасть в Drift.
         // Не позволяем старой локальной странице заменить ответ по WS.
         final committed = _cashier.active || events.any((e) => e.isBulkReload);
@@ -1054,6 +1043,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         _queueWindow(committed: committed, periods: periods, locations: locations);
       },
     );
+  }
+
+  // GET до обрыва может ждать сетевого таймаута несколько минут. Новое
+  // окно сразу получает свой requestId, старый ответ больше его не заменит.
+  void _refreshAfterReconnect() {
+    if (!_readerActive) return;
+    _queuedWindow = _queuedPeriods = _queuedLocations = true;
+    if (_searchDebounce?.isActive != true) _loadDocuments(preserveScroll: true);
   }
 
   // При непрерывных событиях не отбрасываем каждый ответ до первой паузы.
@@ -1089,7 +1086,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   @override
   void dispose() {
     _stopWaitingForStats();
-    _reachabilitySub?.close();
     _outboxSyncSub?.close();
     _searchDebounce?.cancel();
     _searchController.dispose();
@@ -3172,7 +3168,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         }
       },
     );
-    if (!_readerActive) {
+    if (ref.watch(tenantSessionProvider) != _session || !_readerActive) {
       return Scaffold(appBar: AppBar(), body: const Center(child: Text('Нет доступа к платёжным документам')));
     }
     final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;

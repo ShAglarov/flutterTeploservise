@@ -13,14 +13,27 @@ import '../services/tenant_service.dart';
 /// Подписка нужна даже при пустом журнале пропущенных событий.
 mixin ServerRecovery<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   Timer? _timer;
+  bool _pending = false;
   StreamSubscription<void>? _socket;
   late final bool Function() _authorized;
 
+  bool get recoveryAccess => mounted && _authorized();
+
   bool get recoveryAllowed =>
-      mounted &&
-      _authorized() &&
+      recoveryAccess &&
       !ref.read(isOfflineProvider) &&
       ref.read(serverReachabilityProvider) == ServerReachability.reachable;
+
+  /// Событие WS уже требует того же чтения. Выполняем полное обновление
+  /// сразу, не запуская второй GET по таймеру или до подтверждения сети.
+  bool takePendingRecovery() {
+    // При отложенной инвалидации Riverpod чтение статуса сети само
+    // доставит переход offline → online и поставит таймер.
+    if (!recoveryAllowed || !_pending) return false;
+    _timer?.cancel();
+    _pending = false;
+    return true;
+  }
 
   void subscribeRecovery({
     required bool Function(PermissionSnapshot) canRead,
@@ -35,14 +48,11 @@ mixin ServerRecovery<T extends ConsumerStatefulWidget> on ConsumerState<T> {
 
     // Сигналы от сети, HTTP и WS часто приходят в одном кадре. До успешной
     // проверки HTTP обычный GET может снова вернуть старую локальную копию.
-    var pending = false;
     void schedule() {
       if (!mounted || _timer?.isActive == true) return;
-      pending = true;
+      _pending = true;
       _timer = Timer(const Duration(milliseconds: 150), () {
-        if (!recoveryAllowed) return;
-        pending = false;
-        refresh();
+        if (takePendingRecovery()) refresh();
       });
     }
 
@@ -50,8 +60,9 @@ mixin ServerRecovery<T extends ConsumerStatefulWidget> on ConsumerState<T> {
       if (previous == true && !offline) schedule();
     });
     ref.listenManual(serverReachabilityProvider, (_, next) {
-      if (pending && next == ServerReachability.reachable) schedule();
-    });
+      if (next == ServerReachability.unreachable) _pending = true;
+      if (_pending && next == ServerReachability.reachable) schedule();
+    }, fireImmediately: true);
     _socket = ref
         .read(realtimeServiceProvider)
         .onReconnect

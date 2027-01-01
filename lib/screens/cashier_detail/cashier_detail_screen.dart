@@ -33,6 +33,7 @@ import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../utils/server_recovery.dart';
 import '../../widgets/account_phone_dialog.dart';
 import '../../widgets/debt_backfill_dialog.dart';
 import '../../widgets/ios_ui.dart';
@@ -71,7 +72,7 @@ class CashierDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
-    with RealtimeScreenMixin<CashierDetailScreen> {
+    with RealtimeScreenMixin<CashierDetailScreen>, ServerRecovery<CashierDetailScreen> {
   late final (int?, int) _session;
   CashierDocumentDetails? _details;
   List<Map<String, dynamic>> _xlsDetails = const [];
@@ -229,6 +230,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       },
     );
 
+    // ACK страницы WS не гарантирует, что GET долга и истории успели
+    // завершиться до следующего обрыва. После него страница уже не придёт.
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.accountRead),
+      refresh: _refreshAfterOperation,
+    );
+
     // CashierRealtimeGuard: мгновенный тихий пересчёт баланса и «Было → Стало»
     // без сброса скролла, плюс блокировка панели и закрытие при удалении документа.
     subscribeRealtime(
@@ -311,7 +319,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         _loadDetails(
           silent: true,
           remote: true,
-          history: events.any((e) =>
+          history: takePendingRecovery() || events.any((e) =>
               e.entityType == 'cashier_operation' ||
               (e.entityType == 'payment_document' && (e.rawAction == 'pay_auto' ||
                   e.changes?['source'] == 'bank_qr')) ||
