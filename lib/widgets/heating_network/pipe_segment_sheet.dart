@@ -15,11 +15,14 @@ import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../models/heating_network_models.dart';
+import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../repositories/sync_repository.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/heating_network_service.dart';
+import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/heating_network_styles.dart';
 import '../live_conflict_guard.dart';
@@ -1097,6 +1100,66 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     );
   }
 
+  final _session = TenantService.sessionGeneration;
+  bool _confirmingDelete = false;
+  String? _deleteError;
+
+  bool _checkDeleteAccess() {
+    if (widget.isNewSegment || widget.onDelete == null) return false;
+    String? error;
+    if (!widget.canWrite ||
+        _session != TenantService.sessionGeneration ||
+        !ref.read(currentOrganizationFunctionProvider).hasRso ||
+        !ref.read(permissionStateProvider).allowsAction(PermissionKey.heatingNetworkWrite)) {
+      error = 'Нет права удалять участки тепловой сети.';
+    } else if (_conflictCtrl?.hasWarning == true ||
+        (_conflictCtrl != null && _conflictCtrl!.baseVersion != widget.segment.updatedAt)) {
+      error = 'Участок изменился. Откройте его заново перед удалением.';
+    }
+    if (_deleteError != error) setState(() => _deleteError = error);
+    return error == null;
+  }
+
+  Future<void> _confirmDelete() async {
+    if (_confirmingDelete || !_checkDeleteAccess()) return;
+    _confirmingDelete = true;
+    final segment = widget.segment;
+    final name = segment.name?.trim();
+    final label = name == null || name.isEmpty ? segment.shortMapLabel : name;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: const Text('Удалить участок?'),
+          content: Text(
+            'Участок «$label» исчезнет с карты. После синхронизации его удаление '
+            'увидят другие сотрудники. Несохранённые изменения пропадут.',
+          ),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Theme.of(dialog).colorScheme.error),
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Удалить участок'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true || ModalRoute.of(context)?.isCurrent != true) return;
+      if (widget.segment.localUuid != segment.localUuid || !_checkDeleteAccess()) return;
+      final delete = widget.onDelete!;
+      Navigator.pop(context);
+      delete();
+    } finally {
+      _confirmingDelete = false;
+    }
+  }
+
   void _submit({required bool continueFromEnd}) {
     if (_conflictCtrl?.hasWarning == true) return;
     if (_manualLengthError() != null) {
@@ -1606,13 +1669,12 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: HeatingNetworkPalette.emergencyFull,
                               ),
-                              onPressed: () {
-                                Navigator.pop(context);
-                                widget.onDelete!();
-                              },
+                              onPressed: _confirmDelete,
                               icon: const Icon(Icons.delete_outline_rounded, size: 16),
                               label: const Text('Удалить'),
                             ),
+                          if (_deleteError != null)
+                            Text(_deleteError!, style: TextStyle(color: theme.colorScheme.error)),
                         ],
                       ),
                       const SizedBox(height: 10),
