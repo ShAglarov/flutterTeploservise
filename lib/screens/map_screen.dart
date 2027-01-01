@@ -708,6 +708,20 @@ class MapScreenState extends ConsumerState<MapScreen>
     super.initState();
     _registryMap = ref.read(registryMapTargetProvider);
     _registryMap.show = _openRegistryHouse;
+    // The local graph and its cached selection can outlive an access grant.
+    // Drop the selection even if access is restored before the next frame.
+    ref.listenManual(permissionStateProvider, (_, rights) {
+      if (!rights.hasPermission(PermissionKey.heatingNetworkRead)) {
+        _selectedSegmentUuid = null;
+        _selectedNodeUuid = null;
+        _hoveredSegmentUuid = null;
+        _selectedTemporaryRepairIncident = null;
+      }
+      if (!rights.hasPermission(PermissionKey.savedLocationRead) ||
+          !rights.hasPermission(PermissionKey.boilerHouseRead)) {
+        _selectedSchematicHit = null;
+      }
+    });
     ref.listenManual(canReadIncidentsProvider, (_, allowed) {
       if (!allowed) {
         _selectedTemporaryRepairIncident = null;
@@ -5911,28 +5925,63 @@ class MapScreenState extends ConsumerState<MapScreen>
     if (_tappedItem != null && _tappedPosition != null) {
       return _buildInfoPopup(canReadNetwork: canReadNetwork);
     }
-    if (_selectedSegmentUuid != null && !_isSegmentSheetOpen) {
+    if (canReadNetwork && _selectedSegmentUuid != null && !_isSegmentSheetOpen) {
       return _buildPipeSegmentCallout(mapVisualData, canWriteNetwork);
     }
-    if (_selectedTemporaryRepairIncident != null && ref.read(canReadIncidentsProvider)) {
+    if (canReadNetwork && _selectedTemporaryRepairIncident != null && ref.read(canReadIncidentsProvider)) {
       return _buildTemporaryRepairCallout(
         mapVisualData,
         canWriteNetwork: canWriteNetwork,
       );
     }
     if (_selectedSchematicHit != null) {
-      final hit = _selectedSchematicHit!;
+      final selected = _selectedSchematicHit!;
+      final hit = _currentSchematic(selected, mapVisualData);
+      if (hit == null) {
+        _selectedSchematicHit = null;
+        return const SizedBox.shrink();
+      }
       return _positionMiniCardSlot(
         SchematicLineMiniCard(
           hit: hit,
           onClose: () => setState(() => _selectedSchematicHit = null),
           onStartRealRoute: canWriteNetwork
-              ? () => _startRealRouteFromSchematic(hit)
+              ? () {
+                  if (!_canContinueNetwork() || _selectedSchematicHit != selected) return;
+                  final current = _currentSchematic(selected, _visibleMapData);
+                  if (current != null) _startRealRouteFromSchematic(current);
+                }
               : null,
         ),
       );
     }
     return const SizedBox.shrink();
+  }
+
+  SchematicConnectionHit? _currentSchematic(SchematicConnectionHit hit, MapDataState data) {
+    final rights = ref.read(permissionStateProvider);
+    if (!_sameHouseSession ||
+        !ref.read(currentOrganizationFunctionProvider).hasRso ||
+        !rights.hasPermission(PermissionKey.savedLocationRead) ||
+        !rights.hasPermission(PermissionKey.boilerHouseRead) ||
+        data.connectedLocationIds.contains(hit.location.id)) {
+      return null;
+    }
+    final boiler = data.boilerHouses.where((b) => b.id == hit.boilerHouse.id).firstOrNull;
+    final house = data.locations.where((h) => h.id == hit.location.id).firstOrNull;
+    if (boiler == null || house == null || house.boilerHouseId != boiler.id ||
+        (boiler.latitude == 0 && boiler.longitude == 0)) {
+      return null;
+    }
+    return SchematicConnectionHit(
+      boilerHouse: boiler,
+      location: house,
+      distancePx: hit.distancePx,
+      straightLengthM: haversineDistanceM(
+        LatLng(boiler.latitude, boiler.longitude),
+        LatLng(house.latitude, house.longitude),
+      ),
+    );
   }
 
   /// Общая геометрия слота для всех плавающих мини-карточек (Котельная, Дом, Участок трассы, Хомут, Схематическая линия):
@@ -6147,6 +6196,13 @@ class MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
+  bool _canOpenSegment(PipeSegmentModel segment) =>
+      _sameHouseSession &&
+      _selectedSegmentUuid == segment.localUuid &&
+      ref.read(currentOrganizationFunctionProvider).hasRso &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.heatingNetworkRead) &&
+      ref.read(mapDataProvider).pipeSegments.contains(segment);
+
   Widget _buildPipeSegmentCallout(MapDataState data, bool canWriteNetwork) {
     PipeSegmentModel? selectedSeg;
     for (final s in data.pipeSegments) {
@@ -6182,9 +6238,15 @@ class MapScreenState extends ConsumerState<MapScreen>
         isEmergency: isEmergency,
         emergencySeverity: severity,
         activeTemporaryRepairsCount: activeClamps,
-        onOpenFullCard: () => _openSegmentSheet(seg),
+        onOpenFullCard: () {
+          if (_canOpenSegment(seg)) _openSegmentSheet(seg);
+        },
         onClose: () => setState(() => _selectedSegmentUuid = null),
-        onContinueFromEnd: canWriteNetwork ? () => _continueSegmentFromEnd(seg) : null,
+        onContinueFromEnd: canWriteNetwork
+            ? () {
+                if (_canOpenSegment(seg) && _canContinueNetwork()) _continueSegmentFromEnd(seg);
+              }
+            : null,
       ),
     );
   }
