@@ -21,6 +21,7 @@ import 'package:teploservice_flutter/screens/payment_documents_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/realtime_transport.dart';
@@ -289,6 +290,90 @@ class _Client {
 }
 
 void main() {
+  for (final scenario in [
+    'cached',
+    'stale',
+    'twice',
+    '499',
+    '403',
+    'offline',
+    'revoked',
+    'event',
+    'persistent',
+  ]) {
+    testWidgets('Касса после восстановления · $scenario', (t) async {
+      final c = _Client();
+      await c.start(t);
+      final state = t.state(find.byType(CashierDetailScreen));
+      final previous = c.reply(_details);
+      c.paid = true;
+      if (scenario == 'stale') {
+        await c.page(t, 1);
+        await t.pumpAndSettle();
+        c.checkSettled(t);
+      }
+      final history = c.count(_history);
+      var attempts = 0;
+      c.dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (r, h) {
+            if (r.requestOptions.path == _details) {
+              attempts++;
+              final code = int.tryParse(scenario);
+              if (attempts == 1 && code != null) {
+                r.statusCode = code;
+                h.reject(DioException.badResponse(
+                  statusCode: code,
+                  requestOptions: r.requestOptions,
+                  response: r,
+                ));
+                return;
+              }
+              if (attempts == 1 || scenario == 'persistent' ||
+                  (scenario == 'twice' && attempts == 2)) {
+                r.extra[offlineCacheExtraKey] = true;
+                r.data = previous;
+              }
+            }
+            h.next(r);
+          },
+        ),
+      );
+      c.socket.reconnect.add(null);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 350));
+      await t.pumpAndSettle();
+      expect(attempts, 1);
+      expect(c.count(_history), history);
+      const notice = 'Есть изменения. Пока доступна только сохранённая версия.';
+      if (scenario == 'cached') expect(find.text(notice), findsOneWidget);
+      if (scenario == 'offline') c.reach.publish(ServerReachability.unreachable);
+      if (scenario == 'revoked') c.rights.change({});
+      if (scenario == 'event') await c.page(t, 1);
+      await t.pump();
+      for (final seconds in [1, 3, 8, 60]) {
+        await t.pump(Duration(seconds: seconds));
+        await t.pumpAndSettle();
+      }
+      if (const {'offline', 'revoked', '403'}.contains(scenario)) {
+        expect(attempts, 1);
+        expect(c.count(_history), history);
+      } else if (scenario == 'persistent') {
+        expect(attempts, 4);
+        expect(c.count(_history), history);
+        expect(find.text(notice), findsOneWidget);
+      } else {
+        expect(attempts, scenario == 'twice' ? 3 : 2);
+        expect(c.count(_history), history + 1);
+        expect(find.text(notice), findsNothing);
+        expect(t.state(find.byType(CashierDetailScreen)), same(state));
+        c.checkSettled(t);
+      }
+      expect(c.api.requests.map((r) => r.method), everyElement('GET'));
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('QR. Старая страница не задерживает оплату после смены сети', (
     t,
   ) async {
