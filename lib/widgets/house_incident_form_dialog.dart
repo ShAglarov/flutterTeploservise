@@ -23,6 +23,7 @@ import '../utils/media_permission_helper.dart';
 import '../utils/incident_types.dart';
 import 'boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import 'equipment/incident_equipment_defect_picker.dart';
+import 'incident_time_picker.dart';
 import 'incident_type_picker.dart';
 import 'ios_ui.dart';
 import 'house_kind_filter.dart';
@@ -425,7 +426,7 @@ class _HouseIncidentFormDialogState
                                   .add(const Duration(days: 365)),
                             );
                             if (date != null && context.mounted) {
-                              final time = await showTimePicker(
+                              final time = await showIncidentTimePicker(
                                 context: context,
                                 initialTime:
                                     TimeOfDay.fromDateTime(initialDate),
@@ -459,7 +460,7 @@ class _HouseIncidentFormDialogState
                                   .add(const Duration(days: 365)),
                             );
                             if (date != null && context.mounted) {
-                              final time = await showTimePicker(
+                              final time = await showIncidentTimePicker(
                                 context: context,
                                 initialTime:
                                     TimeOfDay.fromDateTime(initialDate),
