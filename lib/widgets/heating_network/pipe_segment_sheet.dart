@@ -191,20 +191,29 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     }
   }
 
+  // The compact map label rounds to decimetres. Never use it to initialise
+  // an editable field, including when a live update patches an open sheet.
+  static String _lengthInput(double? meters) {
+    if (meters == null) return '';
+    if (meters == 0) return '0';
+    final text = meters.toString();
+    return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
+  }
+
+  static double _roundToCentimetres(double meters) => double.parse(meters.toStringAsFixed(2));
+
+  static String _previewLength(double meters) => _lengthInput(_roundToCentimetres(meters));
+
   void _initFromModel(PipeSegmentModel s) {
     _nameCtrl = TextEditingController(text: s.name ?? '');
-    _manualLenCtrl = TextEditingController(
-      text: s.manualLengthM != null ? PipeSegmentModel.formatLengthMeters(s.manualLengthM!) : '',
-    );
+    _manualLenCtrl = TextEditingController(text: _lengthInput(s.manualLengthM));
     _installYearCtrl = TextEditingController(text: s.installYear?.toString() ?? '');
     _overhaulYearCtrl = TextEditingController(text: s.overhaulYear?.toString() ?? '');
     _wallCtrl = TextEditingController(
       text: s.wallThicknessMm != null ? s.wallThicknessMm!.toString() : '',
     );
     _depthCtrl = TextEditingController(text: s.depthM != null ? s.depthM!.toString() : '');
-    _casingLenCtrl = TextEditingController(
-      text: s.casingLengthM != null ? s.casingLengthM!.toStringAsFixed(1) : '',
-    );
+    _casingLenCtrl = TextEditingController(text: _lengthInput(s.casingLengthM));
     _casingDnCtrl = TextEditingController(text: s.casingDiameterMm?.toString() ?? '');
     _notesCtrl = TextEditingController(text: s.notes ?? '');
     _applyModelFields(s);
@@ -246,8 +255,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
       _nameCtrl.text = s.name ?? '';
     }
     if (changed == null || changed.contains('manual_length_m')) {
-      _manualLenCtrl.text =
-        s.manualLengthM != null ? PipeSegmentModel.formatLengthMeters(s.manualLengthM!) : '';
+      _manualLenCtrl.text = _lengthInput(s.manualLengthM);
     }
     if (changed == null || changed.contains('install_year')) {
       _installYearCtrl.text = s.installYear?.toString() ?? '';
@@ -262,7 +270,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
       _depthCtrl.text = s.depthM != null ? s.depthM!.toString() : '';
     }
     if (changed == null || changed.contains('casing_length_m')) {
-      _casingLenCtrl.text = s.casingLengthM != null ? s.casingLengthM!.toStringAsFixed(1) : '';
+      _casingLenCtrl.text = _lengthInput(s.casingLengthM);
     }
     if (changed == null || changed.contains('casing_diameter_mm')) {
       _casingDnCtrl.text = s.casingDiameterMm?.toString() ?? '';
@@ -764,21 +772,17 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
   }
 
   String? _manualLengthError() {
-    final raw = _manualLenCtrl.text.trim();
-    if (raw.isEmpty) return null;
-    final parsed = double.tryParse(raw.replaceAll(',', '.'));
-    if (parsed == null || parsed <= 0 || parsed > 100000) {
-      return 'Введите длину больше 0 (до 100 000 м)';
-    }
-    return null;
+    if (_manualLenCtrl.text.trim().isEmpty || _parseManualLength() != null) return null;
+    return 'Введите длину больше 0 с точностью до сантиметра (до 100 000 м)';
   }
 
   double? _parseManualLength() {
     final raw = _manualLenCtrl.text.trim();
-    if (raw.isEmpty) return null;
     final parsed = double.tryParse(raw.replaceAll(',', '.'));
-    if (parsed == null || parsed <= 0 || parsed > 100000) return null;
-    return double.parse(parsed.toStringAsFixed(2));
+    if (parsed == null || !parsed.isFinite || parsed <= 0 || parsed > 100000) return null;
+    if (parsed == _source.manualLengthM) return parsed;
+    final rounded = _roundToCentimetres(parsed);
+    return rounded > 0 ? rounded : null;
   }
 
   void _nudgeManualLength(double deltaMeters) {
@@ -786,7 +790,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     final base = _parseManualLength() ?? _source.calculatedLengthM;
     final next = (base + deltaMeters).clamp(0.5, 100000.0);
     setState(() {
-      _manualLenCtrl.text = PipeSegmentModel.formatLengthMeters(next);
+      _manualLenCtrl.text = _lengthInput(_roundToCentimetres(next));
     });
   }
 
@@ -1182,24 +1186,24 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                           Text(
                             widget.isNewSegment
                                 ? 'Новый участок теплотрассы'
-                                : (widget.segment.name?.isNotEmpty == true
-                                    ? widget.segment.name!
+                                : (_source.name?.isNotEmpty == true
+                                    ? _source.name!
                                     : 'Участок теплотрассы'),
                             style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            'Трасса: ${PipeSegmentModel.formatLengthMeters(effLen)} м'
+                            'Трасса: ${_previewLength(effLen)} м'
                             '${previewModel.isManualLength ? ' (вруч.)' : ''}'
-                            ' • $_pipeCount-тр: ${PipeSegmentModel.formatLengthMeters(singlePipeLen)} м'
+                            ' • $_pipeCount-тр: ${_previewLength(singlePipeLen)} м'
                             '${age != null ? ' • Возраст: $age л.' : ''}',
                             style: theme.textTheme.bodySmall,
                           ),
                         ],
                       ),
                     ),
-                    if (widget.segment.isPendingSync)
+                    if (_source.isPendingSync)
                       const Chip(
                         label: Text('Офлайн', style: TextStyle(fontSize: 11)),
                         visualDensity: VisualDensity.compact,
@@ -1729,15 +1733,15 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                     Builder(
                       builder: (context) {
                         final calcLen = _source.calculatedLengthM;
-                        final calcStr = PipeSegmentModel.formatLengthMeters(calcLen);
+                        final calcStr = _previewLength(calcLen);
                         final manualVal = _parseManualLength();
                         final manualErr = _manualLengthError();
                         final hasText = _manualLenCtrl.text.trim().isNotEmpty;
-                        final singleStr = PipeSegmentModel.formatLengthMeters(singlePipeLen);
-                        final diff = manualVal != null ? manualVal - calcLen : null;
+                        final singleStr = _previewLength(singlePipeLen);
+                        final diff = manualVal != null ? _roundToCentimetres(manualVal - calcLen) : null;
                         final diffPrefix = diff != null && diff > 0 ? '+' : '';
                         final diffStr = diff != null
-                            ? '$diffPrefix${PipeSegmentModel.formatLengthMeters(diff)}'
+                            ? '$diffPrefix${_previewLength(diff)}'
                             : null;
                         final isManual = manualVal != null;
                         final badgeColor = isManual
