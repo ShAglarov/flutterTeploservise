@@ -277,6 +277,132 @@ void main() {
   });
   tearDown(() => q.dispose());
 
+  for (final blocked in [false, true]) {
+    testWidgets(
+      'Очередь сама наблюдает повторно обновляемый профиль · блокировка=$blocked',
+      (t) async {
+        final c = q.container;
+        q.network(false);
+        q.network(true);
+        // Экран получил исходный профиль и запустил обновление перед закрытием.
+        late final ProviderSubscription<AsyncValue<APIUserResponse>> screen;
+        screen = c.listen(currentUserProvider, (_, next) {
+          if (next.isLoading || !next.hasValue) return;
+          screen.close();
+          scheduleMicrotask(
+            () => c.refresh(currentUserProvider.future).ignore(),
+          );
+        });
+        // WS требует свежий ответ во время второго GET. Без подписчика Riverpod
+        // отменяет старую загрузку и не начинает следующую до нового чтения.
+        q.dio.interceptors.add(
+          InterceptorsWrapper(
+            onResponse: (r, handler) {
+              if (r.requestOptions.uri.path == _profile &&
+                  q.calls(_profile) == 2) {
+                if (blocked) {
+                  q.server.on(
+                    'GET',
+                    _profile,
+                    (_) => FakeReply(200, {
+                      ...q.profile.toJson(),
+                      'is_blocked': true,
+                    }),
+                  );
+                }
+                c.invalidate(currentUserProvider);
+              }
+              handler.next(r);
+            },
+          ),
+        );
+        var done = false;
+        q.reconnect().then((_) => done = true);
+        await _tick(t);
+        expect(done, isTrue);
+        expect(q.calls(_profile), 3);
+        expect(q.calls(_permissions), 1);
+        expect(q.access.canSend, !blocked);
+        if (blocked) {
+          expect(q.calls(_house), 0);
+          expect(q.calls(_payment), 0);
+        } else {
+          q.expectOnce();
+        }
+        // Закончив проверку, очередь больше не удерживает подписку.
+        c.invalidate(currentUserProvider);
+        await _tick(t);
+        expect(q.calls(_profile), 3);
+      },
+    );
+  }
+
+  for (final mode in ['профиль', 'права', 'отказ', 'новая сеть']) {
+    testWidgets('Изменение в момент допуска очереди · $mode', (t) async {
+      final c = q.container;
+      final screen = c.listen(currentUserProvider, (_, _) {});
+      q.network(false);
+      q.network(true);
+      var done = false;
+      q.reconnect().then((_) => done = true);
+      // Сигнал пришёл после успешной пары, перед последней сверкой допуска.
+      c.read(currentUserProvider.future).then((_) {
+        if (mode == 'профиль') {
+          c.invalidate(currentUserProvider);
+        } else {
+          if (mode == 'отказ') {
+            q.server.on('GET', _permissions, (_) => const FakeReply(403));
+          }
+          c.read(permissionStateProvider.notifier).verifyAfterChange().ignore();
+          if (mode == 'новая сеть') {
+            q.network(false);
+            q.network(true);
+          }
+        }
+      });
+      await _tick(t);
+      expect(done, isTrue);
+      screen.close();
+      if (mode == 'отказ' || mode == 'новая сеть') {
+        expect(q.access.canSend, isFalse);
+        expect(q.calls(_payment), 0);
+        expect(q.calls(_house), 0);
+      } else {
+        q.expectOnce();
+        expect(q.calls(_profile), mode == 'профиль' ? 2 : 1);
+        expect(q.calls(_permissions), mode == 'права' ? 2 : 1);
+      }
+    });
+  }
+
+  testWidgets('Новая проверка прав делит исходный лимит допуска', (t) async {
+    q.network(false);
+    q.network(true);
+    final first = q.holdFirst(_profile);
+    var done = false;
+    q.reconnect().then((_) => done = true);
+    await _tick(t);
+    final later = q.holdFirst(_permissions);
+    final rights = q.container.read(permissionStateProvider.notifier);
+    q.container.read(currentUserProvider.future).then((_) {
+      rights.verifyAfterChange().ignore();
+    });
+    await t.pump(const Duration(seconds: 40));
+    first.complete();
+    await _tick(t);
+    expect(done, isFalse);
+    final other = rights.pendingVerification();
+    expect(other, isNotNull);
+    await t.pump(const Duration(seconds: 5));
+    expect(done, isTrue);
+    expect(rights.pendingVerification(), same(other));
+    later.complete();
+    await _tick(t);
+    expect(q.access.canSend, isFalse);
+    expect(q.calls(_house), 0);
+    expect(q.calls(_payment), 0);
+  });
+
   for (final deny in [false, true]) {
     testWidgets(
       'При возврате сети профиль догоняет новую проверку прав, отказ=$deny',
