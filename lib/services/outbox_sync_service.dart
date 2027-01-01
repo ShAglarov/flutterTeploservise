@@ -265,8 +265,12 @@ class OutboxSyncService {
           checkPermission = () => _current(item) &&
               _allowMutation(OfflineOutboxRepository.decodePayload(item)) == true;
         }
+        // Если проверка сама запускает GET профиля, он не должен требовать
+        // уже загруженный профиль. Защита отправки остаётся у самой операции.
+        final accessZone = Zone.current;
         final outcome = await guardDelivery(
-          _dio, _authorization, () => _sendOne(item, bypassOffline: bypassOfflineCheck),
+          _dio, _authorization,
+          () => _sendOne(item, bypassOffline: bypassOfflineCheck, accessZone: accessZone),
           permission: checkPermission,
         );
         if (canRecheck && outcome == _OutboxOutcome.accessChanged) {
@@ -377,6 +381,7 @@ class OutboxSyncService {
 
   Future<_OutboxOutcome> _sendOne(
     OfflineOutboxDb item, {
+    required Zone accessZone,
     required bool bypassOffline,
   }) async {
     String? provisionalAttempt;
@@ -427,10 +432,12 @@ class OutboxSyncService {
       final guarded = (mutation || upload || billing) && item.method == 'POST';
       final first = DateTime.tryParse(payload['_first_attempt_at'] as String? ?? '') ??
           (item.retryCount > 0 ? item.clientCreatedAt : null);
+      // Проверяем доступ в момент захвата, но в зоне отправителя. Чтение
+      // Riverpod может запустить профиль, который продолжится после commit.
       final claimed = await _repository.transaction<bool?>(() async {
         // К выходу из транзакции доступ может уже восстановиться.
         // Отличаем эту паузу от захвата записи другим отправителем.
-        if (!_current(item)) return null;
+        if (!accessZone.run(() => _current(item))) return null;
         if (OutboxOperationType.isChatOperation(item.operationType)) {
           return _repository.claimChat(item);
         }

@@ -72,7 +72,7 @@ class _HoldCache extends PermissionService {
   }
 }
 
-enum _DuringClaim { refresh, reconnect, twice, busy }
+enum _DuringClaim { refresh, reconnect, twice, busy, lazyProfile, deniedProfile }
 
 class _ClaimRace extends OfflineOutboxRepository {
   _ClaimRace(this.q, this.scenario) : super(q.db);
@@ -81,6 +81,7 @@ class _ClaimRace extends OfflineOutboxRepository {
   final _DuringClaim scenario;
   final _warmZone = Zone.current;
   int attempts = 0;
+  int claims = 0;
 
   @override
   Future<T> transaction<T>(Future<T> Function() body) async {
@@ -91,6 +92,28 @@ class _ClaimRace extends OfflineOutboxRepository {
       return super.transaction(body);
     }
     final release = q.holdFirst(_profile);
+    if (scenario == _DuringClaim.lazyProfile || scenario == _DuringClaim.deniedProfile) {
+      if (scenario == _DuringClaim.deniedProfile) {
+        q.server.on('GET', _profile, (_) => const FakeReply(403));
+      }
+      // Статус пришёл перед захватом. До перепроверки доступа ни один
+      // слушатель не потребовал новый профиль. Ответ приходит после COMMIT.
+      await q.db.customStatement("DELETE FROM sync_metadata WHERE sync_key = 'offline_owner'");
+      try {
+        return await super.transaction(() {
+          _warmZone.run(() => q.container.invalidate(currentUserProvider));
+          return body();
+        });
+      } finally {
+        release.complete();
+        final result = _warmZone.run(() => q.container.read(currentUserProvider.future));
+        if (scenario == _DuringClaim.deniedProfile) {
+          await expectLater(result, throwsA(isA<DioException>()));
+        } else {
+          await result;
+        }
+      }
+    }
     // Прогрев работает независимо от зоны guardDelivery кассовой записи.
     final profile = _warmZone.run(
       () => q.container.refresh(currentUserProvider.future),
@@ -107,6 +130,7 @@ class _ClaimRace extends OfflineOutboxRepository {
 
   @override
   Future<bool> claim(int id) async {
+    claims++;
     if (scenario == _DuringClaim.busy && attempts == 1) return false;
     return super.claim(id);
   }
@@ -567,7 +591,25 @@ void main() {
       final reconnect = scenario == _DuringClaim.reconnect;
       final synced = sender.syncPending(bypassOfflineCheck: reconnect);
       await _tick(t);
-      final expected = scenario == _DuringClaim.refresh || reconnect ? 1 : 0;
+      final lazy = scenario == _DuringClaim.lazyProfile;
+      final expected = scenario == _DuringClaim.refresh || reconnect || lazy ? 1 : 0;
+      if (scenario == _DuringClaim.deniedProfile) {
+        expect(q.calls(_profile), 2);
+        expect(repo.attempts, 1);
+        expect(repo.claims, 0);
+      }
+      if (lazy) {
+        expect(q.calls(_profile), 2);
+        expect(repo.claims, 1);
+        final post = q.server.requests.singleWhere((r) => r.uri.path == _payment);
+        expect(post.headers['Idempotency-Key'], 'training-payment');
+        await t.runAsync(() async {
+          final row = await q.db.customSelect(
+            "SELECT last_action_id FROM sync_metadata WHERE sync_key = 'offline_owner'",
+          ).getSingleOrNull();
+          expect(row?.read<int>('last_action_id'), q.profile.id);
+        });
+      }
       expect(await synced, expected);
       expect(q.calls(_payment), expected);
       if (scenario == _DuringClaim.busy) expect(repo.attempts, 1);

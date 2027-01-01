@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/api_models.dart' show APIUserResponse;
+import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
@@ -79,6 +81,17 @@ class _Socket extends RealtimeService {
 }
 
 // Фиксируем точный порядок вызовов без ожидания таймера или сетевого соединения.
+class _ProfileRepository extends SyncRepository {
+  _ProfileRepository(AppDatabase db) : super(db);
+  static final _transaction = Object();
+  static bool get inside => Zone.current[_transaction] == true;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function() body) => super.transaction(
+    () => runZoned(body, zoneValues: {_transaction: true}),
+  );
+}
+
 class _ObservedSync extends DataSyncService {
   _ObservedSync(super.ref, super.repo, super.ws, super.device);
 
@@ -192,6 +205,111 @@ void main() {
       dio.close(force: true);
     }
   }
+
+  group('Профиль после фиксации событий', () {
+    late ProviderContainer scope;
+    late DataSyncService live;
+    late List<bool> inTransaction;
+
+    setUp(() {
+      inTransaction = [];
+      scope = ProviderContainer(
+        overrides: [
+          offlineCacheStoreProvider.overrideWithValue(cache),
+          permissionStateProvider.overrideWith(_Permissions.new),
+          currentUserProvider.overrideWith((_) async {
+            inTransaction.add(_ProfileRepository.inside);
+            return APIUserResponse.fromJson({
+              'id': 7,
+              'username': 'employee',
+              'role': 'OFFICE_WORKER',
+              'email': 'u7@example.invalid',
+              'created_at': '2026-01-01T10:00:00Z',
+            });
+          }),
+        ],
+      );
+      addTearDown(scope.dispose);
+      live = DataSyncService(scope.read(_ref), _ProfileRepository(db), ws, device);
+      addTearDown(live.dispose);
+    });
+
+    Future<bool> presence(int id, {int? actionId, String action = 'update'}) async {
+      final result = await live.processAction({
+        if (actionId != null) 'id': actionId,
+        'entity_type': 'user',
+        'entity_id': id,
+        'action_type': action,
+        'changes': {'is_online': true},
+      });
+      await scope.pump();
+      return result;
+    }
+
+    test('Смена статуса сотрудника не передаёт профилю транзакцию Drift', () async {
+      // Даже событие другого сотрудника может вызвать первое чтение.
+      expect(await presence(8), isTrue);
+      scope.listen(currentUserProvider, (_, _) {});
+      await scope.read(currentUserProvider.future);
+      expect(await presence(7), isTrue);
+      await scope.read(currentUserProvider.future);
+      expect(inTransaction, [false, false]);
+    });
+
+    test('Откат, повтор и аудит входа не запускают обновление профиля', () async {
+      scope.listen(currentUserProvider, (_, _) {});
+      await scope.read(currentUserProvider.future);
+      inTransaction.clear();
+      await db.customStatement(
+        "CREATE TRIGGER reject_cursor BEFORE INSERT ON sync_metadata BEGIN SELECT RAISE(ABORT, 'retry'); END",
+      );
+      expect(await presence(7, actionId: 110), isFalse);
+      expect(await cursor(), isNull);
+      expect(inTransaction, isEmpty);
+      await db.customStatement('DROP TRIGGER reject_cursor');
+      expect(await presence(7, actionId: 110), isTrue);
+      await scope.read(currentUserProvider.future);
+      expect(await presence(7, actionId: 110), isTrue);
+      expect(await presence(7, actionId: 111, action: 'login'), isTrue);
+      expect(await presence(7, actionId: 112, action: 'logout'), isTrue);
+      expect(await presence(8, actionId: 113), isTrue);
+      expect(inTransaction, [false]);
+    });
+
+    test('Пакет обновлений профиля запускает одно чтение после выхода', () async {
+      scope.listen(currentUserProvider, (_, _) {});
+      await scope.read(currentUserProvider.future);
+      inTransaction.clear();
+      live.enterBatchMode();
+      try {
+        expect(await presence(7, actionId: 120), isTrue);
+        expect(await presence(7, actionId: 121), isTrue);
+        expect(inTransaction, isEmpty);
+      } finally {
+        live.exitBatchMode();
+      }
+      await scope.read(currentUserProvider.future);
+      expect(inTransaction, [false]);
+    });
+
+    test('Проверка автора комментария при пустом профиле выполняется за пределами Drift', () async {
+      expect(await live.processAction({
+        'id': 122,
+        'entity_type': 'incident_comment',
+        'entity_id': '12',
+        'action_type': 'create',
+        'entity_data': {
+          'id': 12,
+          'incident_id': 45,
+          'user_id': 7,
+          'text': 'Сообщение',
+          'created_at': '2026-12-01T10:05:00Z',
+        },
+      }), isTrue);
+      await scope.pump();
+      expect(inTransaction, [false]);
+    });
+  });
 
   test('D1. Перенос ЛС атомарно меняет JSON и индекс дома', () async {
     await seedAccount();

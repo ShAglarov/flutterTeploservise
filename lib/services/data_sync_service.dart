@@ -275,6 +275,7 @@ class DataSyncService {
 
   void stop() {
     _generation++;
+    _batchPendingCurrentUserRefresh = false;
     _chatSubscription?.close();
     _chatSubscription = null;
     _starting = null;
@@ -406,6 +407,14 @@ class DataSyncService {
 
     final actionType = event.rawAction;
     final entityData = event.entityData;
+    final profileOwner = entityType == 'user' && !event.isBulkReload &&
+            actionType != 'login' && actionType != 'logout'
+        ? _ref.read(offlineIdentityProvider)
+        : null;
+    final tenant = TenantService.sessionGeneration;
+    bool sameUserSession() => generation == _generation && _ref.mounted &&
+        tenant == TenantService.sessionGeneration && profileOwner == _ref.read(offlineIdentityProvider);
+
     void Function()? notifyComment;
     final changed = await _syncRepo.transaction(() async {
       if (generation != _generation) throw StateError('Stale session');
@@ -495,6 +504,11 @@ class DataSyncService {
     if (durable) syncCursorFromHttp(actionId);
     if (changed) {
       if (chatEpoch != null && chatEpoch != _chatEpoch) return true;
+      if (profileOwner != null) {
+        if (!sameUserSession()) return false;
+        await _userAfterCommit(profileOwner, _parseInt(id), entityData, sameUserSession);
+        if (!sameUserSession()) return false;
+      }
       notifyComment?.call();
       if (_batchMode) _batchAppliedCount++;
       _publishBusEvent(_enrichPublishedEvent(entityType, entityIdRaw, entityData, event));
@@ -810,36 +824,6 @@ class DataSyncService {
         if (isSessionAuditOnly) {
           break;
         }
-        final myId = _ref.read(currentUserIdProvider);
-        final targetUserId = _parseInt(entityIdRaw);
-        final avatarUrl = entityData?['avatar_url'] as String?;
-        if (avatarUrl != null && avatarUrl.isNotEmpty) {
-          _ref.read(avatarCacheServiceProvider).invalidateAvatar(avatarUrl).ignore();
-        }
-        if (myId != null && targetUserId == myId) {
-          if (entityData != null) {
-            try {
-              final prevCached = await UserCacheService.getCachedUser();
-              final updatedMe = APIUserResponse.fromJson(entityData);
-              if (prevCached?.avatarUrl != null &&
-                  prevCached!.avatarUrl!.isNotEmpty &&
-                  prevCached.avatarUrl != updatedMe.avatarUrl) {
-                _ref.read(avatarCacheServiceProvider).invalidateAvatar(prevCached.avatarUrl!).ignore();
-              }
-              await UserCacheService.saveUser(updatedMe);
-              await _ref
-                  .read(offlineAuthVaultProvider)
-                  .updateUserProfile(serverBaseUrl: AppConstants.baseUrl, user: updatedMe);
-            } catch (e) {
-              dev.log('⚠️ [DataSync] Failed to update UserCacheService for current user: $e', name: 'SYNC');
-            }
-          }
-          if (_batchMode) {
-            _batchPendingCurrentUserRefresh = true;
-          } else {
-            _ref.invalidate(currentUserProvider);
-          }
-        }
         await _applyToOfflineRecords(OfflineCollections.user, actionType, entityIdRaw, entityData);
         await _invalidateHttp('/users');
         _notifyReload('user', entityIdRaw);
@@ -855,6 +839,50 @@ class DataSyncService {
         for (final path in realtimeHttpPrefixes(entityType)) {
           await _invalidateHttp(path);
         }
+    }
+  }
+
+  // Даже read(currentUserIdProvider) может впервые запустить запрос профиля.
+  // Внутри Drift такой Future наследует транзакцию и после её закрытия
+  // не может прочитать offline_owner. Обновляем профиль только после commit.
+  Future<void> _userAfterCommit(
+    OfflineIdentity owner,
+    int? userId,
+    Map<String, dynamic>? data,
+    bool Function() current,
+  ) async {
+    final avatar = data?['avatar_url'];
+    if (avatar is String && avatar.isNotEmpty) {
+      _ref.read(avatarCacheServiceProvider).invalidateAvatar(avatar).ignore();
+    }
+    final myId = owner.user ?? _ref.read(currentUserIdProvider);
+    if (myId == null || myId != userId) return;
+
+    if (data != null) {
+      try {
+        final user = APIUserResponse.fromJson(data);
+        if (user.id == myId &&
+            (user.organizationId == null || user.organizationId == owner.org)) {
+          final previous = await UserCacheService.getCachedUser();
+          if (!current()) return;
+          final oldAvatar = previous?.avatarUrl;
+          if (oldAvatar != null && oldAvatar.isNotEmpty && oldAvatar != user.avatarUrl) {
+            _ref.read(avatarCacheServiceProvider).invalidateAvatar(oldAvatar).ignore();
+          }
+          await UserCacheService.saveUser(user);
+          if (!current()) return;
+          await _ref.read(offlineAuthVaultProvider)
+              .updateUserProfile(serverBaseUrl: AppConstants.baseUrl, user: user);
+        }
+      } catch (error) {
+        dev.log('Profile cache update failed: ${error.runtimeType}', name: 'SYNC');
+      }
+    }
+    if (!current()) return;
+    if (_batchMode) {
+      _batchPendingCurrentUserRefresh = true;
+    } else {
+      _ref.invalidate(currentUserProvider);
     }
   }
 
@@ -2246,12 +2274,14 @@ class DataSyncService {
         _syncRepo.invalidateSnapshot('incident_comment:${comment.incidentId}');
         await _syncRepo.upsertComments(comment.incidentId, [comment]);
         if (actionType == 'create' && !comment.isSystemMessage) {
-          // При восстановлении сессии WS может опередить загрузку /users/me.
-          final myId = _ref.read(offlineIdentityProvider).user ?? _ref.read(currentUserIdProvider);
-          final isFromOtherStaff = myId != null && comment.userId != null && comment.userId != myId;
-          if (isFromOtherStaff || comment.residentId != null || comment.isWhatsappComment) {
-            return () => _ref.read(unreadCountsProvider.notifier).handleIncomingComment(comment.incidentId);
-          }
+          // Чтение резервного ID тоже может запустить асинхронный профиль.
+          return () {
+            final myId = _ref.read(offlineIdentityProvider).user ?? _ref.read(currentUserIdProvider);
+            final other = myId != null && comment.userId != null && comment.userId != myId;
+            if (other || comment.residentId != null || comment.isWhatsappComment) {
+              _ref.read(unreadCountsProvider.notifier).handleIncomingComment(comment.incidentId);
+            }
+          };
         }
       } catch (e) {
         dev.log('[DataSync] Failed to parse comment entity_data: $e', name: 'SYNC');
