@@ -82,7 +82,7 @@ class _Socket extends RealtimeService {
 
 // Фиксируем точный порядок вызовов без ожидания таймера или сетевого соединения.
 class _ProfileRepository extends SyncRepository {
-  _ProfileRepository(AppDatabase db) : super(db);
+  _ProfileRepository(super.db);
   static final _transaction = Object();
   static bool get inside => Zone.current[_transaction] == true;
 
@@ -236,7 +236,7 @@ void main() {
 
     Future<bool> presence(int id, {int? actionId, String action = 'update'}) async {
       final result = await live.processAction({
-        if (actionId != null) 'id': actionId,
+        'id': ?actionId,
         'entity_type': 'user',
         'entity_id': id,
         'action_type': action,
