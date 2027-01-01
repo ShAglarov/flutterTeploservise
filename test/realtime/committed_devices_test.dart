@@ -12,6 +12,7 @@ import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/cashier_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
@@ -230,7 +231,172 @@ class _Client {
   }
 }
 
+class _QrJournal extends _Journal {
+  bool paid = false;
+  Map<String, dynamic> get document => {
+    'id': 9,
+    'account_id': 7,
+    'location_id': 10,
+    'period_date': '2027-01-01',
+    'updated_at': paid ? '2027-01-02T00:02:03Z' : '2027-01-02T00:00:00Z',
+    'total_charged': 375.19,
+    'total_paid': paid ? 375.19 : 0,
+    'total_debt_end': paid ? 0 : 375.19,
+    'charged_heating': 375.19,
+    'paid_heating': paid ? 375.19 : 0,
+    'debt_heating_end': paid ? 0 : 375.19,
+  };
+
+  void confirmBankPayment() {
+    paid = true;
+    // v3 communicates changed rows, never amounts or a client /pay command.
+    changes.add({
+      'payment_document': ['9'],
+      'cashier_operation': ['46'],
+    });
+  }
+
+  @override
+  Frame handle(Frame request) {
+    final path = request['path'];
+    if (path == '/api/v1/payment-documents/9/operations') {
+      final rows = [
+        if (paid)
+          {
+            'id': 46,
+            'payment_document_id': 9,
+            'operation_type': 'payment',
+            'channel': 'bank_qr',
+            'payment_method': 'bank',
+            'amount': 375.19,
+            'created_at': '2027-01-02T00:02:03Z',
+            'payment_date': '2027-01-02',
+          },
+      ];
+      return {
+        'type': 'result',
+        'v': 3,
+        'request_id': request['request_id'],
+        'status': 200,
+        'headers': {'content-type': 'application/json'},
+        'body': jsonEncode({
+          'doc_id': 9,
+          'operations': rows,
+          'total': rows.length,
+          'count': rows.length,
+          'offset': 0,
+          'limit': 200,
+          'truncated': false,
+        }),
+      };
+    }
+    final result = super.handle(request);
+    if (path == '/api/v1/payment-documents/9') {
+      result['body'] = jsonEncode(document);
+    }
+    if (path == '/api/v1/payment-documents/') {
+      result['body'] = jsonEncode({
+        'items': [document],
+        'total': 1,
+      });
+    }
+    return result;
+  }
+}
+
 void main() {
+  test(
+    'QR при потере сети: v3 восстанавливает ПД, кассу и долг ЛС один раз',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final bank = _QrJournal()
+        ..changes.add({
+          'payment_document': ['9'],
+        });
+      final client = _Client(bank, 42);
+      addTearDown(client.close);
+      await client.seed();
+      final owned = OfflineCacheStore(
+        client.db,
+        organizationId: _org,
+        identity: (org: _org, user: 42, suffix: '_qr', folder: 'qr'),
+      );
+      await owned.ensureOwner(42);
+      final offline = Dio(BaseOptions(baseUrl: _base))
+        ..httpClientAdapter = client.fallback
+        ..interceptors.add(
+          OfflineCacheInterceptor(() => owned, () => true),
+        );
+      addTearDown(offline.close);
+      Future<void> checkBalance(int paid) async {
+        final details = await CashierService(offline).getDetails(9);
+        expect(details.servedFromCache, isTrue);
+        final total = details.details.totals;
+        expect((total.paid * 100).round(), paid);
+        expect((total.debtEnd * 100).round(), 37519 - paid);
+        final list = await offline.get(
+          '/payment-documents/',
+          queryParameters: {'account_id': 7},
+        );
+        final item = (list.data['items'] as List).single;
+        expect(item['id'], 9);
+        expect((item['total_paid'] * 100).round(), paid);
+        final dossier = await offline.get('/accounts/7/dossier-360');
+        final summary = dossier.data['payment_discipline'];
+        expect((summary['current_debt'] * 100).round(), 37519 - paid);
+        expect((summary['total_paid_12m'] * 100).round(), paid);
+      }
+
+      expect((await client.connect())['after'], 0);
+      expect((await client.deliver(bank.page(0)))['applied_through'], 1);
+      client.transport.detach();
+      await checkBalance(0);
+      bank.confirmBankPayment();
+      await checkBalance(0);
+      final resume = await client.connect();
+      expect(resume['after'], 1);
+      final missed = bank.page(1, recovery: true);
+      final changed = client.container
+          .read(realtimeEventBusProvider)
+          .onEntitiesCoalesced({
+            'payment_document',
+            'cashier_operation',
+          }, readsFromServer: true)
+          .first;
+      expect((await client.deliver(missed))['applied_through'], 2);
+      final events = await changed.timeout(const Duration(seconds: 2));
+      expect(
+        events.map((e) => e.entityType),
+        unorderedEquals(['payment_document', 'cashier_operation']),
+      );
+      expect(
+        events
+            .singleWhere((e) => e.entityType == 'payment_document')
+            .affectsId(9),
+        isTrue,
+      );
+      await checkBalance(37519);
+      final operations = await CashierService(client.dio).getOperations(9);
+      expect(operations.operations.single.id, 46);
+      final reads = client.outgoing.where((f) => f['type'] == 'query');
+      final count = reads.length;
+      expect((await client.deliver(missed))['applied_through'], 2);
+      expect(reads.length, count);
+      client.transport.detach();
+      await checkBalance(37519);
+      final local = await CashierService(offline).getOperations(9);
+      expect(local.operations.single.id, 46);
+      final dossier = await offline.get('/accounts/7/dossier-360');
+      final rows =
+          dossier.data['payment_discipline']['recent_payments'] as List;
+      expect(rows.single['id'], 46);
+      expect((rows.single['amount'] * 100).round(), 37519);
+      expect((await client.connect())['after'], 2);
+      expect(client.outgoing.where((f) => f['type'] == 'command'), isEmpty);
+      expect(client.fallback.calls, isEmpty);
+    },
+  );
+
   test('Сетевой экран ПД получает сигнал при занятом Drift, ACK ждёт удаления кэша', () async {
     SharedPreferences.setMockInitialValues({});
     final journal = _Journal()..changes.add({'payment_document': ['9']});
