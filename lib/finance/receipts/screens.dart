@@ -8,13 +8,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../database/offline_identity.dart';
 import '../../models/permission_key.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../screens/cashier_detail/cashier_receipt_dialog.dart';
 import '../../screens/payment_documents_screen.dart';
 import '../../screens/qr_payments/review_screen.dart';
 import '../../screens/sync_queue_screen.dart';
+import '../../services/base_api_service.dart'
+    show tokenRefreshCoordinatorProvider;
 import '../../services/permission_service.dart';
+import '../../services/tenant_service.dart';
 import '../../widgets/private_document_viewer.dart';
 import '../advances/assist_links.dart';
 import '../cash_read_recovery.dart';
@@ -177,12 +181,14 @@ class _Page extends StatefulWidget {
     this.readKeys = const [],
     this.editPayment,
     this.loadFresh,
+    this.verifyFirstRead = false,
   });
   final FinanceApi api;
   final String title;
   final Future<dynamic> Function() load;
   // После возврата из формы нельзя подтверждать результат по снимку.
   final Future<dynamic> Function()? loadFresh;
+  final bool verifyFirstRead;
   final Widget Function(dynamic data, VoidCallback reload) content;
   final _Row? editPayment;
   final Iterable<String> readKeys;
@@ -234,7 +240,7 @@ class _PageState extends State<_Page>
       try {
         final row = widget.editPayment;
         final check = row != null && loaded && !financeIsOffline(widget.api);
-        final fresh = requireFresh;
+        final fresh = requireFresh || (widget.verifyFirstRead && !loaded);
         requireFresh = false;
         final results = await Future.wait<dynamic>([
           fresh ? widget.loadFresh!() : widget.load(),

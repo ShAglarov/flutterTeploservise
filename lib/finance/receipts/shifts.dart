@@ -197,6 +197,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
         .hasPermission('finance.cashier');
     final pending = cashier ? _pendingHere(ref) : 0;
     final api = widget.api;
+    final owner = ref.watch(_shiftOwnerProvider);
     return _Page(
       api: api,
       title: 'Кассовые смены',
@@ -250,6 +251,19 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
             )
             .toList();
         final point = available.where((a) => a['id'] == account).firstOrNull;
+        Future<void> inspect(int id) async {
+          if (!mounted || !identical(ref.read(financeApiProvider), api)) return;
+          final route = _ShiftRoute(
+            _ShiftDetail(api, id, data),
+            owner,
+            ref.read(permissionStateProvider),
+          );
+          await Navigator.of(
+            context,
+          ).push(MaterialPageRoute<void>(builder: (_) => route));
+          if (mounted) reload();
+        }
+
         Future<void> visit(Widget page) async {
           await _open(context, api, page);
           if (mounted) reload();
@@ -274,8 +288,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                     _ShiftTile(
                       featured,
                       current: !paused,
-                      onTap: () =>
-                          visit(_ShiftDetail(api, featured['id'], data)),
+                      onTap: () => inspect(featured['id']),
                     ),
                   ],
                   FinanceGuide(
@@ -355,9 +368,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                               account = null;
                               requests.remove(id);
                               attention = false;
-                              await visit(
-                                _ShiftDetail(api, opened['id'], data),
-                              );
+                              await inspect(opened['id']);
                             },
                           ),
                         ],
@@ -432,10 +443,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
               );
             }
             final shift = shifts[i - 1];
-            return _ShiftTile(
-              shift,
-              onTap: () => visit(_ShiftDetail(api, shift['id'], data)),
-            );
+            return _ShiftTile(shift, onTap: () => inspect(shift['id']));
           },
         );
       },
@@ -443,8 +451,122 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
   }
 }
 
+// Этот маркер переживает обновление прав, но не смену сотрудника,
+// организации, режима или повторный вход под тем же именем.
+final _shiftOwnerProvider = Provider.autoDispose<Object?>((ref) {
+  final (org, _) = ref.watch(cashierSessionProvider);
+  final owner = ref.watch(offlineIdentityProvider);
+  final mode = ref.watch(currentOrganizationFunctionProvider);
+  final auth = ref.watch(tokenRefreshCoordinatorProvider);
+  void changed() => ref.invalidateSelf();
+  auth.sessionChanges.addListener(changed);
+  ref.onDispose(() => auth.sessionChanges.removeListener(changed));
+  if (!auth.active ||
+      !mode.hasUk ||
+      (org ?? 0) <= 0 ||
+      org != owner.org ||
+      (owner.user ?? 0) <= 0 ||
+      owner.folder.isEmpty ||
+      owner.folder == 'guest') {
+    return null;
+  }
+  return Object();
+});
+
+// Только чтение карточки. Вложенные формы, чеки и подтверждения
+// по-прежнему привязаны к исходному API через _inSession.
+class _ShiftRoute extends ConsumerStatefulWidget {
+  const _ShiftRoute(this.initial, this.owner, this.access);
+  final _ShiftDetail initial;
+  final Object? owner;
+  final PermissionSnapshot access;
+
+  @override
+  ConsumerState<_ShiftRoute> createState() => _ShiftRouteState();
+}
+
+class _ShiftRouteState extends ConsumerState<_ShiftRoute> {
+  late _ShiftDetail card = widget.initial;
+  late PermissionSnapshot access = widget.access;
+
+  bool expanded(PermissionSnapshot next) =>
+      next.isLoaded &&
+      next.version >= access.version &&
+      access.permissions.keys
+          .where(access.hasPermission)
+          .every(next.hasPermission) &&
+      PermissionKey.financeKeys.any(
+        (key) =>
+            key.startsWith('finance.') &&
+            next.hasPermission(key) &&
+            !access.hasPermission(key),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final owner = ref.watch(_shiftOwnerProvider);
+    final api = ref.watch(financeApiProvider);
+    final rights = ref.watch(permissionStateProvider);
+    if (owner != widget.owner) return _unavailable();
+    if (identical(api, card.api)) return _inSession(api, card);
+    if (owner == null || !expanded(rights)) return _unavailable();
+
+    final sync = financeSyncFor(api);
+    void reopen() {
+      if (!identical(ref.read(financeApiProvider), api) ||
+          ref.read(_shiftOwnerProvider) != owner ||
+          !identical(ref.read(permissionStateProvider), rights) ||
+          sync?.denied == true ||
+          financeIsOffline(api)) {
+        return;
+      }
+      setState(() {
+        access = rights;
+        card = _ShiftDetail(api, card.id, null, verifyFirstRead: true);
+      });
+    }
+
+    Widget prompt() {
+      if (sync?.denied == true) return _unavailable(api);
+      final offline = financeIsOffline(api);
+      return Scaffold(
+        appBar: AppBar(title: const Text('Касса')),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              const ReceiptHint(
+                'Права доступа расширены. Обновите карточку смены, чтобы получить актуальные данные с сервера.',
+                icon: Icons.verified_user_outlined,
+              ),
+              if (offline)
+                const Text('Для обновления нужно подключение к сети.'),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                icon: const Icon(Icons.refresh),
+                label: const Text('Обновить карточку'),
+                onPressed: offline ? null : reopen,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return sync == null
+        ? prompt()
+        : ListenableBuilder(listenable: sync, builder: (_, _) => prompt());
+  }
+}
+
 class _ShiftDetail extends ConsumerWidget {
-  const _ShiftDetail(this.api, this.id, this.directory);
+  const _ShiftDetail(
+    this.api,
+    this.id,
+    this.directory, {
+    this.verifyFirstRead = false,
+  });
+  final bool verifyFirstRead;
   final FinanceApi api;
   final int id;
   final _Row? directory;
@@ -472,6 +594,7 @@ class _ShiftDetail extends ConsumerWidget {
     return _Page(
       api: api,
       title: 'Смена № $id',
+      verifyFirstRead: verifyFirstRead,
       readKeys: [_shiftPath, '$_shiftPath/$id'],
       load: load,
       loadFresh: () => load(verify: true),
