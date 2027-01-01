@@ -39,6 +39,7 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
         ref.read(currentProfileConfirmedProvider),
     refresh: () async {
       final generation = session.generation;
+      final gateGeneration = gate.generation;
       final checking = ref
           .read(permissionStateProvider.notifier)
           .verifyFromServer();
@@ -47,22 +48,41 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
         checking,
         ref.refresh(currentUserProvider.future).then((_) => true),
       ]);
-      if (!results.first || generation != session.generation) return false;
-      // Пока загружался профиль, открытый экран мог начать ещё одну
-      // проверку. Не теряем запуск очереди до очередного тика таймера.
-      // Дожидаемся только уже начатой проверки в рамках общего тайм-аута.
-      if (!ref.mounted || !identical(rightsCheck, checking)) return false;
-      if (ref.read(permissionCheckProvider) == PermissionCheck.checking) {
-        final pending = ref.read(permissionStateProvider.notifier).pendingVerification();
-        if (pending == null || !await pending || generation != session.generation) {
-          return false;
+      if (!results.first) return false;
+
+      // Сигналы от других экранов могут по очереди запустить повторную
+      // проверку прав и профиля. Ждём только уже начатые запросы. Все они
+      // делят один тайм-аут, одну попытку отправки и один сеанс.
+      final observed = <Future<Object?>>{};
+      while (ref.mounted &&
+          identical(rightsCheck, checking) &&
+          session.generation == generation &&
+          gate.isGenerationCurrent(gateGeneration)) {
+        final rights = ref.read(permissionCheckProvider);
+        if (rights == PermissionCheck.checking) {
+          final pending = ref
+              .read(permissionStateProvider.notifier)
+              .pendingVerification();
+          if (pending == null || !observed.add(pending) || !await pending) {
+            return false;
+          }
+          continue;
         }
+        if (rights != PermissionCheck.confirmed) return false;
+        if (ref.read(currentUserProvider).isLoading) {
+          final profile = ref.read(currentUserProvider.future);
+          if (!observed.add(profile)) return false;
+          await profile;
+          continue;
+        }
+        confirmedSession = generation;
+        return true;
       }
-      confirmedSession = generation;
-      return true;
+      return false;
     },
     onVerificationTimeout: () {
       final pending = rightsCheck;
+      rightsCheck = null;
       if (ref.mounted && pending != null) {
         final rights = ref.read(permissionCheckProvider);
         final profilePending = ref.read(currentUserProvider).isLoading;
