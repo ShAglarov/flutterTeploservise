@@ -41,6 +41,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
   bool _loading = true;
   String? _error;
   bool _showInactiveValues = false;
+  bool? _pendingInactiveValues;
   int? _selectedResourceId;
   int _loadGeneration = 0;
 
@@ -75,6 +76,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     _logs = const [];
     _selectedResourceId = null;
     _showInactiveValues = false;
+    _pendingInactiveValues = null;
     _load();
   }
 
@@ -85,6 +87,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       _meter = null;
       _values = const [];
       _logs = const [];
+      _pendingInactiveValues = null;
       _error = 'Прибор удалён на другом устройстве';
     });
     final route = ModalRoute.of(context);
@@ -96,7 +99,12 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   Future<void> _load({bool silent = false}) async {
     final generation = ++_loadGeneration;
-    if (!silent) {
+    // Обновление по событию может опередить ответ на смену фильтра.
+    // Последний запрос подтверждает сразу и строки, и состояние кнопки.
+    final pending = _pendingInactiveValues;
+    final includeInactive = pending ?? _showInactiveValues;
+    final keepVisible = _meter != null && (silent || pending != null);
+    if (!keepVisible) {
       setState(() {
         _loading = true;
         _error = null;
@@ -108,7 +116,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
         svc.getMeter(widget.meterId),
         svc.listValues(
           widget.meterId,
-          includeInactive: _showInactiveValues,
+          includeInactive: includeInactive,
           limit: 200,
         ),
       ], eagerError: true);
@@ -118,6 +126,8 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       setState(() {
         _meter = meter;
         _values = vals;
+        _showInactiveValues = includeInactive;
+        _pendingInactiveValues = null;
         if (!meter.resources.any((resource) => resource.id == _selectedResourceId)) {
           _selectedResourceId = meter.primaryResource?.id;
         }
@@ -131,10 +141,29 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
         _markDeleted();
         return;
       }
-      if (silent && _meter != null) return;
+      final error = extractMeterError(e);
+      final denied = error.statusCode == 401 || error.statusCode == 403;
+      if (keepVisible && !denied) {
+        if (pending != null || _loading) {
+          setState(() {
+            _loading = false;
+            _pendingInactiveValues = null;
+          });
+        }
+        if (pending != null) {
+          _toast('Фильтр не изменён. ${error.message}', isError: true);
+        }
+        return;
+      }
       setState(() {
         _loading = false;
-        _error = extractMeterError(e).message;
+        _pendingInactiveValues = null;
+        if (denied) {
+          _meter = null;
+          _values = const [];
+          _logs = const [];
+        }
+        _error = error.message;
       });
     }
   }
@@ -1510,10 +1539,12 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                     ),
                   ),
                   selected: _showInactiveValues,
-                  onSelected: (v) {
-                    setState(() => _showInactiveValues = v);
-                    _load();
-                  },
+                  onSelected: _pendingInactiveValues != null
+                      ? null
+                      : (v) {
+                          setState(() => _pendingInactiveValues = v);
+                          unawaited(_load(silent: true));
+                        },
                 ),
               ],
             ),
