@@ -592,7 +592,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       !offline &&
       _mode == CashierPanelMode.pay &&
       (_previewLoading ||
-          (_paySubMode == CashierPaySubMode.smart && (_debounce?.isActive ?? false))) &&
+          ((_paySubMode == CashierPaySubMode.smart ||
+                  _paySubMode == CashierPaySubMode.byService) &&
+              (_debounce?.isActive ?? false))) &&
       _buildPreviewBody() != null;
 
   /// Выполняет выбранную операцию с защитой от двойного клика, синхронной
