@@ -1,4 +1,5 @@
 import 'outbox_sync_service.dart';
+import 'queue_authorization.dart';
 import 'sync_worker.dart';
 
 /// Одна смена состояния сети может разблокировать целую цепочку зависимостей.
@@ -10,26 +11,37 @@ Future<int> syncAfterReconnect({
   required SyncWorker worker,
   required OutboxSyncService sender,
   required bool Function() isCurrent,
+  QueueAuthorization? authorization,
   Duration initialDelay = const Duration(milliseconds: 600),
 }) async {
+  bool ready() => isCurrent() && (authorization?.canSend ?? true);
   var total = 0;
   var interruptions = 0;
   // Обычно хватает одного прохода и проверки пустых очередей. Ограничение
   // важно, если оператор добавляет новые записи во время отправки.
   for (var pass = 0; pass < 16 && isCurrent(); pass++) {
     await Future.wait([worker.whenIdle, sender.whenIdle]);
-    if (!isCurrent()) break;
-    final created = await worker.syncPending(bypassOfflineCheck: true);
-    total += created;
-    if (!isCurrent()) break;
-    var interrupted = worker.interruptedByNetwork;
+    var created = 0;
     var submitted = 0;
-    if (!interrupted) {
+    var interrupted = false;
+    if (ready()) {
+      created = await worker.syncPending(bypassOfflineCheck: true);
+      total += created;
+      interrupted = worker.interruptedByNetwork;
+    }
+    if (!interrupted && ready()) {
       submitted = await sender.syncPending(bypassOfflineCheck: true);
       total += submitted;
       interrupted = sender.interruptedByNetwork;
     }
     if (!isCurrent()) break;
+    // Пока ждали Drift, whenIdle или ответ сервера, другой экран мог
+    // временно закрыть доступ. После проверки перечитываем обе очереди
+    // с начала, сохраняя зависимости, ключи и время следующей попытки.
+    if (authorization != null && !authorization.canSend) {
+      if (!await authorization.waitForRecheck()) break;
+      if (!interrupted) continue;
+    }
     if (!interrupted) {
       if (created + submitted == 0) break;
       continue;

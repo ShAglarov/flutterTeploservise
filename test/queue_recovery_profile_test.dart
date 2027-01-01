@@ -219,7 +219,8 @@ class _Queues {
     await syncAfterReconnect(
       worker: worker,
       sender: sender,
-      isCurrent: () => gate.isGenerationCurrent(version) && access.canSend,
+      isCurrent: () => gate.isGenerationCurrent(version),
+      authorization: access,
     );
   }
 
@@ -391,6 +392,75 @@ void main() {
         }
       },
     );
+  }
+
+  for (final scenario in [
+    'профиль',
+    'права',
+    'отказ',
+    'блокировка',
+    'обрыв',
+    'тайм-аут',
+  ]) {
+    testWidgets('Обновление доступа после допуска очереди · $scenario', (
+      t,
+    ) async {
+      q.network(false);
+      q.network(true);
+      final house = q.holdFirst(_house);
+      var finished = false;
+      q.reconnect().then((_) => finished = true);
+      await _tick(t);
+      expect(q.access.canSend, isTrue);
+      expect(q.calls(_house), 1);
+
+      // После допуска, пока занята первая очередь, экран запрашивает
+      // свежие данные. Платёж второй очереди должен дождаться ответа.
+      final rights = scenario == 'права' || scenario == 'отказ';
+      if (scenario == 'отказ') {
+        q.server.on('GET', _permissions, (_) => const FakeReply(403));
+      }
+      if (scenario == 'блокировка') {
+        q.server.on(
+          'GET',
+          _profile,
+          (_) => FakeReply(200, {...q.profile.toJson(), 'is_blocked': true}),
+        );
+      }
+      final held = q.holdFirst(rights ? _permissions : _profile);
+      final Future<Object?> check = rights
+          ? q.container
+                .read(permissionStateProvider.notifier)
+                .verifyFromServer()
+          : q.container.refresh(currentUserProvider.future);
+      await _tick(t);
+      expect(q.access.canSend, isFalse);
+      house.complete();
+      await _tick(t);
+      expect(q.calls(_payment), 0);
+      if (scenario == 'обрыв') {
+        q.network(false);
+        q.network(true);
+        await _tick(t);
+        expect(finished, isTrue);
+      }
+      if (scenario == 'тайм-аут') {
+        await t.pump(const Duration(seconds: 46));
+        expect(finished, isTrue);
+      }
+      held.complete();
+      await _tick(t);
+      await check;
+      expect(finished, isTrue);
+      expect(q.calls(_profile), rights ? 1 : 2);
+      expect(q.calls(_permissions), rights ? 2 : 1);
+      expect(q.calls(_house), 1);
+      if (scenario == 'профиль' || scenario == 'права') {
+        q.expectOnce();
+      } else {
+        expect(q.calls(_payment), 0);
+      }
+    });
   }
 
   for (final delayed in [_profile, _permissions]) {

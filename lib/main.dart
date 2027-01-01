@@ -254,11 +254,12 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     final access = ref.read(queueAuthorizationProvider);
     _drainGeneration = generation;
     return _draining = access.authorize(force: true).then<void>((ok) async {
-      if (!ok || !current() || !access.canSend) return;
+      if (!ok || !current()) return;
       await syncAfterReconnect(
         worker: ref.read(syncWorkerProvider),
         sender: ref.read(outboxSyncServiceProvider),
-        isCurrent: () => current() && access.canSend,
+        isCurrent: current,
+        authorization: access,
       );
     }).whenComplete(() {
       if (_drainGeneration == generation) _draining = null;

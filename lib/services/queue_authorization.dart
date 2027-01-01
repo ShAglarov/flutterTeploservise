@@ -22,6 +22,41 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
   int? confirmedSession;
   Future<bool>? rightsCheck;
 
+  Future<bool> awaitChecks(
+    int generation,
+    int gateGeneration,
+    Future<bool> checking,
+  ) async {
+    // Сигналы от других экранов могут по очереди запустить повторную
+    // проверку прав и профиля. Ждём только уже начатые запросы. Все они
+    // делят один тайм-аут, одну попытку отправки и один сеанс.
+    final observed = <Future<Object?>>{};
+    while (ref.mounted &&
+        identical(rightsCheck, checking) &&
+        session.generation == generation &&
+        gate.isGenerationCurrent(gateGeneration)) {
+      final rights = ref.read(permissionCheckProvider);
+      if (rights == PermissionCheck.checking) {
+        final pending = ref
+            .read(permissionStateProvider.notifier)
+            .pendingVerification();
+        if (pending == null || !observed.add(pending) || !await pending) {
+          return false;
+        }
+        continue;
+      }
+      if (rights != PermissionCheck.confirmed) return false;
+      if (ref.read(currentUserProvider).isLoading) {
+        final profile = ref.read(currentUserProvider.future);
+        if (!observed.add(profile)) return false;
+        await profile;
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   return QueueAuthorization(
     gate: gate,
     isCurrent: () =>
@@ -50,35 +85,16 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
       ]);
       if (!results.first) return false;
 
-      // Сигналы от других экранов могут по очереди запустить повторную
-      // проверку прав и профиля. Ждём только уже начатые запросы. Все они
-      // делят один тайм-аут, одну попытку отправки и один сеанс.
-      final observed = <Future<Object?>>{};
-      while (ref.mounted &&
-          identical(rightsCheck, checking) &&
-          session.generation == generation &&
-          gate.isGenerationCurrent(gateGeneration)) {
-        final rights = ref.read(permissionCheckProvider);
-        if (rights == PermissionCheck.checking) {
-          final pending = ref
-              .read(permissionStateProvider.notifier)
-              .pendingVerification();
-          if (pending == null || !observed.add(pending) || !await pending) {
-            return false;
-          }
-          continue;
-        }
-        if (rights != PermissionCheck.confirmed) return false;
-        if (ref.read(currentUserProvider).isLoading) {
-          final profile = ref.read(currentUserProvider.future);
-          if (!observed.add(profile)) return false;
-          await profile;
-          continue;
-        }
-        confirmedSession = generation;
-        return true;
-      }
-      return false;
+      if (!await awaitChecks(generation, gateGeneration, checking))
+        return false;
+      confirmedSession = generation;
+      return true;
+    },
+    recheck: () async {
+      final checking = rightsCheck;
+      if (confirmedSession != session.generation || checking == null)
+        return false;
+      return awaitChecks(session.generation, gate.generation, checking);
     },
     onVerificationTimeout: () {
       final pending = rightsCheck;
@@ -101,17 +117,20 @@ class QueueAuthorization {
     required bool Function() isCurrent,
     required bool Function() verified,
     required Future<bool> Function() refresh,
+    Future<bool> Function()? recheck,
     void Function()? onVerificationTimeout,
   }) : _gate = gate,
        _onVerificationTimeout = onVerificationTimeout,
        _isCurrent = isCurrent,
        _verified = verified,
+       _recheck = recheck,
        _refresh = refresh;
 
   final BackgroundProcessGate _gate;
   final bool Function() _isCurrent;
   final bool Function() _verified;
   final Future<bool> Function() _refresh;
+  final Future<bool> Function()? _recheck;
   final void Function()? _onVerificationTimeout;
   int? _granted;
   int? _checking;
@@ -148,7 +167,19 @@ class QueueAuthorization {
     return result.future;
   }
 
-  Future<bool> _verify(int generation) async {
+  /// Повторное чтение с другого экрана могло начаться уже во время
+  /// обработки очереди. Ждём только его, не выдавая новый допуск.
+  Future<bool> waitForRecheck() {
+    final generation = _gate.generation;
+    if (_granted != generation ||
+        !_gate.isGenerationCurrent(generation) ||
+        !_isCurrent() ||
+        _recheck == null)
+      return Future.value(false);
+    return _verify(generation, recheck: true);
+  }
+
+  Future<bool> _verify(int generation, {bool recheck = false}) async {
     // Обе очереди ждут один и тот же допуск. Если зависла проверка
     // профиля, освобождаем и ожидающих whenIdle. Уже отправленные
     // изменения не прерываем и без нового допуска не повторяем.
@@ -161,15 +192,18 @@ class QueueAuthorization {
       if (!_gate.isGenerationCurrent(generation)) cancel();
     }, onDone: cancel);
     try {
-      final allowed = await Future.any<bool>([_refresh(), cancelled.future])
-          .timeout(
+      final allowed =
+          await Future.any<bool>([
+            recheck ? _recheck!() : _refresh(),
+            cancelled.future,
+          ]).timeout(
             const Duration(seconds: 45),
             onTimeout: () {
               if (_gate.isGenerationCurrent(generation)) {
                 logDebug(
                   'Отправка отложена: профиль или права не подтверждены за 45 с',
                 );
-                _onVerificationTimeout?.call();
+                if (!recheck) _onVerificationTimeout?.call();
               }
               return false;
             },
@@ -178,6 +212,7 @@ class QueueAuthorization {
           _gate.isGenerationCurrent(generation) &&
           _isCurrent() &&
           _verified()) {
+        if (recheck) return _granted == generation;
         _granted = generation;
         return true;
       }
