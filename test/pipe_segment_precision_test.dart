@@ -23,6 +23,8 @@ Future<PipeSegmentModel? Function()> openSegment(
   double manual = 391.23,
   bool live = false,
   bool canWrite = true,
+  int? installYear,
+  int? overhaulYear,
 }) async {
   tester.view.physicalSize = const Size(540, 1420);
   tester.view.devicePixelRatio = 1;
@@ -37,6 +39,8 @@ Future<PipeSegmentModel? Function()> openSegment(
     coordinates: const [LatLng(42.97, 47.49), LatLng(42.9735, 47.49)],
     calculatedLengthM: 391.16,
     manualLengthM: manual,
+    installYear: installYear,
+    overhaulYear: overhaulYear,
     dnSupplyMm: 150,
     material: PipeMaterial.steelWelded,
     insulationType: InsulationType.ppuPe,
@@ -118,6 +122,32 @@ Future<void> publishRename(
 }
 
 void main() {
+  testWidgets('Паспорт участка. Очистка года прокладки сохраняется', (
+    tester,
+  ) async {
+    final result = await openSegment(
+      tester,
+      installYear: 1997,
+      overhaulYear: 2016,
+    );
+    final field = find.byKey(const ValueKey('pipe_install_year_field'));
+    await tester.scrollUntilVisible(
+      field,
+      360,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Очистить'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await save(tester);
+    final saved = result()!;
+    expect(saved.installYear, isNull);
+    expect(saved.overhaulYear, 2016);
+  });
+
   testWidgets(
     'Паспорт для чтения обновляет заголовок, поле и длину при изменении с другого устройства',
     (tester) async {
