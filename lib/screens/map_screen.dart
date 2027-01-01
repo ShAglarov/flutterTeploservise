@@ -8351,23 +8351,31 @@ class MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
+  // The list, swipe and detail sheet share this flow. Keep it exclusive
+  // through the server conflict prompt and local cleanup too.
+  bool _confirmingHouseDelete = false;
+
   Future<void> _deleteLocation(SavedLocationResponse loc) async {
-    if (!_houseActions.delete) return;
-    List<IncidentResponse> linkedIncidents = const [];
-    if (ref.read(canReadIncidentsProvider)) {
-      try {
-        linkedIncidents = await ref.read(syncRepositoryProvider).getIncidentsForLocation(loc.id);
-      } catch (error) {
-        if (mounted && _sameHouseSession) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(houseActionError(error))));
-        }
-        return;
-      }
+    if (_confirmingHouseDelete || !_houseActions.delete) return;
+    _confirmingHouseDelete = true;
+    try {
+      await _confirmHouseDelete(loc);
+    } finally {
+      _confirmingHouseDelete = false;
     }
-    if (!mounted || !_houseActions.delete) return;
-    if (linkedIncidents.isNotEmpty && ref.read(canReadIncidentsProvider)) {
-      // Показываем предупреждение с информацией об инцидентах
-      if (!mounted) return;
+  }
+
+  Future<void> _confirmHouseDelete(SavedLocationResponse loc) async {
+    // Don't queue a second database read behind the Web sync transaction.
+    // These are hints from the current journal. The first server DELETE
+    // always checks every dependency without force, including unseen ones.
+    final linkedIncidents = ref.read(canReadIncidentsProvider)
+        ? ref.read(mapDataProvider).incidents.where((incident) =>
+            (incident.affectedHouseIds?.contains(loc.id) ?? false) ||
+            (incident.affectedHouseDetails?.any((d) => d.savedLocationId == loc.id) ?? false),
+          ).toList(growable: false)
+        : const <IncidentResponse>[];
+    if (linkedIncidents.isNotEmpty) {
       final action = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -8408,7 +8416,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                 )),
                 const SizedBox(height: 8),
                 Text(
-                  'Вы можете отсоединить дом от этих инцидентов и удалить его, либо отменить удаление.',
+                  'Удалить дом? Если сервер подтвердит наличие связей, он запросит дополнительное подтверждение.',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
                   ),
@@ -8423,19 +8431,15 @@ class MapScreenState extends ConsumerState<MapScreen>
             ),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-              onPressed: () => Navigator.pop(ctx, 'detach_delete'),
-              child: const Text('Отсоединить и удалить'),
+              onPressed: () => Navigator.pop(ctx, 'delete'),
+              child: const Text('Удалить дом'),
             ),
           ],
         ),
       );
 
-      if (action != 'detach_delete') return;
+      if (action != 'delete') return;
     } else {
-      // Обычный диалог подтверждения без инцидентов.
-      // Проверка mounted нужна и здесь: getIncidentsForLocation выше — await,
-      // в ветке с инцидентами такая проверка есть, в этой её забыли.
-      if (!mounted) return;
       final confirm = await showIosConfirmDialog(
         context,
         title: 'Удалить дом?',
