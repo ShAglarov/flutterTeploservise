@@ -135,6 +135,9 @@ final class CashierFilterMismatch extends StateError {
         'Сервер не подтвердил фильтр по кассе или кассиру. Обновите список.',
       );
 
+  CashierFilterMismatch.rows()
+    : super('Не удалось подтвердить выборку по кассовым оплатам. Обновите отчёт.');
+
   @override
   String toString() => message;
 }

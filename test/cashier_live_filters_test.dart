@@ -42,6 +42,7 @@ void main() {
   late bool second;
   late bool removed;
   late bool missingHeader;
+  String? registerFailure;
   Completer<void>? blocked;
   String? delayed;
   int reads(String path) => requests.where((r) => r.path == path).length;
@@ -91,7 +92,7 @@ void main() {
             'cashier_id': 8,
             'cashier_name': 'Марина',
             if (filter != null || assigned) ...{
-              'cash_account_id': 11,
+              'cash_account_id': registerFailure == 'row' ? 12 : 11,
               'cash_account_name': 'Север',
             },
           },
@@ -103,6 +104,7 @@ void main() {
 
   Future<void> start(WidgetTester t, Widget page) async {
     assigned = second = removed = missingHeader = false;
+    registerFailure = null;
     requests = [];
     blocked = null;
     delayed = null;
@@ -131,6 +133,17 @@ void main() {
               );
               return;
             }
+            final failure = req.path == _register ? registerFailure : null;
+            if (failure == 'wrapped') {
+              handler.reject(
+                DioException.requestCancelled(
+                  requestOptions: req,
+                  reason: CashierFilterMismatch(),
+                  stackTrace: StackTrace.current,
+                ),
+              );
+              return;
+            }
             final data = response(req);
             if (req.path == delayed) {
               delayed = null;
@@ -144,7 +157,11 @@ void main() {
                 headers: Headers.fromMap({
                   if (!missingHeader)
                     CashierAttribution.header: [
-                      CashierAttribution.signature(req.queryParameters),
+                      if (failure == 'wrong')
+                        '8:12'
+                      else
+                        CashierAttribution.signature(req.queryParameters),
+                      if (failure == 'duplicate') '8:11',
                     ],
                 }),
               ),
@@ -233,6 +250,47 @@ void main() {
       expect(find.textContaining('Север'), findsNothing);
     },
   );
+
+  for (final failure in ['missing', 'wrong', 'duplicate', 'wrapped', 'row']) {
+    testWidgets(
+      'Реестр · неподтверждённая выборка при обновлении скрывает старый итог ($failure)',
+      (t) async {
+        await start(t, const PaymentsRegisterScreen());
+        await select(t);
+        expect(find.textContaining('30.30', findRichText: true), findsWidgets);
+        final before = reads(_register);
+        assigned = true;
+        registerFailure = failure;
+        missingHeader = failure == 'missing';
+        if (failure == 'wrong') {
+          socket.reconnect.add(null);
+        } else if (failure == 'row') {
+          receiptEvent();
+        } else {
+          sync.changed();
+        }
+        await tick(t);
+        expect(reads(_register), before + 1);
+        expect(find.textContaining('30.30', findRichText: true), findsNothing);
+        expect(find.textContaining('74.81', findRichText: true), findsNothing);
+        final error = failure == 'row'
+            ? 'Не удалось подтвердить выборку'
+            : 'Сервер не подтвердил фильтр';
+        expect(find.textContaining(error), findsOneWidget);
+        expect(find.textContaining('Операция отменена'), findsNothing);
+
+        registerFailure = null;
+        missingHeader = false;
+        await tap(t, find.text('Повторить'));
+        expect(reads(_register), before + 2);
+        final q = requests.lastWhere((r) => r.path == _register).queryParameters;
+        expect(q['cashier_id'], 8);
+        expect(q['cash_account_id'], 11);
+        expect(find.textContaining('74.81', findRichText: true), findsWidgets);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 
   for (final busy in [false, true]) {
     testWidgets(
