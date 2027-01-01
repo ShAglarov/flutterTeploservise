@@ -66,6 +66,9 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
 
   return QueueAuthorization(
     timings: ref.watch(accessTimingsProvider),
+    // read(.future) не держит провайдер активным. После invalidate от WS
+    // перестройка должна продолжиться, даже если экран уже закрыт.
+    observeProfile: () => ref.listen(currentUserProvider, (_, _) {}),
     gate: gate,
     isCurrent: () =>
         ref.mounted &&
@@ -171,6 +174,7 @@ class QueueAuthorization {
 
   QueueAuthorization({
     this.timings,
+    ProviderSubscription<Object?> Function()? observeProfile,
     required BackgroundProcessGate gate,
     required bool Function() isCurrent,
     required bool Function() verified,
@@ -179,6 +183,7 @@ class QueueAuthorization {
     bool Function()? waitingForProfile,
     void Function()? onVerificationTimeout,
   }) : _gate = gate,
+       _observeProfile = observeProfile,
        _onVerificationTimeout = onVerificationTimeout,
        _waitingForProfile = waitingForProfile,
        _isCurrent = isCurrent,
@@ -187,6 +192,7 @@ class QueueAuthorization {
        _refresh = refresh;
 
   final AccessTimings? timings;
+  final ProviderSubscription<Object?> Function()? _observeProfile;
   final BackgroundProcessGate _gate;
   final bool Function() _isCurrent;
   final bool Function() _verified;
@@ -277,38 +283,41 @@ class QueueAuthorization {
     final subscription = _gate.modeChanges.listen((_) {
       if (!_gate.isGenerationCurrent(generation)) cancel();
     }, onDone: cancel);
+    final deadline = Timer(const Duration(seconds: 45), () {
+      cancel();
+      measurement?.mark(AccessStep.expired);
+      if (_gate.isGenerationCurrent(generation)) {
+        logDebug('Отправка отложена: профиль или права не подтверждены за 45 с');
+        if (!recheck) {
+          _expired = _pending;
+          _onVerificationTimeout?.call();
+        }
+      }
+    });
+    ProviderSubscription<Object?>? profile;
     try {
-      final allowed =
-          await Future.any<bool>([
-            recheck ? _recheck!() : _refresh(),
-            cancelled.future,
-          ]).timeout(
-            const Duration(seconds: 45),
-            onTimeout: () {
-              measurement?.mark(AccessStep.expired);
-              if (_gate.isGenerationCurrent(generation)) {
-                logDebug(
-                  'Отправка отложена: профиль или права не подтверждены за 45 с',
-                );
-                if (!recheck) {
-                  _expired = _pending;
-                  _onVerificationTimeout?.call();
-                }
-              }
-              return false;
-            },
-          );
-      if (allowed &&
+      var checking = recheck ? _recheck!() : _refresh();
+      profile = _observeProfile?.call();
+      var rechecked = recheck;
+      while (await Future.any<bool>([checking, cancelled.future]) &&
           _gate.isGenerationCurrent(generation) &&
-          _isCurrent() &&
-          _verified()) {
-        if (!recheck) _granted = generation;
-        passed = _granted == generation;
-        return passed;
+          _isCurrent()) {
+        if (_verified()) {
+          if (!recheck) _granted = generation;
+          passed = _granted == generation;
+          return passed;
+        }
+        // Между завершением пары и выдачей допуска мог начаться новый
+        // запрос. Один раз присоединяемся к нему в пределах тех же 45 с.
+        if (rechecked || _recheck == null) break;
+        rechecked = true;
+        checking = _recheck();
       }
     } catch (error) {
       logDebug('Отправка отложена до проверки доступа: ${error.runtimeType}');
     } finally {
+      deadline.cancel();
+      profile?.close();
       measurement?.finish(passed ? AccessStep.accepted : AccessStep.deferred);
       unawaited(subscription.cancel());
       if (serial == _checkSerial) {
