@@ -135,8 +135,10 @@ Widget invoicePage(
   VoidCallback onPaid, {
   VoidCallback? onInvalidated,
   ValueChanged<String>? onRejected,
+  bool awaitingReview = false,
 }) => Scaffold(
   body: QrInvoiceStatus(
+    awaitingReview: awaitingReview,
     documentId: 77,
     accountId: 12,
     account: '0077-1',
@@ -487,6 +489,70 @@ void main() {
       await tester.pump(const Duration(minutes: 1));
       expect(refreshes, 1);
       expect(bank.calls.single.method, 'GET');
+    });
+  }
+
+  testWidgets('Сверка в чеке только для чтения не запрашивает счёт', (t) async {
+    final bank = _BankStub();
+    addTearDown(bank.dio.close);
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(bank.dio),
+          isOfflineProvider.overrideWithValue(false),
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {PermissionKey.accountRead: true},
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: invoicePage(() => fail('unexpected payment'), awaitingReview: true),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.pump(const Duration(minutes: 2));
+    expect(find.text('$refCode · Перевод на сверке'), findsOneWidget);
+    expect(bank.calls, isEmpty);
+  });
+
+  for (final outcome in ['partial', 'superseded']) {
+    testWidgets('Сверка без события · при возврате из фона $outcome', (t) async {
+      final bank = _BankStub()..latest = invoice('review');
+      addTearDown(bank.dio.close);
+      var payments = 0, invalidations = 0;
+      await t.pumpWidget(
+        bank.app(
+          invoicePage(
+            () => payments++,
+            awaitingReview: true,
+            onInvalidated: () => invalidations++,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('$refCode · Перевод на сверке'), findsOneWidget);
+      expect(bank.calls, hasLength(1));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      bank.latest = invoice(outcome);
+      if (outcome == 'partial') {
+        bank.latest!['paid_kopecks'] = 150000;
+        bank.latest!['booked_on'] = '2026-10-12';
+      }
+      await t.pump(const Duration(minutes: 2));
+      expect(bank.calls, hasLength(1));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(find.text('$refCode · Перевод на сверке'), findsNothing);
+      await t.pump(const Duration(minutes: 2));
+      expect(payments, outcome == 'partial' ? 1 : 0);
+      expect(invalidations, outcome == 'superseded' ? 1 : 0);
+      expect(bank.calls, hasLength(2));
+      expect(bank.calls.map((r) => r.method), everyElement('GET'));
     });
   }
 

@@ -244,11 +244,14 @@ void main() {
       await tester.pumpAndSettle();
     });
   }
-  for (final (mode, width) in [
+  for (final (mode, width, missedReview) in [
     for (final mode in OrganizationFunction.values)
-      for (final width in [375.0, 1280.0]) (mode, width),
+      for (final width in [375.0, 1280.0]) (mode, width, false),
+    (OrganizationFunction.uk, 375.0, true),
+    (OrganizationFunction.both, 1280.0, true),
   ]) {
-    testWidgets('QR внутри чека, зачисление обновляет документ и журнал без ручного /pay (${mode.name}, $width)',
+    testWidgets('QR внутри чека, зачисление обновляет документ и журнал без ручного /pay (${mode.name}, $width)'
+        '${missedReview ? ' после сверки без события' : ''}',
         (tester) async {
       tester.view.physicalSize = Size(width, width < 400 ? 667 : 860);
       tester.view.devicePixelRatio = 1.0;
@@ -335,7 +338,7 @@ void main() {
       await tester.pump(const Duration(minutes: 1));
       expect(reads, 1);
       expect(adapter.calls.any((call) => call.contains('/qr-payments/')), isFalse);
-      if (width < 400) {
+      if (width < 400 || missedReview) {
         await tester.tap(action);
         await tester.pumpAndSettle();
         expect(find.text('Ожидаем перевод'), findsOneWidget);
@@ -345,17 +348,25 @@ void main() {
         expect(adapter.calls.where((call) => call.contains('/qr-payments/')),
             ['GET /qr-payments/invoices/$code']);
       }
-      if (width < 400 && mode == OrganizationFunction.rso) {
+      if (missedReview || (width < 400 && mode == OrganizationFunction.rso)) {
         reviewing = true;
         await tester.pump(const Duration(seconds: 31));
         await tester.pumpAndSettle();
         expect(find.text('$code · Перевод на сверке'), findsOneWidget);
         expect(find.byType(BankQrImage), findsNothing);
         expect(reads, 1);
+        if (missedReview) {
+          await tester.pump(const Duration(seconds: 31));
+          await tester.pumpAndSettle();
+          expect(find.text('$code · Перевод на сверке'), findsOneWidget);
+          expect(find.byType(BankQrImage), findsNothing);
+          expect(adapter.calls.where((c) => c.endsWith('/receipt-data')), hasLength(2));
+          expect(reads, 1);
+        }
       }
       paid = true;
       reviewing = false;
-      if (width < 400 && mode == OrganizationFunction.both) {
+      if (missedReview || (width < 400 && mode == OrganizationFunction.both)) {
         // A missed WebSocket event is recovered while the receipt is visible.
         await tester.pump(const Duration(seconds: 31));
       } else {
@@ -371,6 +382,10 @@ void main() {
       expect(find.text('Ожидаем перевод'), findsNothing);
       expect(find.byType(BankQrImage), findsNothing);
       expect(find.text('Получить QR-код'), findsNothing);
+      if (missedReview) {
+        expect(find.text('$code · Перевод на сверке'), findsNothing);
+        expect(adapter.calls.where((c) => c.endsWith('/receipt-data')), hasLength(3));
+      }
       expect(reads, 2);
       expect(adapter.calls, contains('GET /payment-documents/77/operations'));
       expect(adapter.calls.any((call) => call.startsWith('POST ')), isFalse);

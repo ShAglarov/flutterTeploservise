@@ -127,14 +127,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
         ModalRoute.isCurrentOf(context) == false) {
       return const SizedBox.shrink();
     }
-    if (receipt.qrString?.isNotEmpty != true) {
-      return Padding(
-        padding: const EdgeInsets.all(6),
-        child: SelectableText('${receipt.qrReference} · Перевод на сверке'),
-      );
-    }
+    final awaitingReview = receipt.qrString?.isNotEmpty != true;
     return QrInvoiceStatus(
-      key: ValueKey(receipt.qrReference),
+      key: ValueKey((receipt.qrReference, awaitingReview)),
+      awaitingReview: awaitingReview,
       documentId: widget.docId,
       accountId: details.accountId!,
       account: details.accountNumber!,
