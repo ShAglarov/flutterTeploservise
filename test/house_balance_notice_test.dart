@@ -228,6 +228,40 @@ class _App {
 }
 
 void main() {
+  for (final remote in [true, false]) {
+    testWidgets(
+      'Архив AX. Срок и отмена возврата дома, удалённое изменение=$remote',
+      (t) async {
+        final app = _App();
+        app.service.off = true;
+        await app.start(t);
+        unawaited(
+          app.nav.push<void>(
+            MaterialPageRoute(builder: (_) => const OffBalanceScreen()),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text('Вернуть на баланс'));
+        await t.pumpAndSettle();
+        await app.accept(t);
+        const restored = 'Дом «$_name» возвращён на баланс';
+        expect(find.text(restored), findsOneWidget);
+        app.update(id: 43, off: true);
+        await t.pumpAndSettle();
+        expect(find.text(restored), findsOneWidget);
+        if (remote) {
+          app.update(off: true);
+          await t.pumpAndSettle();
+          await t.pump(const Duration(seconds: 1));
+        } else {
+          await t.pump(const Duration(seconds: 11));
+        }
+        await t.pumpAndSettle();
+        expect(find.text(restored), findsNothing);
+        expect(app.service.writes, [(42, false, null)]);
+      },
+    );
+  }
   for (final book in [false, true]) {
     final screen = book ? 'адресная книга' : 'карточка';
     testWidgets('AX, $screen. Возврат на другом клиенте отменяет сообщение', (

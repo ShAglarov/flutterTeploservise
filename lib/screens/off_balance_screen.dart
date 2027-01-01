@@ -19,6 +19,7 @@ import '../utils/offline_write.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../services/house_write_access.dart';
 import '../widgets/house_action_access.dart';
+import '../widgets/house_balance_notice.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/review_common_widgets.dart';
 import 'account_details_screen.dart';
@@ -92,6 +93,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
   final TextEditingController _searchCtrl = TextEditingController();
   Timer? _searchDebounce;
+  final _archiveActive = ValueNotifier(true);
 
   @override
   void initState() {
@@ -110,6 +112,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _archiveActive.value = false;
+    _archiveActive.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -365,20 +369,26 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     if (confirmed != true || !mounted || !_canManage) return;
 
     try {
-      await ref.read(locationServiceProvider).setOffBalance(
-        locationId,
-        isOffBalance: targetOffBalance,
+      await changeHouseBalanceWithNotice(
+        context,
+        id: locationId,
+        name: name,
+        offBalance: targetOffBalance,
+        current: () => _canManage,
+        dismissOn: _archiveActive,
+        present: (_, notice) => ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: notice.content,
+            duration: notice.duration,
+            onVisible: notice.onVisible,
+            backgroundColor: AppTheme.green(context),
+          ),
+        ),
       );
-      if (!mounted) return;
-      _toast(
-        targetOffBalance
-            ? 'Дом «$name» перенесён в снятые с баланса'
-            : 'Дом «$name» возвращён на баланс',
-        AppTheme.green(context),
-      );
+      if (!mounted || _entryScope != ref.read(houseSessionProvider)) return;
       await _loadAll();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _entryScope != ref.read(houseSessionProvider)) return;
       _toast('Ошибка: ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
       if (e is DioException && e.response?.statusCode == 409) {
         await _loadAll(silent: true);

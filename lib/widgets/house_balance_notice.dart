@@ -26,6 +26,7 @@ Future<void> changeHouseBalanceWithNotice(
   required bool Function() current,
   String? reason,
   ModalRoute<dynamic>? noticePage,
+  Listenable? dismissOn,
   required HouseBalanceHandle? Function(String message, SnackBar notice)
   present,
   VoidCallback? openArchive,
@@ -118,13 +119,18 @@ Future<void> changeHouseBalanceWithNotice(
       });
 
   void dispose() {
+    if (closed) return;
     closed = true;
+    dismissOn?.removeListener(dismiss);
     timer?.cancel();
     owner.close();
     access.close();
     unawaited(events.cancel());
   }
 
+  // The archive owns its acknowledgement even if the global messenger
+  // outlives the route. Stop the timer when the owner goes away.
+  dismissOn?.addListener(dismiss);
   try {
     await scope
         .read(locationServiceProvider)
