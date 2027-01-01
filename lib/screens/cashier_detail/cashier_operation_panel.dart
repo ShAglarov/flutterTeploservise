@@ -12,8 +12,10 @@ import '../../models/cashier_detail_models.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../services/cashier_service.dart';
+import '../../services/request_priority.dart';
 import '../../providers/offline_edit_permission.dart';
 import '../../utils/offline_write.dart';
+import '../../utils/app_logger.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
@@ -1044,6 +1046,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
 
   /// Перед отправкой фиксирует платёж и его исходный ключ в одной транзакции.
   /// Возвращает ответ сервера, или `null` если операция ушла в офлайн-очередь.
+  /// Фоновая публикация должна уступить уже перед записью в очередь.
   Future<Map<String, dynamic>?> _executeOrEnqueue({
     required String endpoint,
     required String opType,
@@ -1052,7 +1055,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     int? acceptedCents,
     required Map<String, dynamic> payload,
     required Future<Map<String, dynamic>> Function() onlineCall,
-  }) async {
+  }) => ref.read(requestPriorityProvider).runLive(() async {
     final scope = ref.read(outboxActorScopeProvider);
     final details = widget.details;
     final online = !ref.read(isOfflineProvider);
@@ -1074,6 +1077,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       payload['offline_accepted_at'] = payload['client_created_at'];
     }
     final repo = ref.read(offlineOutboxRepositoryProvider);
+    final reservation = Stopwatch()..start();
     final command = await repo.transaction(() async {
       final item = await repo.enqueue(
         organizationId: scope.organizationId,
@@ -1099,6 +1103,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       if (!online || await repo.isBlocked(item) || !await repo.claim(item.id)) return null;
       return item;
     });
+    logDebug('[Касса] Запись операции в очередь: ${reservation.elapsedMilliseconds} мс');
     if (command == null) return null;
     if (!mounted || repo != ref.read(offlineOutboxRepositoryProvider) ||
         ref.read(outboxActorScopeProvider).userId != scope.userId ||
@@ -1108,7 +1113,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     }
     try {
       // Only a confirmed server response can be used to print a receipt.
+      final responseTime = Stopwatch()..start();
       final response = await asOfflineReplay(onlineCall);
+      logDebug('[Касса] До ответа: ${responseTime.elapsedMilliseconds} мс');
       await repo.transaction(() async {
         final version = response['updated_at']?.toString();
         if (version != null && details.updatedAt != null) {
@@ -1131,7 +1138,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       await repo.discardRefused(command);
       rethrow;
     }
-  }
+  });
 
   @override
   Widget build(BuildContext context) {
