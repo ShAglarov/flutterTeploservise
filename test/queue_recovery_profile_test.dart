@@ -69,6 +69,46 @@ class _HoldCache extends PermissionService {
   }
 }
 
+enum _DuringClaim { refresh, reconnect, twice, busy }
+
+class _ClaimRace extends OfflineOutboxRepository {
+  _ClaimRace(this.q, this.scenario) : super(q.db);
+
+  final _Queues q;
+  final _DuringClaim scenario;
+  final _warmZone = Zone.current;
+  int attempts = 0;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function() body) async {
+    attempts++;
+    if (scenario == _DuringClaim.busy ||
+        (scenario != _DuringClaim.twice && attempts > 1) ||
+        attempts > 2) {
+      return super.transaction(body);
+    }
+    final release = q.holdFirst(_profile);
+    // Прогрев работает независимо от зоны guardDelivery кассовой записи.
+    final profile = _warmZone.run(
+      () => q.container.refresh(currentUserProvider.future),
+    );
+    try {
+      return await super.transaction(body);
+    } finally {
+      // Во время проверки внутри транзакции доступ закрыт. К моменту,
+      // когда вызывающий код получает результат, профиль уже подтверждён.
+      release.complete();
+      await profile;
+    }
+  }
+
+  @override
+  Future<bool> claim(int id) async {
+    if (scenario == _DuringClaim.busy && attempts == 1) return false;
+    return super.claim(id);
+  }
+}
+
 class _Queues {
   final db = AppDatabase.forTesting(NativeDatabase.memory());
   final server = FakeAdapter();
@@ -276,6 +316,94 @@ void main() {
     await q.start();
   });
   tearDown(() => q.dispose());
+
+  for (final scenario in _DuringClaim.values) {
+    testWidgets('Захват кассовой записи · ${scenario.name}', (t) async {
+      final repo = _ClaimRace(q, scenario);
+      final sender = OutboxSyncService(
+        repository: repo,
+        dio: q.dio,
+        actorScope: () => q.container.read(outboxActorScopeProvider),
+        isServerUnreachable: () => q.offline,
+        authorization: q.access,
+      );
+      addTearDown(sender.dispose);
+      final reconnect = scenario == _DuringClaim.reconnect;
+      final synced = sender.syncPending(bypassOfflineCheck: reconnect);
+      await _tick(t);
+      final expected = scenario == _DuringClaim.refresh || reconnect ? 1 : 0;
+      expect(await synced, expected);
+      expect(q.calls(_payment), expected);
+      if (scenario == _DuringClaim.busy) expect(repo.attempts, 1);
+      if (scenario == _DuringClaim.twice) expect(repo.attempts, 2);
+    });
+  }
+
+  for (final scenario in [
+    'успех',
+    'блокировка',
+    '403',
+    'потеря сети',
+    'смена владельца',
+  ]) {
+    testWidgets(
+      'Профиль обновляется после чтения кассы по таймеру · $scenario',
+      (t) async {
+        final sender = q.sender..start(syncImmediately: false);
+        Completer<void>? release;
+        final activity = sender.activity.listen((event) {
+          if (!event.isSyncing || release != null) return;
+          // Список уже получен. Прогрев обновляет профиль до захвата строки.
+          if (scenario == 'блокировка') {
+            q.server.on(
+              'GET',
+              _profile,
+              (_) =>
+                  FakeReply(200, {...q.profile.toJson(), 'is_blocked': true}),
+            );
+          }
+          if (scenario == '403') {
+            q.server.on('GET', _profile, (_) => const FakeReply(403));
+          }
+          release = q.holdFirst(_profile);
+          q.container.refresh(currentUserProvider.future).ignore();
+        });
+        try {
+          await t.pump(const Duration(seconds: 30));
+          await _tick(t);
+          expect(release, isNotNull);
+          expect(q.calls(_payment), 0);
+          if (scenario == 'потеря сети') q.network(false);
+          if (scenario == 'смена владельца') {
+            q.container.read(offlineIdentityProvider.notifier).clear();
+          }
+          release!.complete();
+          await _tick(t);
+          if (scenario == 'смена владельца') {
+            // Старая проверка больше не наблюдает профиль нового владельца.
+            sender.stop();
+            await t.pump(const Duration(seconds: 46));
+            await _tick(t);
+          }
+          final expected = scenario == 'успех' ? 1 : 0;
+          expect(q.calls(_payment), expected);
+          if (expected == 1) {
+            final sent = q.server.requests.singleWhere(
+              (r) => r.uri.path == _payment,
+            );
+            expect(sent.headers['Idempotency-Key'], 'training-payment');
+            await t.pump(const Duration(seconds: 30));
+            await _tick(t);
+            expect(q.calls(_payment), 1);
+          }
+        } finally {
+          if (release?.isCompleted == false) release!.complete();
+          unawaited(activity.cancel());
+          sender.stop();
+        }
+      },
+    );
+  }
 
   for (final blocked in [false, true]) {
     testWidgets(
