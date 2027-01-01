@@ -30,18 +30,27 @@ extension _JournalLine on CashierOperationItem {
           ? 'payment'
           : operationType;
 
-  bool sameActionAs(CashierOperationItem previous) =>
-      txGroupId?.isNotEmpty == true &&
-      txGroupId == previous.txGroupId &&
-      createdAt == previous.createdAt &&
-      createdBy == previous.createdBy &&
-      createdByName == previous.createdByName &&
-      (operationType != 'payment' || previous.operationType != 'payment' ||
-          ((clientTxId == txGroupId) == (previous.clientTxId == previous.txGroupId) &&
-           attribution?.cashAccountId == previous.attribution?.cashAccountId &&
-           attribution?.cashierId == previous.attribution?.cashierId &&
-           paymentMethod == previous.paymentMethod)) &&
-      groupType == previous.groupType;
+  bool sameActionAs(CashierOperationItem previous) {
+    if (groupType != previous.groupType ||
+        createdAt != previous.createdAt ||
+        createdBy != previous.createdBy ||
+        createdByName != previous.createdByName) {
+      return false;
+    }
+    // У строки перерасчёта для округления нет клиентского номера.
+    if (operationType != 'payment' || previous.operationType != 'payment') {
+      return txGroupId?.isNotEmpty == true && txGroupId == previous.txGroupId;
+    }
+    // Как в реестре и печати, при совпадении одного номера проверяем второй.
+    return receiptGroupId != null &&
+        (txGroupId ?? '') == (previous.txGroupId ?? '') &&
+        (clientTxId ?? '') == (previous.clientTxId ?? '') &&
+        attribution?.cashAccountId == previous.attribution?.cashAccountId &&
+        attribution?.cashierId == previous.attribution?.cashierId &&
+        isPendingLocal == previous.isPendingLocal &&
+        isUndone == previous.isUndone &&
+        paymentMethod == previous.paymentMethod;
+  }
 
   String get changeSummary =>
       originalType == 'payment' || oldValue == null || newValue == null
@@ -1126,11 +1135,16 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     // После восстановления новая отмена получает прежний tx_group_id.
     // В выдаче по времени и номеру соседствуют строки одного действия.
     final groups = <List<CashierOperationItem>>[];
+    CashierOperationItem? anchor;
     for (final op in page.operations) {
-      if (groups.isNotEmpty && op.sameActionAs(groups.last.first)) {
-        groups.last.add(op);
-      } else {
+      if (anchor == null || !op.sameActionAs(anchor)) {
         groups.add([op]);
+        anchor = op;
+      } else {
+        groups.last.add(op);
+        // Проводка округления может идти первой. Следующие оплаты
+        // сравниваем с самой оплатой, чтобы не склеить разные чеки.
+        if (op.operationType == 'payment') anchor = op;
       }
     }
 
@@ -1386,7 +1400,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                         FilledButton.tonalIcon(
                           key: Key('journal_receipt_btn_${head.id}'),
                           onPressed: () => widget.onOpenReceipt(
-                            txGroupId: head.txGroupId,
+                            txGroupId: head.receiptGroupId,
                             operationId: head.id,
                           ),
                           style: FilledButton.styleFrom(

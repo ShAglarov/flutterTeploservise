@@ -75,6 +75,86 @@ Finder _detail(String text) => find.descendant(
 );
 
 void main() {
+  for (final withRounding in [false, true]) {
+    testWidgets(
+      'Разные клиентские номера не смешиваются в журнале, округление $withRounding',
+      (tester) async {
+        final selections = <(String?, int?)>[];
+        await _openJournal(
+          tester,
+          [
+            if (withRounding)
+              {
+                ..._payment,
+                'id': 43,
+                'operation_type': 'recalc',
+                'note': 'Списание копеек округления при оплате',
+                'amount': -0.25,
+              },
+            {..._payment, 'client_tx_id': 'a', 'amount': 3.05},
+            {
+              ..._payment,
+              'id': 41,
+              'client_tx_id': 'b',
+              'service': 'hot_water',
+              'amount': 7.03,
+            },
+          ],
+          onReceipt: ({txGroupId, operationId}) =>
+              selections.add((txGroupId, operationId)),
+        );
+        expect(find.text('3,05\u00A0₽'), findsOneWidget);
+        expect(find.text('7,03\u00A0₽'), findsOneWidget);
+        expect(find.text('10,08\u00A0₽'), findsNothing);
+        for (final id in [42, 41]) {
+          final button = find.byKey(Key('journal_receipt_btn_$id'));
+          await tester.ensureVisible(button);
+          await tester.tap(button);
+          await tester.pumpAndSettle();
+        }
+        expect(selections, [('internal-group', 42), ('internal-group', 41)]);
+      },
+    );
+  }
+
+  testWidgets('Старый чек без серверного номера объединяет услуги по клиентскому номеру', (
+    tester,
+  ) async {
+    (String?, int?)? receipt;
+    await _openJournal(
+      tester,
+      [
+        {..._payment, 'client_tx_id': 'old', 'tx_group_id': null, 'amount': 1.01},
+        {
+          ..._payment,
+          'id': 41,
+          'client_tx_id': 'old',
+          'tx_group_id': '',
+          'service': 'hot_water',
+          'amount': 2.04,
+        },
+      ],
+      onReceipt: ({txGroupId, operationId}) => receipt = (txGroupId, operationId),
+    );
+    expect(find.text('3,05\u00A0₽'), findsOneWidget);
+    expect(find.byKey(const Key('journal_receipt_btn_41')), findsNothing);
+    await tester.tap(find.byKey(const Key('journal_receipt_btn_42')));
+    await tester.pumpAndSettle();
+    expect(receipt, ('old', 42));
+  });
+
+  testWidgets('При отсутствии обоих номеров журнал сохраняет отдельные операции', (
+    tester,
+  ) async {
+    await _openJournal(tester, [
+      {..._payment, 'tx_group_id': null},
+      {..._payment, 'id': 41, 'tx_group_id': null},
+    ]);
+    for (final id in [42, 41]) {
+      expect(find.byKey(Key('journal_receipt_btn_$id')), findsOneWidget);
+    }
+  });
+
   testWidgets('В журнале открывается платёж, кнопки чека и скана независимы', (
     tester,
   ) async {

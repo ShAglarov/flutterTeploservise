@@ -337,6 +337,38 @@ void main() {
       });
     }
 
+    testWidgets('Возврат с отчёта в финансы через настройки не оставляет ссылку отчёта', (tester) async {
+      await tester.pumpWidget(buildSettingsApp(
+        mode: OrganizationFunction.uk,
+        perms: const PermissionSnapshot(
+          isLoaded: true,
+          permissions: {PermissionKey.financeManage: true},
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Доходы и расходы');
+      await tester.pumpAndSettle();
+      final item = find.descendant(
+        of: find.byType(SettingsGlassGroup),
+        matching: find.text('Доходы и расходы', findRichText: true),
+      );
+      expect(item, findsOneWidget);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+      final page = tester.element(find.byType(FinanceHome));
+      final navigator = Navigator.of(page);
+      navigator.pushNamed('/finance/year');
+      await tester.pumpAndSettle();
+      // В том числе когда нет доступа к отчёту.
+      expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(ModalRoute.of(page)?.settings.name, Navigator.defaultRouteName);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(item, findsOneWidget);
+    });
+
     testWidgets('Пункт с реквизитами пропадает из поиска после отзыва account.read', (tester) async {
       await tester.pumpWidget(buildSettingsApp(
         perms: const PermissionSnapshot(

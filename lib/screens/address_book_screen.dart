@@ -5,10 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
+import '../services/permission_service.dart';
 import '../services/base_api_service.dart';
 import '../services/location_service.dart';
 import '../services/house_write_access.dart';
 import '../widgets/house_action_access.dart';
+import '../widgets/house_balance_notice.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../utils/gis_dictionaries.dart';
@@ -1141,8 +1144,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   }
 
   Future<void> _moveToOffBalance(SavedLocationResponse loc) async {
-    if (!_actions.manage) return;
-    final reasonCtrl = TextEditingController();
+    bool canRead() => _sameSession &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead);
+    if (!canRead() || !_actions.manage) return;
+    var reason = '';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1158,7 +1163,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
               ),
               const SizedBox(height: 12),
               TextField(
-                controller: reasonCtrl,
+                onChanged: (value) => reason = value.trim(),
                 maxLength: 60,
                 decoration: const InputDecoration(
                   labelText: 'Причина (необязательно)',
@@ -1183,30 +1188,28 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         ],
       ),
     );
-    final reason = reasonCtrl.text.trim();
-    reasonCtrl.dispose();
-    if (confirmed != true || !mounted || !_actions.manage) return;
+    if (confirmed != true || !mounted || !canRead() || !_actions.manage) return;
 
     try {
-      await ref.read(locationServiceProvider).setOffBalance(
-            loc.id,
-            isOffBalance: true,
-            reason: reason.isNotEmpty ? reason : null,
-          );
-      if (!mounted || !_sameSession) return;
-      _invalidateCounts();
-      setState(() {
-        _locations.removeWhere((l) => l.id == loc.id);
-        _selectedIds.remove(loc.id);
-        if (_selectedIds.isEmpty) _selectionMode = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Дом «${loc.name}» снят с баланса и исключён из отчётов и ГИС ЖКХ'),
-        ),
+      await changeHouseBalanceWithNotice(
+        context,
+        id: loc.id,
+        name: loc.name,
+        offBalance: true,
+        reason: reason,
+        current: canRead,
+        present: (_, notice) {
+          _invalidateCounts();
+          setState(() {
+            _locations.removeWhere((l) => l.id == loc.id);
+            _selectedIds.remove(loc.id);
+            if (_selectedIds.isEmpty) _selectionMode = false;
+          });
+          return ScaffoldMessenger.of(context).showSnackBar(notice);
+        },
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !canRead()) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(houseActionError(e)),

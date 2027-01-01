@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import '../database/database.dart';
 import '../providers/connectivity_provider.dart';
 import '../repositories/offline_outbox_repository.dart';
+import '../utils/app_logger.dart';
 import '../utils/delivery_retry.dart';
 import '../utils/offline_write.dart';
 import 'offline_cache_interceptor.dart';
@@ -88,6 +89,11 @@ class WriteReceiptInterceptor extends Interceptor {
                     ).hasMatch(k.toString()),
                   )) &&
           options.queryParameters.keys.every((k) => k == 'device_id');
+      final house = options.method == 'POST' && options.path == '/locations/';
+      final charge = options.method == 'POST' &&
+          options.path.startsWith('/payment-documents/') &&
+          options.path.endsWith('/charge');
+      final reservation = house || charge ? (Stopwatch()..start()) : null;
       final row = await repo.reserveForeground(
         scope: scope,
         key: key,
@@ -100,6 +106,11 @@ class WriteReceiptInterceptor extends Interceptor {
           if (replay) 'version': ?options.headers['If-Unmodified-Since'],
         },
       );
+      if (reservation != null) {
+        logDebug(
+          '[${house ? 'Дом' : 'Касса'}] Запись квитанции: ${reservation.elapsedMilliseconds} мс',
+        );
+      }
       if (repo != repository() ||
           scope.userId != actor().userId ||
           scope.organizationId != actor().organizationId ||

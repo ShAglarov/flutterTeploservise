@@ -10,6 +10,7 @@ import '../models/location_models.dart';
 import '../utils/api_json.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/app_logger.dart';
+import 'account_snapshot_stage.dart';
 import 'background_process_gate.dart';
 import 'base_api_service.dart';
 import 'offline_billing.dart';
@@ -985,11 +986,15 @@ class OfflineCacheService {
     }
     final directory = collection == OfflineCollections.whatsappDirectory;
     final stage = directory ? OfflineCacheStore.directoryStage(const Uuid().v4()) : 'stage:${const Uuid().v4()}';
+    final accounts = collection == OfflineCollections.account && total >= _bootstrapPage
+        ? AccountSnapshotStage(_store)
+        : null;
     String? retired;
     var published = false;
     var cursor = 0;
     var count = 0;
     try {
+      if (accounts != null) await accounts.create();
       while (true) {
         checkCurrent();
         final response = await _dio.get(
@@ -1036,6 +1041,8 @@ class OfflineCacheService {
         }
         if (directory) {
           await _store.stageDirectoryPage(stage, cursor, items);
+        } else if (accounts != null) {
+          await accounts.add(records);
         } else {
           await _store.putRecords(stage, records);
         }
@@ -1049,11 +1056,15 @@ class OfflineCacheService {
         await Future<void>.delayed(_pageYield);
       }
       checkCurrent();
-      if (total != count || await _store.countServerRecords(stage) != count) {
+      if (total != count || (accounts == null && await _store.countServerRecords(stage) != count)) {
         throw StateError('Неполный снимок $section ($count из $total)');
       }
+      // Replacing countServerRecords with a writer-side count below must
+      // still let pending UI events announce their priority before locking.
+      if (accounts != null) await Future<void>.delayed(Duration.zero);
       await _priority?.yieldToCommands();
       checkCurrent();
+      final publication = accounts != null ? (Stopwatch()..start()) : null;
       final saved = await _store.saveIfCurrent(path, token, () async {
         checkCurrent();
         if (directory) {
@@ -1071,7 +1082,11 @@ class OfflineCacheService {
           await _store.markWarmed(section);
         } else {
           final dirty = await _repository.pendingIds(collection);
-          await _store.publishStaged(stage, collection, dirty);
+          if (accounts != null) {
+            await accounts.publish(count, dirty);
+          } else {
+            await _store.publishStaged(stage, collection, dirty);
+          }
         }
         await _store.saveRevision(section, info);
         if (collection == OfflineCollections.paymentDocument) {
@@ -1080,6 +1095,10 @@ class OfflineCacheService {
         checkCurrent();
       });
       if (!saved) throw StateError('Снимок $section устарел');
+      if (accounts != null) {
+        logDebug('[Офлайн] ЛС: подготовка страниц ${accounts.stagingMs} мс, '
+            'публикация ${publication!.elapsedMilliseconds} мс');
+      }
       published = true;
     } on DioException catch (e) {
       if (e.response?.statusCode == 403 && !_isAborted && _downloads[section] == download) {
@@ -1094,6 +1113,8 @@ class OfflineCacheService {
         // The committed pages are live. Only the old or aborted generation
         // is disposable, and only after the pointer transaction has ended.
         await _store.discardDirectory(published ? retired : stage);
+      } else if (accounts != null) {
+        await accounts.drop();
       } else {
         await _store.discardStaged(stage);
       }

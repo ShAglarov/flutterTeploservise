@@ -1,0 +1,566 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/api_models.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
+import 'package:teploservice_flutter/providers/user_presence_provider.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/screens/sync_queue_screen.dart';
+import 'package:teploservice_flutter/services/background_process_gate.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/outbox_sync_service.dart';
+import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/queue_authorization.dart';
+import 'package:teploservice_flutter/services/reconnect_sync.dart';
+import 'package:teploservice_flutter/services/server_reachability_service.dart';
+import 'package:teploservice_flutter/services/sync_worker.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/services/user_cache_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
+
+import 'offline/fake_adapter.dart';
+
+class _Online extends ServerReachabilityNotifier {
+  @override
+  ServerReachability build() => ServerReachability.reachable;
+}
+
+class _NoSocket extends UsersNotifier {
+  @override
+  UsersState build() => const UsersState(isLoading: false);
+}
+
+const _profile = '/api/v1/users/me';
+const _permissions = '/api/v1/permissions/me';
+const _house = '/api/v1/locations/17';
+const _payment = '/api/v1/payment-documents/42/pay';
+const _grants = {
+  PermissionKey.savedLocationRead: true,
+  PermissionKey.savedLocationUpdate: true,
+  PermissionKey.accountRead: true,
+  PermissionKey.accountCreate: true,
+  'heating_network.read': false,
+  'heating_network.write': false,
+};
+
+class _Queues {
+  final db = AppDatabase.forTesting(NativeDatabase.memory());
+  final server = FakeAdapter();
+  final storage = <String, String>{};
+  late final dio = fakeDio(server);
+  late ProviderContainer container;
+  bool offline = false;
+  final profile = APIUserResponse(
+    id: 7,
+    username: 'operator',
+    email: 'test@test.invalid',
+    createdAt: '2026-01-01',
+    role: UserRole.dispatcher,
+    organizationId: 10,
+    canEditOffline: true,
+  );
+  final original = SavedLocationResponse(
+    id: 17,
+    name: 'Учебный дом 17',
+    latitude: 42,
+    longitude: 47,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-10-10T00:00:00Z',
+  );
+  BackgroundProcessGate get gate =>
+      container.read(backgroundProcessGateProvider);
+  SyncWorker get worker => container.read(syncWorkerProvider);
+  OutboxSyncService get sender => container.read(outboxSyncServiceProvider);
+  QueueAuthorization get access => container.read(queueAuthorizationProvider);
+  SyncRepository get repo => container.read(syncRepositoryProvider);
+  OfflineOutboxRepository get outbox =>
+      container.read(offlineOutboxRepositoryProvider);
+  int calls(String path) =>
+      server.requests.where((r) => r.uri.path == path).length;
+
+  Future<void> start() async {
+    SharedPreferences.setMockInitialValues({'offline_legacy_server': 'other'});
+    FlutterSecureStorage.setMockInitialValues({});
+    await TenantService.setOrganization(10);
+    await UserCacheService.saveUser(profile);
+    server.on('GET', _profile, (_) => FakeReply(200, profile.toJson()));
+    server.on(
+      'GET',
+      _permissions,
+      (_) => const FakeReply(200, {'version': 3, 'permissions': _grants}),
+    );
+    server.on(
+      'PUT',
+      _house,
+      (r) => FakeReply(200, {
+        ...original.toJson(),
+        'name': r.data['name'],
+        'updated_at': '2027-01-01T00:00:00Z',
+      }),
+    );
+    server.on('POST', _payment, (_) => const FakeReply(200, {'id': 42}));
+    await openSession();
+    await repo.upsertSavedLocations([original]);
+    await repo.saveLocationEditOffline(
+      local: SavedLocationResponse.fromJson({
+        ...original.toJson(),
+        'name': 'Правка дома 17',
+      }),
+      payload: {'name': 'Правка дома 17'},
+      baseVersion: original.updatedAt,
+    );
+    await outbox.enqueue(
+      organizationId: 10,
+      userId: 7,
+      docId: 42,
+      operationType: OutboxOperationType.cashierPayment,
+      title: 'Учебный платёж',
+      amount: 100,
+      endpoint: '/payment-documents/42/pay',
+      payload: {'paid_heating': 100},
+      idempotencyKey: 'training-payment',
+    );
+  }
+
+  Future<void> openSession() async {
+    container = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        offlineAuthVaultProvider.overrideWith(
+          (_) => OfflineAuthVaultService(
+            read: (key) async => storage[key],
+            write: (key, value) async => storage[key] = value,
+            delete: (key) async => storage.remove(key),
+          ),
+        ),
+        dioProvider.overrideWithValue(dio),
+        serverReachabilityProvider.overrideWith(_Online.new),
+        isOfflineProvider.overrideWith((_) => offline),
+        canReadOfflineProvider.overrideWithValue(false),
+        usersWithPresenceProvider.overrideWith(_NoSocket.new),
+      ],
+    );
+    await container.read(offlineIdentityProvider.notifier).activate(7);
+    await container
+        .read(permissionStateProvider.notifier)
+        .restoreSnapshot(
+          const PermissionSnapshot(
+            version: 3,
+            isLoaded: true,
+            permissions: _grants,
+          ),
+        );
+    await container.read(currentUserProvider.future);
+    expect(container.read(outboxActorScopeProvider).userId, profile.id);
+    expect(container.read(canEditOfflineProvider), isTrue);
+    server.requests.clear();
+  }
+
+  void network(bool connected) {
+    offline = !connected;
+    container.invalidate(isOfflineProvider);
+    gate.transitionTo(
+      connected ? BackgroundProcessMode.active : BackgroundProcessMode.offline,
+    );
+  }
+
+  // The fake transport has delivered a successful response but its processing
+  // is outstanding. A new request must not depend on the released response.
+  Completer<void> holdFirst(String path) {
+    final blocked = Completer<void>();
+    var first = true;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (r, handler) async {
+          if (first && r.requestOptions.uri.path == path) {
+            first = false;
+            await blocked.future;
+          }
+          handler.next(r);
+        },
+      ),
+    );
+    return blocked;
+  }
+
+  void startWorkers() {
+    worker.start();
+    sender.start();
+  }
+
+  Future<void> showQueue(WidgetTester t) async {
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: SyncQueueScreen()),
+      ),
+    );
+    await _tick(t);
+  }
+
+  Future<void> reconnect() async {
+    final version = gate.generation;
+    if (!await access.authorize(force: true)) return;
+    await syncAfterReconnect(
+      worker: worker,
+      sender: sender,
+      isCurrent: () => gate.isGenerationCurrent(version) && access.canSend,
+    );
+  }
+
+  void expectOnce() {
+    expect(calls(_house), 1);
+    expect(calls(_payment), 1);
+    final put = server.requests.singleWhere((r) => r.uri.path == _house);
+    expect(put.data['name'], 'Правка дома 17');
+    expect(put.headers['If-Unmodified-Since'], original.updatedAt);
+    expect(put.headers['Idempotency-Key'], isNotEmpty);
+    final pay = server.requests.singleWhere((r) => r.uri.path == _payment);
+    expect(pay.headers['Idempotency-Key'], 'training-payment');
+    expect(container.read(currentProfileConfirmedProvider), isTrue);
+    expect(container.read(permissionCheckProvider), PermissionCheck.confirmed);
+  }
+
+  Future<void> dispose() async {
+    container.dispose();
+    dio.close();
+    await db.close();
+    await UserCacheService.clear();
+    await TenantService.clear();
+  }
+}
+
+Future<void> _tick(WidgetTester t) async {
+  // Drift and the profile cache are opened in setUp, outside FakeAsync.
+  for (var i = 0; i < 25; i++) {
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pump(const Duration(milliseconds: 20));
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _Queues q;
+  setUp(() async {
+    q = _Queues();
+    await q.start();
+  });
+  tearDown(() => q.dispose());
+
+  for (final delayed in [_profile, _permissions]) {
+    testWidgets(
+      'Сеть вернулась до обработки $delayed: дом и платёж уходят один раз',
+      (t) async {
+        final old = q.holdFirst(delayed);
+        q.startWorkers();
+        await _tick(t);
+        expect(q.calls(delayed), 1);
+        expect(q.calls(_house), 0);
+        expect(q.calls(_payment), 0);
+        q.network(false);
+        q.network(true);
+        var finished = false;
+        q.reconnect().then((_) => finished = true);
+        await _tick(t);
+        expect(finished, isTrue);
+        expect(q.calls(delayed), 2);
+        q.expectOnce();
+        old.complete();
+        await _tick(t);
+        q.expectOnce();
+        q.worker.stop();
+        q.sender.stop();
+      },
+    );
+  }
+
+  testWidgets(
+    'После истечения проверки новый допуск не использует зависшие права',
+    (t) async {
+      final old = q.holdFirst(_permissions);
+      q.startWorkers();
+      await _tick(t);
+      expect(q.calls(_permissions), 1);
+      await t.pump(const Duration(seconds: 46));
+      expect(q.access.canSend, isFalse);
+      expect(q.calls(_house), 0);
+      expect(q.calls(_payment), 0);
+      var done = false;
+      q.reconnect().then((_) => done = true);
+      await _tick(t);
+      expect(q.calls(_permissions), 2);
+      expect(done, isTrue);
+      q.expectOnce();
+      old.complete();
+      await _tick(t);
+      q.expectOnce();
+      q.worker.stop();
+      q.sender.stop();
+    },
+  );
+
+  testWidgets('Поздний ответ с правами не отменяет последующий отказ', (
+    t,
+  ) async {
+    final old = q.holdFirst(_permissions);
+    final pending = q.access.authorize();
+    await _tick(t);
+    await t.pump(const Duration(seconds: 46));
+    expect(await pending, isFalse);
+    expect(q.container.read(permissionCheckProvider), PermissionCheck.failed);
+    expect(q.container.read(permissionStateProvider).permissions, _grants);
+    q.server.on('GET', _permissions, (_) => const FakeReply(403));
+    final denied = q.access.authorize();
+    await _tick(t);
+    expect(q.calls(_permissions), 2);
+    expect(await denied, isFalse);
+    old.complete();
+    await _tick(t);
+    expect(q.container.read(permissionStateProvider).permissions, isEmpty);
+    expect(q.container.read(permissionCheckProvider), PermissionCheck.failed);
+    expect(q.access.canSend, isFalse);
+    expect(q.calls(_house), 0);
+    expect(q.calls(_payment), 0);
+  });
+
+  testWidgets('После сигнала об отказе тайм-аут не отменяет новую проверку', (
+    t,
+  ) async {
+    final old = q.holdFirst(_permissions);
+    final queued = q.access.authorize();
+    await _tick(t);
+    final fresh = q.holdFirst(_permissions);
+    final verifier = q.container.read(permissionStateProvider.notifier);
+    final latest = verifier.verifyAfterDenial(Object());
+    await _tick(t);
+    expect(q.calls(_permissions), 2);
+    await t.pump(const Duration(seconds: 46));
+    expect(await queued, isFalse);
+    expect(q.container.read(permissionCheckProvider), PermissionCheck.checking);
+    expect(verifier.verifyFromServer(), same(latest));
+    old.complete();
+    await _tick(t);
+    expect(q.container.read(permissionCheckProvider), PermissionCheck.checking);
+    fresh.complete();
+    await _tick(t);
+    expect(await latest, isTrue);
+    expect(
+      q.container.read(permissionCheckProvider),
+      PermissionCheck.confirmed,
+    );
+    expect(q.access.canSend, isFalse);
+    expect(q.calls(_house), 0);
+    expect(q.calls(_payment), 0);
+  });
+
+  for (final delayed in [_permissions, _profile]) {
+    testWidgets(
+      'Ручная отправка сообщает о зависании $delayed и допускает повтор',
+      (t) async {
+        final old = q.holdFirst(delayed);
+        await q.showQueue(t);
+        final send = find.byTooltip('Отправить сейчас');
+        await t.tap(send);
+        await _tick(t);
+        expect(find.text('Проверяем профиль и права…'), findsOneWidget);
+        expect(send, findsNothing);
+        expect(q.calls(_permissions), 1);
+        await t.pump(const Duration(seconds: 46));
+        await _tick(t);
+        expect(
+          find.textContaining('Не удалось подтвердить профиль или права'),
+          findsOneWidget,
+        );
+        expect(q.calls(_house), 0);
+        expect(q.calls(_payment), 0);
+        expect(q.container.read(permissionStateProvider).permissions, _grants);
+        await t.tap(send);
+        await _tick(t);
+        await _tick(t);
+        expect(q.calls(_permissions), 2);
+        expect(q.calls(_profile), 2);
+        q.expectOnce();
+        expect(find.text('Очередь отправки пуста'), findsOneWidget);
+        old.complete();
+        await _tick(t);
+        q.expectOnce();
+        await t.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  testWidgets(
+    'Проверка после возврата сети зависла до отправки GET. Очереди проснутся сами',
+    (t) async {
+      final old = Completer<void>();
+      var started = false;
+      q.dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (r, handler) async {
+            if (!started && r.uri.path == _permissions) {
+              started = true;
+              await old.future;
+            }
+            handler.next(r);
+          },
+        ),
+      );
+      q.network(false);
+      q.startWorkers();
+      await _tick(t);
+      expect(q.calls(_profile), 0);
+      q.network(true);
+      var finished = false;
+      q.reconnect().then((_) => finished = true);
+      await _tick(t);
+      expect(started, isTrue);
+      expect(q.calls(_permissions), 0);
+      await t.pump(const Duration(seconds: 46));
+      await _tick(t);
+      expect(finished, isTrue);
+      expect(q.calls(_house), 0);
+      expect(q.calls(_payment), 0);
+      await t.pump(const Duration(seconds: 15));
+      await _tick(t);
+      expect(q.calls(_permissions), 1);
+      q.expectOnce();
+      old.complete();
+      await _tick(t);
+      expect(q.calls(_permissions), 2);
+      q.expectOnce();
+      q.worker.stop();
+      q.sender.stop();
+    },
+  );
+
+  testWidgets('Задержка подтверждения платежа не вызывает вторую выплату', (
+    t,
+  ) async {
+    final pending = q.holdFirst(_payment);
+    await q.showQueue(t);
+    final send = find.byTooltip('Отправить сейчас');
+    await t.tap(send);
+    await t.tap(send);
+    await _tick(t);
+    q.expectOnce();
+    await t.pump(const Duration(seconds: 13));
+    expect(find.textContaining('Сервер пока не ответил'), findsOneWidget);
+    expect(send, findsNothing);
+    q.network(false);
+    await _tick(t);
+    expect(find.textContaining('Нет связи с сервером'), findsOneWidget);
+    q.network(true);
+    var drained = false;
+    q.reconnect().then((_) => drained = true);
+    await _tick(t);
+    expect(drained, isFalse);
+    q.expectOnce();
+    pending.complete();
+    await _tick(t);
+    await _tick(t);
+    expect(drained, isTrue);
+    q.expectOnce();
+    expect(find.text('Очередь отправки пуста'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'Правка карты, офлайн → онлайн и ручная отправка в ожидании проверки',
+    (t) async {
+      await t.runAsync(() async {
+        final previous =
+            (await q.outbox
+                    .watchActiveItems(organizationId: 10, userId: 7)
+                    .first)
+                .single;
+        await q.outbox.markSynced(previous.id);
+        // До отправки перечитывание старой карты не перезаписывает правку.
+        await q.repo.upsertSavedLocations([q.original]);
+        final map = await q.repo.watchAllLocations(forMap: true).first;
+        expect(map.single.name, 'Правка дома 17');
+      });
+      q.network(false);
+      q.startWorkers();
+      await q.showQueue(t);
+      expect(find.text('Ждут связи: 1 изменение'), findsOneWidget);
+      final old = q.holdFirst(_permissions);
+      q.network(true);
+      var stopped = false;
+      q.reconnect().then((_) => stopped = true);
+      await _tick(t);
+      final send = find.byTooltip('Отправить сейчас');
+      await t.tap(send);
+      await _tick(t);
+      expect(q.calls(_permissions), 1);
+      expect(q.calls(_profile), 1);
+      await t.pump(const Duration(seconds: 46));
+      await _tick(t);
+      expect(stopped, isTrue);
+      expect(q.calls(_house), 0);
+      expect(
+        find.textContaining('Не удалось подтвердить профиль'),
+        findsOneWidget,
+      );
+      await t.tap(send);
+      await _tick(t);
+      await _tick(t);
+      expect(q.calls(_permissions), 2);
+      expect(q.calls(_house), 1);
+      expect(find.text('Очередь отправки пуста'), findsOneWidget);
+      old.complete();
+      await t.pump(const Duration(seconds: 125));
+      await _tick(t);
+      expect(q.calls(_house), 1);
+      expect(q.calls(_payment), 0);
+      final map = await t.runAsync(
+        () => q.repo.watchAllLocations(forMap: true).first,
+      );
+      expect(map!.single.name, 'Правка дома 17');
+      expect(q.container.read(permissionStateProvider).permissions, _grants);
+      q.worker.stop();
+      q.sender.stop();
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test('Перезапуск восстанавливает обе начатые операции и ключи', () async {
+    final edit = (await q.repo.getPendingChanges()).single;
+    final payment =
+        (await q.outbox.watchActiveItems(organizationId: 10, userId: 7).first)
+            .single;
+    final house = (await q.repo.watchAllLocations(forMap: true).first).single;
+    expect(house.name, 'Правка дома 17');
+    expect(await q.repo.claimPending(edit.id, DateTime.now()), isNotNull);
+    expect(await q.outbox.claim(payment.id), isTrue);
+    q.container.dispose();
+    await q.openSession();
+    q.startWorkers();
+    await Future.wait([q.worker.whenIdle, q.sender.whenIdle]);
+    q.expectOnce();
+    await q.reconnect();
+    q.expectOnce();
+    expect(await q.repo.watchUnsyncedChanges().first, isEmpty);
+    expect(
+      await q.outbox.watchActiveItems(organizationId: 10, userId: 7).first,
+      isEmpty,
+    );
+    final synced = (await q.repo.watchAllLocations(forMap: true).first).single;
+    expect(synced.id, house.id);
+    expect(synced.name, house.name);
+  });
+}

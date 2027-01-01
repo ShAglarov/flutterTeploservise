@@ -24,19 +24,22 @@ mixin RecordRoute<T extends StatefulWidget> on State<T> {
       _session == TenantService.sessionGeneration &&
       (_owner?.isActive ?? true);
 
-  void closeRecord(String message, {SnackBar? notice}) {
-    if (!canUseRecord) return;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? closeRecord(
+    String message, {
+    SnackBar? notice,
+  }) {
+    if (!canUseRecord) return null;
     final route = _owner;
     final navigator = route?.navigator;
     if (route != ModalRoute.of(context) ||
         (route != null && navigator != Navigator.maybeOf(context))) {
-      return;
+      return null;
     }
     setState(() => _removed = message);
-    if (route == null || navigator == null || route.isFirst) return;
+    if (route == null || navigator == null || route.isFirst) return null;
     final messenger = ScaffoldMessenger.maybeOf(context);
     navigator.removeRoute(route);
-    messenger?.showSnackBar(notice ?? SnackBar(content: Text(message)));
+    return messenger?.showSnackBar(notice ?? SnackBar(content: Text(message)));
   }
 
   /// A navigator cannot lose its only page, even under a child editor.

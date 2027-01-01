@@ -106,6 +106,44 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   Timer? _remoteBannerTimer;
   final _panelRevision = ValueNotifier<int>(0);
   ModalRoute<dynamic>? _paymentSheet;
+  final _notices = <VoidCallback>{};
+
+  // The sheet pops on success but the action belongs to the underlying
+  // document. A queued notice may only be closed while it is at the front.
+  void _showOperationNotice(SnackBar Function(VoidCallback?) buildNotice) {
+    if (!_canRead) return;
+    final messenger = ScaffoldMessenger.of(context);
+    var visible = false;
+    var expired = false;
+    var closed = false;
+    late final ScaffoldFeatureController<SnackBar, SnackBarClosedReason> controller;
+
+    void expire() {
+      expired = true;
+      if (!visible || closed) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (messenger.mounted && !closed) controller.close();
+      });
+    }
+
+    controller = messenger.showSnackBar(buildNotice(() {
+      visible = true;
+      if (expired) expire();
+    }));
+    _notices.add(expire);
+    controller.closed.then((_) {
+      closed = true;
+      _notices.remove(expire);
+    });
+  }
+
+  void _closeOperationNotices() {
+    for (final expire in _notices) {
+      expire();
+    }
+    _notices.clear();
+  }
+
   int _detailsRequest = 0;
   int _historyRequest = 0;
   bool _needHistory = false;
@@ -126,6 +164,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   void _markDeleted() {
+    _closeOperationNotices();
     if (_deletedRemotely) return;
     _remoteBannerTimer?.cancel();
     setState(() {
@@ -223,6 +262,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         final account = _details?.accountId;
         if (e.isSystemReload) return true;
         if (e.isBulkReload) {
+          // У точечного v3-события полный список ID. Чужой ЛС не
+          // должен отменять уже запущенную сверку нашего документа.
+          if (e.affectedScopes.every((scope) => scope == e.entityType)) {
+            if (e.entityType == 'payment_document' && !e.affectsId(doc)) return false;
+            if (e.entityType == 'account' && account != null && !e.affectsId(account)) return false;
+          }
           return account == null || e.parentType != 'account' ||
               e.parentId == null || e.parentId == account;
         }
@@ -277,7 +322,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   @override
+  void didUpdateWidget(covariant CashierDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.docId != oldWidget.docId) _closeOperationNotices();
+  }
+
+  @override
   void dispose() {
+    _closeOperationNotices();
     _panelRevision.dispose();
     _remoteBannerTimer?.cancel();
     _outboxSyncSub?.close();
@@ -309,6 +361,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
 
   void _clearOnAccessLoss() {
+    _closeOperationNotices();
     ++_detailsRequest;
     ++_historyRequest;
     _remoteBannerTimer?.cancel();
@@ -336,6 +389,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   void _refreshAfterOperation() {
     if (mounted) _loadDetails(silent: true, remote: true, history: true);
   }
+
+  bool get _checkingBalance => _refreshRequired && !_refreshFailed;
+
+  VoidCallback? _retryRefresh(CashierOutbox outbox) =>
+      !_checkingBalance && (_refreshFailed || outbox.needsCheck)
+          ? _refreshAfterOperation
+          : null;
 
   Future<void> _loadDetails({
     bool silent = false,
@@ -369,7 +429,17 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     try {
       final svc = ref.read(cashierServiceProvider);
       final res = await svc.getDetails(widget.docId);
-      if (!mounted || request != _detailsRequest) return;
+      if (!_canRead || request != _detailsRequest) return;
+      final current = DateTime.tryParse(_details?.updatedAt ?? '');
+      final received = DateTime.tryParse(res.details.updatedAt ?? '');
+      if (res.details.id != widget.docId ||
+          (current != null && received != null && received.isBefore(current))) {
+        // Даже последний HTTP-запрос может вернуть старую версию.
+        // Сохраняем показанный долг и блокировку до успешной сверки.
+        _remoteBannerTimer?.cancel();
+        _refreshRequired = _details != null;
+        throw const FormatException('Не удалось подтвердить версию документа.');
+      }
       final needsFresh = _refreshRequired;
       setState(() {
         if (!needsFresh || !res.servedFromCache || _details == null) {
@@ -400,7 +470,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         _loadOperations(limit: _operationsPage?.limit ?? 200, silent: true);
       }
     } catch (e) {
-      if (!mounted || request != _detailsRequest) return;
+      if (!_canRead || request != _detailsRequest) return;
       if (e is DioException && e.response?.statusCode == 404 && _details != null) {
         _handleRemoteDocumentDeleted();
         return;
@@ -745,7 +815,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         final ops = _operationsPage?.operations ?? const <CashierOperationItem>[];
         for (final op in ops) {
           if (op.operationType == 'payment' && !op.isUndone && !op.isPendingLocal) {
-            latestPayTx = op.txGroupId;
+            latestPayTx = op.receiptGroupId;
             latestPayOpId = op.id;
             break;
           }
@@ -854,7 +924,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                               inBottomSheet: true,
                               isDocumentDeleted: _deletedRemotely,
                               refreshRequired: _refreshRequired || outbox.needsCheck,
-                              retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
+                              retryRefresh: _retryRefresh(outbox),
+                              showOperationNotice: _showOperationNotice,
                               onOperationSuccess: _refreshAfterSuccess,
                               onConflictReload: _refreshAfterOperation,
                               onOpenReceipt: _openReceiptDialog,
@@ -1301,11 +1372,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.bolt_rounded,
+                  Icon(_refreshFailed ? Icons.sync_problem_rounded :
+                      _refreshRequired ? Icons.sync_rounded : Icons.bolt_rounded,
                       size: 15, color: AppTheme.accent(context)),
                   const SizedBox(width: 4),
                   Text(
-                    'Обновлено',
+                    _refreshFailed
+                        ? 'Нет свежих данных'
+                        : _refreshRequired ? 'Проверяем…' : 'Обновлено',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -1525,11 +1599,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
         : null;
     final pendingOps = outbox.visible;
-    final pendingCard = pendingOps.isNotEmpty || outbox.waitingForBalance
+    // Во время запроса уже показан индикатор проверки. Повторную
+    // загрузку предлагаем, только если результат не подтвердился.
+    final needsRetry = outbox.waitingForBalance && !_checkingBalance;
+    final pendingCard = pendingOps.isNotEmpty || needsRetry
         ? Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (outbox.waitingForBalance)
+              if (needsRetry)
                 Text('Остаток требует сверки. Обновите документ.',
                     style: TextStyle(color: AppTheme.red(context), fontWeight: FontWeight.w600)),
               if (pendingOps.isNotEmpty)
@@ -1928,7 +2005,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   canUpdate: canUpdate,
                   isDocumentDeleted: _deletedRemotely,
                   refreshRequired: _refreshRequired || outbox.needsCheck,
-                  retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
+                  retryRefresh: _retryRefresh(outbox),
+                  showOperationNotice: _showOperationNotice,
                   onOperationSuccess: _refreshAfterSuccess,
                   onConflictReload: _refreshAfterOperation,
                   onOpenReceipt: _openReceiptDialog,

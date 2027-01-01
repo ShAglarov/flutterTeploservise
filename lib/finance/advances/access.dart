@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../finance_api.dart' show formatMoney, parseMoney;
+import '../finance_sync.dart';
 import 'api.dart';
+import 'desk_updates.dart';
 import 'form_status.dart';
 
 /// Управление кассами и сменами без перехода к финансам УК.
@@ -42,7 +44,11 @@ class _Desk extends StatefulWidget {
   State<_Desk> createState() => _DeskState();
 }
 
-class _DeskState extends State<_Desk> {
+class _DeskState extends State<_Desk>
+    with
+        WidgetsBindingObserver,
+        FinanceLiveState<_Desk>,
+        AdvanceDeskUpdates<_Desk> {
   late Future<_Row> _data = _load();
   AdvanceScope get scope => widget.scope;
   DialogRoute<_Row>? _dialog;
@@ -67,6 +73,20 @@ class _DeskState extends State<_Desk> {
     super.didUpdateWidget(oldWidget);
     if (!identical(scope.contextData, oldWidget.scope.contextData)) {
       _data = _load();
+    }
+  }
+
+  @override
+  Future<void> readDesk() async {
+    if (_sending || _dialog != null) return;
+    final pending = _load();
+    setState(() {
+      _data = pending;
+    });
+    try {
+      await pending;
+    } catch (_) {
+      // The FutureBuilder renders this failure and removes prior balances.
     }
   }
 
@@ -208,10 +228,16 @@ class _DeskState extends State<_Desk> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<_Row>(
+  Widget build(BuildContext context) {
+    watchDesk(scope.api.deskUpdates);
+    return _desk();
+  }
+
+  Widget _desk() => FutureBuilder<_Row>(
     future: _data,
     builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
+      if (snapshot.connectionState != ConnectionState.done &&
+          !snapshot.hasData) {
         return const LinearProgressIndicator();
       }
       if (!snapshot.hasData) {

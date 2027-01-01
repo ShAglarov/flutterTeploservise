@@ -169,6 +169,27 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
   bool attention = false;
   final requests = <int, String>{};
 
+  Future<_Row> _readDirectory(FinanceApi api) async {
+    try {
+      return await _loadShift(ref, api, _shiftPath);
+    } on FinanceReadInvalidated {
+      // Подтверждённое открытие смены может опередить уже начатый GET.
+      // Один раз перечитываем только список, без повтора операции.
+      if (!mounted ||
+          !identical(ref.read(financeApiProvider), api) ||
+          financeSyncFor(api)?.denied == true ||
+          financeIsOffline(api) ||
+          !const [
+            'finance.cashier',
+            'finance.reconcile',
+            'finance.read',
+          ].any(ref.read(permissionStateProvider).hasPermission)) {
+        rethrow;
+      }
+      return _loadShift(ref, api, _shiftPath);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cashier = ref
@@ -180,7 +201,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
       api: api,
       title: 'Кассовые смены',
       readKeys: const [_shiftPath],
-      load: () => _loadShift(ref, api, _shiftPath),
+      load: () => _readDirectory(api),
       loadFresh: () async {
         final directory = await _loadShift(ref, api, _shiftPath, verify: true);
         // Первый POST мог сохраниться, даже если его ответ был потерян.

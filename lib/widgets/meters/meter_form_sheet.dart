@@ -178,6 +178,16 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
   List<Map<String, dynamic>> _locations = const [];
   List<Map<String, dynamic>> _locationAccounts = const [];
   bool _loadingRefs = false;
+  bool _locationsFailed = false;
+  bool _loadingAccounts = false;
+  bool _accountsFailed = false;
+
+  bool get _hasLocation =>
+      _locationId != null && _locations.any((row) => row['id'] == _locationId);
+
+  bool get _canPickAccount =>
+      !_loadingRefs && !_locationsFailed && _hasLocation &&
+      !_loadingAccounts && !_accountsFailed && _locationAccounts.isNotEmpty;
 
   late final TextEditingController _serialCtrl;
   late final TextEditingController _brandCtrl;
@@ -570,6 +580,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
       }
       _accountIds.clear();
       _accountLabels.clear();
+      ++_accountsRequest;
+      _loadingAccounts = false;
+      _accountsFailed = false;
       _locationAccounts = const [];
     });
     if (id != null) _loadAccountsForLocation(id);
@@ -577,7 +590,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
 
   Future<void> _loadReferences() async {
     final request = ++_locationsRequest;
-    setState(() => _loadingRefs = true);
+    setState(() {
+      _loadingRefs = true;
+      _locationsFailed = false;
+    });
     try {
       final locs = await ref.read(meterServiceProvider).pickerLocations([?_locationId]);
       if (!mounted || request != _locationsRequest) return;
@@ -587,11 +603,12 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
           _locationId = (locs.first['id'] as num?)?.toInt();
         }
       });
-      if (_locationId != null) {
-        await _loadAccountsForLocation(_locationId!);
-      }
+      // Loading accounts must not block selecting a different house.
+      if (_hasLocation) _loadAccountsForLocation(_locationId!);
     } catch (_) {
-      // Справочники домов/ЛС опциональны (например в изолированных виджет-тестах).
+      if (mounted && request == _locationsRequest) {
+        setState(() => _locationsFailed = true);
+      }
     } finally {
       if (mounted && request == _locationsRequest) setState(() => _loadingRefs = false);
     }
@@ -599,9 +616,14 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
 
   Future<void> _loadAccountsForLocation(int locationId) async {
     final request = ++_accountsRequest;
+    bool current() => mounted && request == _accountsRequest && locationId == _locationId;
+    setState(() {
+      _loadingAccounts = true;
+      _accountsFailed = false;
+    });
     try {
       final list = await ref.read(meterServiceProvider).listLocationAccounts(locationId);
-      if (!mounted || request != _accountsRequest || locationId != _locationId) return;
+      if (!current()) return;
       setState(() {
         _locationAccounts = list;
         for (final a in list) {
@@ -616,7 +638,11 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
           }
         }
       });
-    } catch (_) {}
+    } catch (_) {
+      if (current()) setState(() => _accountsFailed = true);
+    } finally {
+      if (current()) setState(() => _loadingAccounts = false);
+    }
   }
 
   /// Встроенная клиентская мини-валидация готовности к выгрузке в ГИС ЖКХ.
@@ -672,11 +698,8 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
   }
 
   Future<void> _pickAccountDialog() async {
+    if (!_canPickAccount) return;
     final locationId = _locationId;
-    if (_locationAccounts.isEmpty && locationId != null) {
-      await _loadAccountsForLocation(locationId);
-    }
-    if (!mounted || locationId != _locationId) return;
 
     var filtered = List<Map<String, dynamic>>.from(_locationAccounts);
 
@@ -707,7 +730,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                   child: filtered.isEmpty
                       ? const Center(
                           child: Text(
-                            'Лицевые счета не найдены. Выберите дом выше.',
+                            'Ничего не найдено. Измените запрос.',
                             textAlign: TextAlign.center,
                           ),
                         )
@@ -729,6 +752,12 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                               value: selected,
                               title: Text(label, style: const TextStyle(fontSize: 13)),
                               onChanged: (v) {
+                                if (!mounted || locationId != _locationId ||
+                                    !_canPickAccount ||
+                                    !_locationAccounts.any((row) => row['id'] == id)) {
+                                  Navigator.pop(dlgCtx);
+                                  return;
+                                }
                                 ss(() {
                                   if (v == true) {
                                     if (!_accountIds.contains(id)) {
@@ -1551,6 +1580,18 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                       SizedBox(height: sectionGap),
 
                       // ── Дом (МКД/ЖД) ──
+                      if (_loadingRefs && _locations.isEmpty)
+                        const Text('Загружаем дома…')
+                      else if (!_loadingRefs && (_locationsFailed || _locations.isEmpty)) ...[
+                        Text(_locationsFailed
+                            ? 'Не удалось загрузить дома.'
+                            : 'Нет доступных домов.'),
+                        TextButton.icon(
+                          onPressed: _loadReferences,
+                          icon: const Icon(Icons.refresh),
+                          label: Text(_locationsFailed ? 'Повторить' : 'Обновить список'),
+                        ),
+                      ],
                       if (_locations.length >= MeterService.locationMenuLimit)
                         HousePickerButton(
                           key: const Key('meter_form_location_dropdown'),
@@ -1644,16 +1685,31 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                                     tapTargetSize:
                                         MaterialTapTargetSize.shrinkWrap,
                                   ),
-                                  onPressed: _pickAccountDialog,
+                                  onPressed: _canPickAccount ? _pickAccountDialog : null,
                                   icon: const Icon(Icons.add_rounded, size: 16),
                                   label: const Text('Выбрать Л/С'),
                                 ),
                               ),
-                              _buildHint(
-                                ctx,
-                                'Нажмите «Выбрать Л/С», чтобы найти квартиру по номеру, ФИО или лицевому счёту — это свяжет счётчик с кассой и кабинетом жильца',
-                                padding: const EdgeInsets.only(top: 6, bottom: 6),
-                              ),
+                              if (!_loadingRefs && !_locationsFailed && _locations.isNotEmpty)
+                                if (!_hasLocation)
+                                  _buildHint(ctx, 'Сначала выберите дом.')
+                                else if (_loadingAccounts)
+                                  _buildHint(ctx, 'Загружаем лицевые счета…')
+                                else if (_accountsFailed || _locationAccounts.isEmpty) ...[
+                                  _buildHint(ctx, _accountsFailed
+                                      ? 'Не удалось загрузить лицевые счета.'
+                                      : 'В этом доме нет доступных лицевых счетов.'),
+                                  TextButton.icon(
+                                    onPressed: () => _loadAccountsForLocation(_locationId!),
+                                    icon: const Icon(Icons.refresh),
+                                    label: Text(_accountsFailed ? 'Повторить' : 'Обновить список'),
+                                  ),
+                                ] else
+                                  _buildHint(
+                                    ctx,
+                                    'Нажмите «Выбрать Л/С», чтобы найти квартиру по номеру, ФИО или лицевому счёту — это свяжет счётчик с кассой и кабинетом жильца',
+                                    padding: const EdgeInsets.only(top: 6, bottom: 6),
+                                  ),
                               if (_accountIds.isEmpty)
                                 Text(
                                   'Л/С не привязан',

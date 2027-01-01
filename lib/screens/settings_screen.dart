@@ -1002,6 +1002,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   iconColor: Colors.teal,
                   keywords: ['финансы', 'бухгалтерия', 'деньги'],
                   page: FinanceHome(),
+                  pageSettings: FinanceHome.hostSettings,
                 ),
               SettingsEntry(
                 id: 'payment_documents',
