@@ -4256,7 +4256,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         CashierOutbox.isPayment(item)
                             ? 'На сверке · ${formatRubForUi(CashierOutbox.paymentCents(item) / 100)}'
                             : 'На сверке · ${item.title}',
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: red),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: outbox.checking.contains(item) ? orange : red,
+                        ),
                       ),
                     if (pendingDocPaid > 0.001)
                       Text(

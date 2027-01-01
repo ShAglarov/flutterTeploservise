@@ -654,6 +654,60 @@ void main() {
     },
   );
 
+  for (final (list, repeat) in [
+    (false, false),
+    (false, true),
+    (true, false),
+    (true, true),
+  ]) {
+    final view = list ? 'Список' : 'Карточка';
+    testWidgets('$view. Сверка при обновлении другого ПД, второй сброс=$repeat', (t) async {
+      await cache.ensureOwner(42);
+      final item = await add();
+      refreshed();
+      var reads = 0;
+      server.on('GET', '/api/v1/payment-documents/42/operations', (_) {
+        reads++;
+        final stale = reads == 1 || repeat;
+        if (stale) {
+          unawaited(cache.invalidateHttpPrefixes(['/payment-documents/99']));
+        }
+        return FakeReply(200, {
+          'doc_id': 42,
+          'total': 1,
+          'offset': 0,
+          'truncated': false,
+          'operations': [
+            {'id': 12, 'client_tx_id': stale ? 'tx1' : 'other-key'},
+          ],
+        });
+      });
+      await open(
+        t,
+        list ? const PaymentDocumentsScreen() : const CashierDetailScreen(docId: 42),
+      );
+      await t.pump(const Duration(seconds: 75));
+      await t.pumpAndSettle();
+      expect(reads, 2);
+      checkDebt(t, list, repeat ? 1500 : 1000);
+      if (list) {
+        expect(find.textContaining('На сверке'), repeat ? findsOneWidget : findsNothing);
+      } else {
+        expect(find.text('Ожидает отправки (1)'), findsOneWidget);
+        expect(find.textContaining('Операции требуют внимания'), findsNothing);
+        expect(
+          find.textContaining('не учтено в остатке'),
+          repeat ? findsOneWidget : findsNothing,
+        );
+      }
+      final keys = await cache.confirmedCashierKeys([item], 42);
+      expect(keys[42] ?? const <String>{}, isNot(contains('tx1')));
+      expect((await repo.getById(item.id))?.status, OutboxStatus.pending);
+      expect(server.calls.where((call) => call.startsWith('POST')), isEmpty);
+      await close(t);
+    });
+  }
+
   for (final failure in ['кэш', 'обрыв', 'повтор страницы', 'чужой документ']) {
     testWidgets('Неполная проверка не удваивает оплату. $failure', (t) async {
       await cache.ensureOwner(42);

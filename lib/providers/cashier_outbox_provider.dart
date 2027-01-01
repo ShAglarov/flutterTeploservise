@@ -28,7 +28,7 @@ final _journalKeys = StreamProvider.autoDispose.family<Set<String>, int>((
   return cache.watchCashierKeys(doc, actor.userId);
 });
 
-/// One check per snapshot and set of payment keys. Reading the local cache
+/// One check per stable snapshot and set of payment keys. Reading the cache
 /// again or repainting the same document must not start another HTTP request.
 final _verify = FutureProvider.autoDispose
     .family<_Verification, (_Source, String)>((ref, query) async {
@@ -37,84 +37,103 @@ final _verify = FutureProvider.autoDispose
       final actor = ref.watch(outboxActorScopeProvider);
       final doc = source.snapshot['id'] as int;
       final wanted = (jsonDecode(encoded) as List).cast<String>().toSet();
-      final keys = <String>{};
-      final incomplete = (keys: keys, complete: false);
+      const unavailable = (keys: <String>{}, complete: false);
       if (ref.watch(isOfflineProvider) ||
           !ref
               .watch(permissionStateProvider)
               .hasPermission(PermissionKey.accountRead)) {
-        return incomplete;
+        return unavailable;
       }
       final service = ref.watch(cashierServiceProvider);
       final cache = ref.watch(offlineCacheStoreProvider);
       final path = '/payment-documents/$doc/operations';
-      final token = cache.version(path);
-      bool current() =>
+      bool allowed() =>
           ref.mounted &&
-          cache.version(path) == token &&
+          !ref.read(isOfflineProvider) &&
           session == ref.read(tenantSessionProvider) &&
           identical(actor, ref.read(outboxActorScopeProvider)) &&
           ref
               .read(permissionStateProvider)
               .hasPermission(PermissionKey.accountRead);
-      try {
-        if (!source.details) {
-          final result = await service.getDetails(doc);
-          if (!current() ||
-              result.servedFromCache ||
-              result.details.id != doc) {
-            return incomplete;
-          }
-          keys.addAll(CashierOutbox.confirmedKeys(result.details.raw, doc));
-        }
-        // A ledger may contain only a subset of client_tx_id values. Missing
-        // keys can be ruled out only by a complete, fresh, consistent journal.
-        final seen = <int>{};
-        int? total;
-        var offset = 0;
-        while (!keys.containsAll(wanted)) {
-          final raw = await service.getOperationsSnapshot(
-            doc,
-            offset: offset,
-            fresh: true,
-          );
-          final page = CashierOperationsPage.fromJson(raw);
-          if (!current() ||
-              page.docId != doc ||
-              page.offset != offset ||
-              page.count != page.operations.length ||
-              page.total < offset + page.count ||
-              (total != null && page.total != total)) {
-            return incomplete;
-          }
-          total = page.total;
-          for (final op in page.operations) {
-            if (op.isPendingLocal || op.id <= 0 || !seen.add(op.id)) {
+      Future<_Verification> readJournal(Object token) async {
+        final keys = <String>{};
+        final incomplete = (keys: keys, complete: false);
+        bool current() => allowed() && cache.version(path) == token;
+        try {
+          if (!source.details) {
+            final result = await service.getDetails(doc);
+            if (!current() ||
+                result.servedFromCache ||
+                result.details.id != doc) {
               return incomplete;
             }
+            keys.addAll(CashierOutbox.confirmedKeys(result.details.raw, doc));
           }
-          // Store only validated pages so a wrong-doc response cannot be
-          // associated with this document by the normal HTTP interceptor.
-          final valid = await cache.saveIfCurrent(path, token, () async {
-            if (cache.organizationId == actor.organizationId &&
-                await cache.ownsCashierData(actor.userId) &&
-                current()) {
-              await OfflineResolver.absorb(cache, path, const {}, raw);
+          // A ledger may contain only a subset of client_tx_id values. Missing
+          // keys can be ruled out only by a complete, fresh, consistent journal.
+          final seen = <int>{};
+          int? total;
+          var offset = 0;
+          while (!keys.containsAll(wanted)) {
+            final raw = await service.getOperationsSnapshot(
+              doc,
+              offset: offset,
+              fresh: true,
+            );
+            final page = CashierOperationsPage.fromJson(raw);
+            if (!current() ||
+                page.docId != doc ||
+                page.offset != offset ||
+                page.count != page.operations.length ||
+                page.total < offset + page.count ||
+                (total != null && page.total != total)) {
+              return incomplete;
             }
-          });
-          if (!valid || !current()) return incomplete;
-          keys.addAll(
-            page.operations.map((op) => op.clientTxId).whereType<String>(),
-          );
-          offset += page.count;
-          if (offset == total && !page.truncated) break;
-          if (page.count == 0 || offset >= total) return incomplete;
+            total = page.total;
+            for (final op in page.operations) {
+              if (op.isPendingLocal || op.id <= 0 || !seen.add(op.id)) {
+                return incomplete;
+              }
+            }
+            // Store only validated pages so a wrong-doc response cannot be
+            // associated with this document by the normal HTTP interceptor.
+            final valid = await cache.saveIfCurrent(path, token, () async {
+              if (cache.organizationId == actor.organizationId &&
+                  await cache.ownsCashierData(actor.userId) &&
+                  current()) {
+                await OfflineResolver.absorb(cache, path, const {}, raw);
+              }
+            });
+            if (!valid || !current()) return incomplete;
+            keys.addAll(
+              page.operations.map((op) => op.clientTxId).whereType<String>(),
+            );
+            offset += page.count;
+            if (offset == total && !page.truncated) break;
+            if (page.count == 0 || offset >= total) return incomplete;
+          }
+          return (keys: keys, complete: true);
+        } catch (_) {
+          // A failed read does not prove that the pending payment was rejected.
+          return incomplete;
         }
-        return (keys: keys, complete: true);
-      } catch (_) {
-        // A failed read does not prove that the pending payment was rejected.
-        return incomplete;
       }
+
+      // An update to any payment document fences the entire collection.
+      // Discard all pages from a superseded read. Without a fresh check the
+      // provider would cache an inconclusive result until this doc changes.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final token = cache.version(path);
+        final result = await readJournal(token);
+        if (!allowed()) return unavailable;
+        if (cache.version(path) == token) return result;
+        if (!identical(cache, ref.read(offlineCacheStoreProvider)) ||
+            cache.organizationId != actor.organizationId ||
+            !cache.acceptsCashier(actor.userId)) {
+          return unavailable;
+        }
+      }
+      return unavailable;
     });
 
 // A command can disappear before its new document reaches this screen.
