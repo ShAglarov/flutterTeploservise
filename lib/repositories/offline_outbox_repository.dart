@@ -329,15 +329,32 @@ class OfflineOutboxRepository {
     final cache = OfflineCacheStore(_db, organizationId: organizationId);
     final rows = Stream<List<OfflineOutboxDb>>.multi((events) {
       var current = const <OfflineOutboxDb>[];
+      // Пока asyncMap сверяет оплату с журналом, прогрев может прислать
+      // сотни обновлений кэша. При возобновлении нужна одна свежая сводка
+      // без старых снимков команд, уже подтверждённых в offline_outbox.
+      var dirty = false;
+      void publish() {
+        if (!events.hasListener || events.isClosed) return;
+        if (events.isPaused) {
+          dirty = true;
+          return;
+        }
+        dirty = false;
+        events.addSync(current);
+      }
+
+      events.onResume = () {
+        if (dirty) publish();
+      };
       final commands = watchActiveItems(organizationId: organizationId, userId: userId)
           .listen((items) {
         current = items;
-        events.add(items);
+        publish();
       }, onError: events.addError, onDone: events.close);
       final keys = _db.tableUpdates(TableUpdateQuery.onAllTables([
         _db.cachedRecords, _db.httpCacheEntries, _db.syncMetadata,
       ])).listen((_) {
-        if (current.any(CashierOutbox.isPayment)) events.add(current);
+        if (current.any(CashierOutbox.isPayment)) publish();
       }, onError: events.addError);
       events.onCancel = () async {
         await commands.cancel();
