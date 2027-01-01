@@ -42,6 +42,9 @@ import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_3d_map_layer.dart';
 import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
+import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_mini_card.dart';
+import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_sheet.dart';
+import 'package:teploservice_flutter/widgets/heating_network/schematic_line_mini_card.dart';
 import 'package:teploservice_flutter/widgets/house_form_dialog.dart';
 import 'package:teploservice_flutter/widgets/map_house_rows.dart';
 import 'package:teploservice_flutter/widgets/paged_house_list.dart';
@@ -63,8 +66,35 @@ final _house = SavedLocationResponse(
 );
 
 class _Map extends MapData {
+  List<PipeSegmentModel> pipes = const [];
+
+  void renameHouse() {
+    state = state.copyWith(locations: [
+      SavedLocationResponse(
+        id: _house.id,
+        name: 'Учебная, 9',
+        latitude: _house.latitude,
+        longitude: _house.longitude,
+        boilerHouseId: 42,
+        createdAt: '2026-01-01T12:00:00Z',
+      ),
+    ]);
+  }
+
+  void showPipe() {
+    pipes = const [
+      PipeSegmentModel(
+        backendId: 12, localUuid: 'pipe', boilerHouseId: 42, name: 'Трасса',
+        startNodeLocalUuid: 'x', endNodeLocalUuid: 'y', calculatedLengthM: 90,
+        coordinates: [LatLng(42.9860, 47.503), LatLng(42.9860, 47.505)],
+      ),
+    ];
+    state = state.copyWith(pipeSegments: pipes);
+  }
+
   @override
   MapDataState build() => MapDataState(
+    pipeSegments: pipes,
     locations: [
       if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead)) _house,
     ],
@@ -436,6 +466,47 @@ void main() {
           ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf')))
         .load();
   });
+
+  for (final pipe in [false, true]) {
+    testWidgets('Карточка линии закрывается при отзыве доступа, участок=$pipe', (tester) async {
+      const access = {..._read, PermissionKey.savedLocationRead, PermissionKey.heatingNetworkRead};
+      final rights = ActionRights(access);
+      await _open(tester, rights);
+      final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+      if (pipe) (scope.read(mapDataProvider.notifier) as _Map).showPipe();
+      final sheet = tester.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+      sheet.controller!.jumpTo(sheet.maxChildSize);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(_address));
+      await tester.pumpAndSettle();
+      sheet.controller!.jumpTo(sheet.minChildSize);
+      await tester.pumpAndSettle();
+      final map = MapController.of(tester.element(find.byType(Boiler3DBuildingLayer)));
+      map.move(const LatLng(42.985, 47.505), 17);
+      await tester.pumpAndSettle();
+      final target = pipe ? const LatLng(42.986, 47.504) : const LatLng(42.9855, 47.506);
+      final point = map.camera.latLngToScreenPoint(target);
+      await tester.tapAt(tester.getTopLeft(find.byType(FlutterMap)) + Offset(point.x, point.y));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      final card = find.byType(pipe ? PipeSegmentMiniCard : SchematicLineMiniCard);
+      expect(card, findsOneWidget);
+      final open = pipe ? tester.widget<PipeSegmentMiniCard>(card).onOpenFullCard : null;
+      if (!pipe) {
+        (scope.read(mapDataProvider.notifier) as _Map).renameHouse();
+        await tester.pumpAndSettle();
+        expect(tester.widget<SchematicLineMiniCard>(card).hit.location.name, 'Учебная, 9');
+      }
+      rights.change(pipe ? {..._read, PermissionKey.savedLocationRead} : _read);
+      open?.call();
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(find.byType(PipeSegmentSheet), findsNothing);
+      rights.change(access);
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+    });
+  }
 
   for (final broadAccess in [true, false]) {
     testWidgets('Сводка и страница одной котельной при задержке WS, все объекты=$broadAccess', (tester) async {

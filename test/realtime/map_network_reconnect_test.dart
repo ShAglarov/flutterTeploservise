@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -170,5 +173,72 @@ void main() {
       expect(scope.read(mapDataProvider).error, isNull);
       expect(api.calls.length, mode == 'empty graph' ? 2 : 1);
     });
+  }
+
+  for (final delayed in [false, true]) {
+    testWidgets(
+      'Отзыв чтения скрывает сеть до синхронизации, ответ в пути=$delayed',
+      (t) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final api = FakeAdapter();
+        final dio = fakeDio(api);
+        addTearDown(dio.close);
+        final gate = Completer<void>();
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onResponse: (response, handler) async {
+              if (delayed) await gate.future;
+              handler.next(response);
+            },
+          ),
+        );
+        final rights = ActionRights({_network});
+        final scope = ProviderContainer(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            offlineIdentityProvider.overrideWithBuild(
+              (_, _) => (org: 16, user: 7, suffix: '_q7', folder: 'q7'),
+            ),
+            isOfflineProvider.overrideWith((_) => false),
+            permissionStateProvider.overrideWith(() => rights),
+            dioProvider.overrideWithValue(dio),
+          ],
+        );
+        addTearDown(scope.dispose);
+        final repo = scope.read(syncRepositoryProvider);
+        api.on(
+          'GET',
+          _path,
+          (_) => FakeReply(200, _graph(empty: gate.isCompleted)),
+        );
+        scope.listen(mapDataProvider, (_, _) {});
+        await _turn(t);
+        expect(api.calls, ['GET $_path']);
+        expect(
+          scope.read(mapDataProvider).pipeSegments,
+          hasLength(delayed ? 0 : 1),
+        );
+        rights.change({});
+        gate.complete();
+        await _turn(t);
+        expect(api.calls, ['GET $_path']);
+        expect(scope.read(mapDataProvider).pipeSegments, isEmpty);
+        expect(scope.read(mapDataProvider).networkNodes, isEmpty);
+        expect(scope.read(mapDataProvider).connectedLocationIds, isEmpty);
+        expect(scope.read(filteredMapDataProvider).pipeSegments, isEmpty);
+        expect(repo.hasInstalledSnapshot('heating_network'), isFalse);
+        expect(scope.read(mapDataProvider).error, isNull);
+        if (delayed) expect(await repo.getActivePipeSegments(), isEmpty);
+        rights.change({_network});
+        await _turn(t);
+        expect(api.calls, ['GET $_path', 'GET $_path']);
+        expect(scope.read(mapDataProvider).pipeSegments, isEmpty);
+        expect(scope.read(mapDataProvider).networkNodes, hasLength(2));
+        await t.pump(const Duration(seconds: 8));
+        expect(scope.read(mapDataProvider).error, isNull);
+        expect(api.calls, hasLength(2));
+      },
+    );
   }
 }
