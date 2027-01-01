@@ -64,6 +64,9 @@ class _Fixture {
   Iterable<RequestOptions> get writes => requests.where(
     (r) => r.method == 'POST' && !r.path.endsWith('preview-operation'),
   );
+  Map<String, dynamic>? paymentReply;
+  int successes = 0;
+  int reloads = 0;
   bool cap = false;
   bool pending = false;
   bool waitForPreview = false;
@@ -114,7 +117,8 @@ class _Fixture {
               'can_apply': true,
               'totals_diff': {'new_debt_end': 0},
             },
-            '/payment-documents/77/pay-auto' => {
+            '/payment-documents/77/pay' => paymentReply ?? {},
+            '/payment-documents/77/pay-auto' => paymentReply ?? {
               'status': 'ok',
               'tx_group_id': 'ТХ-77',
               if (cap) ...{'total_paid': 150.35, 'capped_excess': 49.65},
@@ -136,7 +140,8 @@ class _Fixture {
           canUpdate: true,
           inBottomSheet: sheet,
           initialPaySubMode: mode,
-          onOperationSuccess: () {},
+          onOperationSuccess: () => successes++,
+          onConflictReload: () => reloads++,
           onOpenReceipt: ({txGroupId, operationId}) => opened.add(txGroupId),
         ),
       ),
@@ -213,6 +218,68 @@ Future<void> _amount(WidgetTester tester, String value, {int field = 0}) async {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+  for (final mode in CashierPaySubMode.values) {
+    for (final (status, review, message) in [
+      ('cancelled', false, 'Оплата отменена'),
+      ('refunded', false, 'Деньги уже возвращены'),
+      ('posted', true, 'Нужна ручная сверка'),
+    ]) {
+      testWidgets(
+        'Повтор оплаты ${mode.name} · $status, сверка $review не предлагает чек',
+        (tester) async {
+          // Кэш Idempotency-Key может вернуть обновлённый статус без replayed.
+          f.paymentReply = {
+            'finance_status': status,
+            'needs_review': review,
+            'tx_group_id': 'ТХ-77',
+            'operation_id': 12,
+            'total_paid': 10.01,
+            if (mode != CashierPaySubMode.smart) 'replayed': true,
+          };
+          final sheet = mode != CashierPaySubMode.manual;
+          await f.open(tester, width: sheet ? 375 : 1000, sheet: sheet, mode: mode);
+          await _amount(tester, '10,01');
+          await _tap(tester, _key('cashier_sheet_submit_btn'));
+          expect(
+            f.writes.single.path,
+            mode == CashierPaySubMode.smart
+                ? '/payment-documents/77/pay-auto'
+                : '/payment-documents/77/pay',
+          );
+          expect(find.textContaining('принята'), findsNothing);
+          expect(find.textContaining(message), findsOneWidget);
+          expect(tester.widget<SnackBar>(find.byType(SnackBar)).action, isNull);
+          expect(f.opened, isEmpty);
+          expect(f.successes, 0);
+          expect(f.reloads, 1);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
+  testWidgets('Повтор действующей оплаты ведёт к существующему чеку', (
+    tester,
+  ) async {
+    f.paymentReply = {
+      'tx_group_id': 'ТХ-77',
+      'operation_id': 12,
+      'total_paid': 10.01,
+      'finance_status': 'posted',
+      'needs_review': false,
+      'replayed': true,
+    };
+    await f.open(tester, sheet: true);
+    await _amount(tester, '10,01');
+    await _tap(tester, _key('cashier_sheet_submit_btn'));
+    expect(find.textContaining('уже учтена'), findsOneWidget);
+    expect(find.textContaining('принята'), findsNothing);
+    expect(f.opened, isEmpty);
+    await _tap(tester, find.text('Чек'));
+    expect(f.opened, ['ТХ-77']);
+    expect(f.writes, hasLength(1));
+  });
+
   testWidgets('Пока считается новый остаток, запоздалый клик и Ctrl+Enter не проводят платёж',
       (tester) async {
     f.waitForPreview = true;
