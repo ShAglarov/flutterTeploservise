@@ -2251,6 +2251,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     if (id == null || id == 0) return false;
     final session = TenantService.sessionGeneration;
     final accounts = ref.read(offlineAccountsProvider);
+    final version = deletionVersionOf(account);
     bool current() => session == TenantService.sessionGeneration &&
         identical(accounts, ref.read(offlineAccountsProvider));
 
@@ -2266,6 +2267,15 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         return false;
       }
 
+      if (id > 0 && version == null) {
+        _toast('Обновите лицевой счёт и проверьте его перед удалением.', AppTheme.orange(context));
+        await _loadAccounts();
+        return false;
+      }
+      if (id > 0 && (account[offlinePendingField] == true || account[offlineAccountConflictField] != null)) {
+        _toast(AccountDeleteResult.hasDependents.message, AppTheme.orange(context));
+        return false;
+      }
       final details = creation == null ? account : SyncRepository.decodePayload(creation);
       final number = gisPremiseRowTitle(details) ?? details['account_number'] ?? '—';
       final fio = details['fio'] ?? 'без имени';
@@ -2286,6 +2296,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         _toast('Нет права на удаление лицевых счетов', AppTheme.red(context));
         return false;
       }
+      if (!_readerActive) return false;
       if (creation != null) {
         final result = await accounts.delete(id, expectedCreation: creation);
         if (!mounted || !current()) return false;
@@ -2294,13 +2305,26 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         if (cancelled || result == AccountDeleteResult.changed) await _loadAccounts();
         return false;
       }
+      final visible = _sourceRows.where((row) => row['id'] == id).firstOrNull;
+      if (version == null || visible == null || deletionVersionOf(visible) != version ||
+          visible[offlinePendingField] == true || visible[offlineAccountConflictField] != null) {
+        _toast(AccountDeleteResult.changed.message, AppTheme.orange(context));
+        return false;
+      }
+      AccountDeleteResult? queued;
       final outcome = await offlineAwareWrite(
         preferQueue: true,
         isOffline: ref.read(isOfflineProvider),
         canEditOffline: ref.read(canEditOfflineProvider),
-        online: () => ref.read(locationServiceProvider).deleteAccount(id),
-        offline: () => accounts.delete(id),
+        online: () => ref.read(locationServiceProvider).deleteAccount(id, ifUnmodifiedSince: version),
+        offline: () async {
+          queued = await accounts.delete(id, baseVersion: version);
+        },
       );
+      if (queued != null && queued != AccountDeleteResult.queued) {
+        if (mounted && current()) _toast(queued!.message, AppTheme.orange(context));
+        return false;
+      }
       if (mounted && current()) {
         _toast(
           outcome == WriteOutcome.queued
@@ -2316,7 +2340,13 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       // карточку — иначе индексы разъедутся с новыми данными.
       return false;
     } catch (e) {
-      if (mounted && current()) _toast(_deleteErrorText(e), AppTheme.red(context));
+      if (!mounted || !current()) return false;
+      if (e is DioException && const {409, 412}.contains(e.response?.statusCode)) {
+        _toast(AccountDeleteResult.changed.message, AppTheme.orange(context));
+        await _loadAccounts();
+      } else {
+        _toast(_deleteErrorText(e), AppTheme.red(context));
+      }
       return false;
     }
   }

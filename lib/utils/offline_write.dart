@@ -76,6 +76,23 @@ String? serverVersionOf(Map<String, dynamic> row) {
   return null;
 }
 
+final _deleteTimestamp = RegExp(
+  r'^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})([.,]\d{1,6})?(Z|[+-]\d{2}:\d{2})?$',
+);
+
+/// Без дроби старый сервер считает всю секунду одной версией. Указываем
+/// нулевые микросекунды явно, не пересчитывая время или часовой пояс.
+String? deletionVersion(Object? raw) {
+  if (raw is! String) return null;
+  final value = raw.trim();
+  final parts = _deleteTimestamp.firstMatch(value);
+  if (parts == null || DateTime.tryParse(value) == null) return null;
+  return parts[2] == null ? "${parts[1]}.000000${parts[3] ?? ''}" : value;
+}
+
+String? deletionVersionOf(Map<String, dynamic> row) =>
+    deletionVersion(row['updated_at'] ?? row['created_at']);
+
 // The legacy worker calls the same typed service methods as online forms.
 // Scope the replay flag to its async call chain, including nested uploads.
 final _offlineReplayZone = Object();

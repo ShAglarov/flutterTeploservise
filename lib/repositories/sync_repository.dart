@@ -3008,7 +3008,7 @@ class SyncRepository {
     return _db.transaction(() async {
       final row = await getPendingChangeById(id);
       if (row == null || row.syncStatus != 'pending') return null;
-      if (row.entityType == 'account' && row.actionType == 'update') {
+      if (row.entityType == 'account' && row.actionType != 'create') {
         // Не обгонять более раннюю правку, которая ждёт разбора.
         final older = await (accountChanges(row.entityId)..where((t) => t.id.isSmallerThanValue(id))
               ..limit(1)).getSingleOrNull();
@@ -3117,14 +3117,19 @@ class SyncRepository {
     final previous = <String, dynamic>{};
     final pending = await accountChanges(id).get();
     for (final change in pending) {
-      if (change.actionType == 'delete') return store.deleteRecord('account', '$id');
+      if (change.actionType == 'delete') {
+        if (const {'pending', 'syncing'}.contains(change.syncStatus)) {
+          return store.deleteRecord('account', '$id');
+        }
+        continue;
+      }
       for (final entry in decodePayload(change).entries) {
         if (entry.key.startsWith('_')) continue;
         if (change.actionType == 'update') previous[entry.key] = base[entry.key];
         next[entry.key] = entry.value;
       }
     }
-    if (pending.isNotEmpty) next['_offline_pending'] = true;
+    if (pending.any((r) => r.actionType != 'delete')) next['_offline_pending'] = true;
     if (previous.isNotEmpty) next['_account_previous'] = previous;
     await store.putRecords('account', [
       OfflineRecord('$id', next, parentId: OfflineCacheStore.parentFor('account', next)),
@@ -3378,6 +3383,8 @@ class SyncRepository {
         .get();
     for (final r in rows) {
       final payload = decodePayload(r);
+      // Удаление было подтверждено только для показанной версии.
+      if (r.entityType == 'account' && r.actionType == 'delete') continue;
       if (!payload.containsKey(baseVersionField)) continue;
       payload[baseVersionField] = newBase;
       await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(r.id)))

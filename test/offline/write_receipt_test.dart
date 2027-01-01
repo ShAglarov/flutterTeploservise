@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/services/billing_creation.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/services/location_service.dart';
+import 'package:teploservice_flutter/services/cashier_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/offline_mutation_router.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
@@ -62,6 +65,100 @@ void main() {
     await worker.whenIdle;
     dio.close();
     await db.close();
+  });
+
+  const version = '2026-06-07T08:09:10.123456+03:00';
+  test('Нулевая дробь времени ЛС и ПД не разрешает затереть правки той же секунды', () async {
+    const time = '2026-03-01T04:05:06';
+    server.on('DELETE', '/api/v1/accounts/9', (_) => const FakeReply(204));
+    server.on('DELETE', '/api/v1/payment-documents/9', (_) => const FakeReply(204));
+    for (final zone in ['', 'Z', '+03:00', '-05:00']) {
+      await LocationService(dio, SyncRepository(db)).deleteAccount(9, ifUnmodifiedSince: '$time$zone');
+      expect(server.requests.last.headers['If-Unmodified-Since'], '$time.000000$zone');
+      await CashierService(dio).deleteDocument(9, ifUnmodifiedSince: '$time$zone');
+      expect(server.requests.last.headers['If-Unmodified-Since'], '$time.000000$zone');
+    }
+    expect(await pending(), isEmpty);
+  });
+
+  test('Потерянный ответ DELETE ЛС сохраняет версию и ключ без второй очереди', () async {
+    mayQueue = true;
+    server.on('DELETE', '/api/v1/accounts/9', (_) => const FakeReply.offline());
+    await expectLater(
+      LocationService(dio, SyncRepository(db)).deleteAccount(9, ifUnmodifiedSince: version),
+      throwsA(isA<DioException>()),
+    );
+    final row = (await pending()).single;
+    expect(row.operationType, OutboxOperationType.foreground);
+    expect(jsonDecode(row.payloadJson)['version'], version);
+    server.on('GET', '/api/v1/sync/write-receipt', (_) => const FakeReply(200, {'state': 'unknown'}));
+    server.on('DELETE', '/api/v1/accounts/9', (_) => const FakeReply(204));
+    expect(await worker.syncNow(), 1);
+    final requests = server.requests.where((r) => r.method == 'DELETE');
+    expect(requests, hasLength(2));
+    for (final request in requests) {
+      expect(request.headers['Idempotency-Key'], row.idempotencyKey);
+      expect(request.headers['If-Unmodified-Since'], version);
+    }
+    expect(await pending(), isEmpty);
+  });
+
+  test('У удаления ПД после обрыва проверяется только квитанция', () async {
+    mayQueue = true;
+    server.on('DELETE', '/api/v1/payment-documents/9', (_) => const FakeReply.offline());
+    await expectLater(CashierService(dio).deleteDocument(9, ifUnmodifiedSince: version),
+        throwsA(isA<DioException>()));
+    expect(server.requests.single.headers['If-Unmodified-Since'], version);
+    expect(jsonDecode((await pending()).single.payloadJson)['replay'], isNull);
+    server.on('GET', '/api/v1/sync/write-receipt', (_) => const FakeReply(200, {'state': 'unknown'}));
+    expect(await worker.syncNow(), 0);
+    expect(server.calls, ['DELETE /api/v1/payment-documents/9', 'GET /api/v1/sync/write-receipt']);
+    expect((await pending()).single.status, OutboxStatus.failedNeedsReview);
+  });
+
+  test('Старая квитанция ЛС без версии не даёт разрешения на повтор DELETE', () async {
+    mayQueue = true;
+    await repo.reserveForeground(
+      scope: scope, key: 'reserved-account-9', method: 'DELETE', path: '/accounts/9',
+      payload: {'endpoint': 'DELETE /api/v1/accounts/9', 'replay': true},
+    );
+    worker.start(syncImmediately: false);
+    server.on('GET', '/api/v1/sync/write-receipt', (_) => const FakeReply(200, {'state': 'unknown'}));
+    expect(await worker.syncNow(), 0);
+    expect(server.calls, ['GET /api/v1/sync/write-receipt']);
+    expect((await pending()).single.status, OutboxStatus.failedNeedsReview);
+  });
+
+  test('После отзыва права удаление ЛС не повторяется даже с валидной версией', () async {
+    mayQueue = true;
+    final guarded = OutboxSyncService(
+      repository: repo,
+      dio: dio,
+      actorScope: () => scope,
+      isServerUnreachable: () => false,
+      canReplay: () => true,
+      allowMutation: (_) => false,
+    );
+    addTearDown(guarded.dispose);
+    server.on('DELETE', '/api/v1/accounts/9', (_) => const FakeReply.offline());
+    await expectLater(
+      LocationService(dio, SyncRepository(db)).deleteAccount(9, ifUnmodifiedSince: version),
+      throwsA(isA<DioException>()),
+    );
+    server.on('GET', '/api/v1/sync/write-receipt', (_) => const FakeReply(200, {'state': 'unknown'}));
+    expect(await guarded.syncNow(), 0);
+    expect(server.calls, ['DELETE /api/v1/accounts/9', 'GET /api/v1/sync/write-receipt']);
+    expect((await pending()).single.status, OutboxStatus.failedNeedsReview);
+  });
+
+  test('Удаление без версии не проходит даже через прямой Dio', () async {
+    mayQueue = true;
+    for (final target in ['/accounts/9', '/payment-documents/9']) {
+      await expectLater(dio.delete(target), throwsA(isA<DioException>().having(
+          (e) => e.response?.statusCode, 'status', 409)));
+    }
+    expect(await pending(), isEmpty);
+    expect(server.calls, isEmpty);
   });
 
   test('Отзыв после резерва тарифа отменяет отправку и снимает квитанцию', () async {

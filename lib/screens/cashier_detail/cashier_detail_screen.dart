@@ -607,8 +607,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       return;
     }
     final d = _details;
-    final accNum = d?.accountNumber ?? '';
-    final period = d?.periodDate ?? '';
+    final version = d?.deleteVersion;
+    if (d == null || d.id != widget.docId || version == null || _refreshRequired) {
+      await _reviewBeforeDelete();
+      return;
+    }
+    final accNum = d.accountNumber ?? '';
+    final period = d.periodDate ?? '';
     _deleteDialogOpen = true;
     final bool ok;
     try {
@@ -626,18 +631,42 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     } finally {
       _deleteDialogOpen = false;
     }
-    if (!ok || !_canRead || _deletedRemotely ||
+    if (!ok || !mounted || !_canRead || _deletedRemotely ||
         !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountDelete)) {
+      return;
+    }
+    if (ref.read(isOfflineProvider) || _refreshRequired ||
+        d.id != widget.docId || _details?.deleteVersion != version) {
+      await _reviewBeforeDelete();
+      return;
+    }
+    final outbox = projectCashierDetails(ref, _details!, watch: false);
+    if (outbox.needsCheck || outbox.visible.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Сначала проверьте операции документа в очереди синхронизации.'),
+          backgroundColor: AppTheme.orange(context),
+        ),
+      );
       return;
     }
     setState(() => _deletingDocument = true);
     try {
-      await ref.read(cashierServiceProvider).deleteDocument(widget.docId);
+      await ref.read(cashierServiceProvider).deleteDocument(
+        d.id, ifUnmodifiedSince: version,
+      );
       _closeDeletedDocument(own: true);
     } catch (e) {
       if (!mounted || !_canRead || _closedOnDelete) return;
       if (_deletedRemotely || (e is DioException && e.response?.statusCode == 404)) {
         _closeDeletedDocument(own: false);
+        return;
+      }
+      if (e is DioException && const {409, 412}.contains(e.response?.statusCode)) {
+        // Ответ уже получен. Возможный 404 при сверке относится
+        // к удалению на другом устройстве.
+        setState(() => _deletingDocument = false);
+        await _reviewBeforeDelete();
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
@@ -647,7 +676,20 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         ),
       );
     } finally {
-      if (mounted) setState(() => _deletingDocument = false);
+      if (mounted && _deletingDocument) setState(() => _deletingDocument = false);
+    }
+  }
+
+  Future<void> _reviewBeforeDelete() async {
+    if (!_canRead) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Документ не удалён. Проверьте актуальные данные и подтвердите удаление заново.'),
+        backgroundColor: AppTheme.orange(context),
+      ),
+    );
+    if (!ref.read(isOfflineProvider)) {
+      await _loadDetails(silent: true, remote: true, history: true);
     }
   }
 

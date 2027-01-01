@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/cashier_detail_models.dart';
 import '../utils/api_json.dart' show asDoubleOrNull;
+import '../utils/offline_write.dart' show deletionVersion;
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
 
@@ -291,10 +292,17 @@ class CashierService {
     return Uint8List.fromList((resp.data as List).cast<int>());
   }
 
-  Future<void> deleteDocument(int docId) async {
+  Future<void> deleteDocument(int docId, {required String ifUnmodifiedSince}) async {
+    final version = deletionVersion(ifUnmodifiedSince);
+    if (docId <= 0 || version == null) {
+      throw const FormatException('Обновите платёжный документ перед удалением.');
+    }
     await _dio.delete(
       '/payment-documents/$docId',
-      options: Options(headers: {'Idempotency-Key': _uuid.v4()}),
+      options: Options(headers: _mutationHeaders(
+        idempotencyKey: _uuid.v4(),
+        ifUnmodifiedSince: version,
+      )),
     );
   }
 }

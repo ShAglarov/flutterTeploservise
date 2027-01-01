@@ -5,6 +5,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
 import '../models/incident_models.dart';
+import '../models/permission_key.dart';
+import '../utils/offline_write.dart' show deletionVersion;
 import '../repositories/offline_outbox_repository.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/app_logger.dart';
@@ -500,19 +502,31 @@ class OutboxSyncService {
     }
     if ((state == 'unknown' || state == 'processing') && payload['replay'] == true &&
         age < automaticReplayWindow && _current(item) && (canReplay?.call() ?? true)) {
-      final permission = houseWritePermission(item.method, item.endpoint);
+      final deletion = recordDeleteCollection(item.method, item.endpoint);
+      if (deletion != null &&
+          (deletion != 'accounts' || deletionVersion(payload['version']) == null)) {
+        await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
+            lastErrorRu: 'Проверьте запись на сервере и подтвердите удаление заново.');
+        return _OutboxOutcome.failedNeedsReview;
+      }
+      final permission = deletion == 'accounts'
+          ? PermissionKey.accountDelete
+          : houseWritePermission(item.method, item.endpoint);
       bool allowed() => _current(item) && (canReplay?.call() ?? true) &&
           (permission == null || _allowMutation == null || _allowMutation({'permission': permission}) == true);
       if (!allowed()) {
         await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
-            lastErrorRu: 'Права изменились. Сверьте состояние дома, запрос повторно не отправлен.');
+            lastErrorRu: deletion == 'accounts'
+                ? 'Нет права на удаление лицевого счёта. Повторный запрос не отправлен.'
+                : 'Права изменились. Сверьте состояние дома, запрос повторно не отправлен.');
         return _OutboxOutcome.failedNeedsReview;
       }
       await guardDelivery(_dio, null, () => _dio.request(item.endpoint, data: payload['body'], options: Options(
         method: item.method,
         headers: {
           'Idempotency-Key': item.idempotencyKey, 'X-Offline-Write': '1',
-          'If-Unmodified-Since': ?payload['version'],
+          'If-Unmodified-Since': ?(deletion == 'accounts'
+              ? deletionVersion(payload['version']) : payload['version']),
         },
         extra: const {offlineReplayExtraKey: true, retrySkipExtraKey: true},
       )), permission: permission == null ? null : allowed);

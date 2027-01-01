@@ -178,9 +178,14 @@ void main() {
       addTearDown(db.close);
       final adapter = _MockAdapter();
       final deletion = Completer<Map<String, dynamic>>();
-      adapter.handlers['GET /payment-documents/77/details'] = (_) => _sampleDetails();
+      const version = '2026-09-10T17:35:12.987654+03:00';
+      adapter.handlers['GET /payment-documents/77/details'] = (_) =>
+          {..._sampleDetails(), 'updated_at': version};
       adapter.handlers['GET /import/xls-details/12'] = (_) => [];
-      adapter.handlers['DELETE /payment-documents/77'] = (_) => deletion.future;
+      adapter.handlers['DELETE /payment-documents/77'] = (request) {
+        expect(request.headers['If-Unmodified-Since'], version);
+        return deletion.future;
+      };
       final dio = Dio()..httpClientAdapter = adapter;
       final navigator = GlobalKey<NavigatorState>();
       await tester.pumpWidget(ProviderScope(

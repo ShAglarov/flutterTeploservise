@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:latlong2/latlong.dart';
+import 'package:uuid/uuid.dart';
 import '../utils/heating_network_geometry.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -1008,10 +1009,24 @@ class LocationService {
     return AccountResponse.fromJson(response.data);
   }
 
-  Future<void> deleteAccount(int id, {String? idempotencyKey}) async {
+  Future<void> deleteAccount(
+    int id, {
+    required String ifUnmodifiedSince,
+    String? idempotencyKey,
+  }) async {
+    if (_permitted?.call(PermissionKey.accountDelete) == false) {
+      throw const FormatException('Нет права на удаление лицевых счетов.');
+    }
+    final version = deletionVersion(ifUnmodifiedSince);
+    if (id <= 0 || version == null) {
+      throw const FormatException('Обновите лицевой счёт перед удалением.');
+    }
     await _dio.delete(
       '/accounts/$id',
-      options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+      options: offlineWriteOptions(
+        idempotencyKey: idempotencyKey ?? const Uuid().v4(),
+        ifUnmodifiedSince: version,
+      ),
     );
   }
 

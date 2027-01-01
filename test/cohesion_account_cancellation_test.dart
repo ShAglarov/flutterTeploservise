@@ -67,6 +67,7 @@ void main() {
   const post = '/api/v1/accounts/';
   const created = FakeReply(201, {
     'id': 321,
+    'created_at': '2026-03-15T17:10:05.123456+03:00',
     'location_id': 10,
     'account_number': '777',
     'fio': 'Тестовый абонент',
@@ -460,6 +461,7 @@ void main() {
       expect(deletion.actionType, 'delete');
       server.on('DELETE', '/api/v1/accounts/321', (_) => const FakeReply(204));
       await sendOne(t);
+      expect(server.requests.last.headers['If-Unmodified-Since'], '2026-03-15T17:10:05.123456+03:00');
       expect(server.calls.where((c) => c.startsWith('DELETE')), [
         'DELETE /api/v1/accounts/321',
       ]);

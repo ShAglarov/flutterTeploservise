@@ -1,5 +1,6 @@
 import '../database/database.dart';
 import '../utils/api_json.dart';
+import '../utils/offline_write.dart' show deletionVersionOf;
 import '../repositories/offline_outbox_repository.dart';
 import '../utils/gost_qr_builder.dart';
 import '../utils/meter_number.dart';
@@ -546,6 +547,8 @@ class CashierDocumentDetails {
   bool get isActiveCourtDecision =>
       (legalCase?.isActiveCourtDecision ?? false) ||
       (legalCase == null && hasCourtDecision);
+
+  String? get deleteVersion => deletionVersionOf(raw);
 
   bool get isOffBalance => raw['is_off_balance'] == true;
   String? get offBalanceReason => raw['off_balance_reason']?.toString();
