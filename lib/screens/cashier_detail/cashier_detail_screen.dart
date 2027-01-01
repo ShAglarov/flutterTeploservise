@@ -262,6 +262,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         final account = _details?.accountId;
         if (e.isSystemReload) return true;
         if (e.isBulkReload) {
+          // У точечного v3-события полный список ID. Чужой ЛС не
+          // должен отменять уже запущенную сверку нашего документа.
+          if (e.affectedScopes.every((scope) => scope == e.entityType)) {
+            if (e.entityType == 'payment_document' && !e.affectsId(doc)) return false;
+            if (e.entityType == 'account' && account != null && !e.affectsId(account)) return false;
+          }
           return account == null || e.parentType != 'account' ||
               e.parentId == null || e.parentId == account;
         }
@@ -384,6 +390,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     if (mounted) _loadDetails(silent: true, remote: true, history: true);
   }
 
+  bool get _checkingBalance => _refreshRequired && !_refreshFailed;
+
+  VoidCallback? _retryRefresh(CashierOutbox outbox) =>
+      !_checkingBalance && (_refreshFailed || outbox.needsCheck)
+          ? _refreshAfterOperation
+          : null;
+
   Future<void> _loadDetails({
     bool silent = false,
     bool remote = false,
@@ -416,7 +429,17 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     try {
       final svc = ref.read(cashierServiceProvider);
       final res = await svc.getDetails(widget.docId);
-      if (!mounted || request != _detailsRequest) return;
+      if (!_canRead || request != _detailsRequest) return;
+      final current = DateTime.tryParse(_details?.updatedAt ?? '');
+      final received = DateTime.tryParse(res.details.updatedAt ?? '');
+      if (res.details.id != widget.docId ||
+          (current != null && received != null && received.isBefore(current))) {
+        // Даже последний HTTP-запрос может вернуть старую версию.
+        // Сохраняем показанный долг и блокировку до успешной сверки.
+        _remoteBannerTimer?.cancel();
+        _refreshRequired = _details != null;
+        throw const FormatException('Не удалось подтвердить версию документа.');
+      }
       final needsFresh = _refreshRequired;
       setState(() {
         if (!needsFresh || !res.servedFromCache || _details == null) {
@@ -447,7 +470,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         _loadOperations(limit: _operationsPage?.limit ?? 200, silent: true);
       }
     } catch (e) {
-      if (!mounted || request != _detailsRequest) return;
+      if (!_canRead || request != _detailsRequest) return;
       if (e is DioException && e.response?.statusCode == 404 && _details != null) {
         _handleRemoteDocumentDeleted();
         return;
@@ -901,7 +924,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                               inBottomSheet: true,
                               isDocumentDeleted: _deletedRemotely,
                               refreshRequired: _refreshRequired || outbox.needsCheck,
-                              retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
+                              retryRefresh: _retryRefresh(outbox),
                               showOperationNotice: _showOperationNotice,
                               onOperationSuccess: _refreshAfterSuccess,
                               onConflictReload: _refreshAfterOperation,
@@ -1349,7 +1372,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.bolt_rounded,
+                  Icon(_refreshFailed ? Icons.sync_problem_rounded :
+                      _refreshRequired ? Icons.sync_rounded : Icons.bolt_rounded,
                       size: 15, color: AppTheme.accent(context)),
                   const SizedBox(width: 4),
                   Text(
@@ -1575,11 +1599,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
         : null;
     final pendingOps = outbox.visible;
-    final pendingCard = pendingOps.isNotEmpty || outbox.waitingForBalance
+    // Во время запроса уже показан индикатор проверки. Повторную
+    // загрузку предлагаем, только если результат не подтвердился.
+    final needsRetry = outbox.waitingForBalance && !_checkingBalance;
+    final pendingCard = pendingOps.isNotEmpty || needsRetry
         ? Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (outbox.waitingForBalance)
+              if (needsRetry)
                 Text('Остаток требует сверки. Обновите документ.',
                     style: TextStyle(color: AppTheme.red(context), fontWeight: FontWeight.w600)),
               if (pendingOps.isNotEmpty)
@@ -1978,7 +2005,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   canUpdate: canUpdate,
                   isDocumentDeleted: _deletedRemotely,
                   refreshRequired: _refreshRequired || outbox.needsCheck,
-                  retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
+                  retryRefresh: _retryRefresh(outbox),
                   showOperationNotice: _showOperationNotice,
                   onOperationSuccess: _refreshAfterSuccess,
                   onConflictReload: _refreshAfterOperation,
