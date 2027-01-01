@@ -723,9 +723,9 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                       ? 'Нажмите на котёл, насос или трубу. Остальные котлы доступны в группах над разрезом.'
                       : groups.isEmpty
                       ? 'Нажмите на оборудование или трубу, чтобы открыть показания'
-                      : widget.latest.boilers.length <= 1
-                      ? 'Нажмите на котёл (1), насосы (Н, П), ГРУ (Г), щит (Э) или на саму трубу'
-                      : 'Нажмите на котёл (1–${widget.latest.boilers.length}), насосы (Н, П), ГРУ (Г), щит (Э) или на саму трубу',
+                      : groups.length == 1 && visibleBoilers.length == 1
+                      ? 'Нажмите на котёл №${visibleBoilers.single.boilerNumber ?? visibleBoilers.single.badge}, насос, ГРУ, щит или трубу'
+                      : 'Нажмите на нужный котёл, насос, ГРУ, щит или трубу, чтобы открыть показания',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 12,

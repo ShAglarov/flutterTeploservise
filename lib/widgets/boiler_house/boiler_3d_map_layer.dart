@@ -618,6 +618,17 @@ class Boiler3DBuildingLayerState extends State<Boiler3DBuildingLayer>
   /// построены, и здесь доступна проекция текущего кадра, включая поворот.
   bool coversPipeLabel(Rect box) => _scene?.obstacles.overlaps(box) ?? false;
 
+  /// Подписи рисуются поверх объёмов и сети. Учитываем их только при
+  /// выборе объекта, чтобы привязка труб и редактирование остались на фасаде.
+  Building3DHit? hitTestMapObject(Offset point, {double fallbackRadiusPt = 0}) {
+    final scene = _scene;
+    if (scene == null) return null;
+    for (final (pill, geometry) in scene.visibleLabels) {
+      if (pill.contains(point)) return _hit(geometry, point);
+    }
+    return hitTestBuilding(point, fallbackRadiusPt: fallbackRadiusPt);
+  }
+
   /// Проверяем те же видимые грани в обратном порядке отрисовки. Допуск
   /// для компактных объёмов применяется после проверки всех точных попаданий.
   Building3DHit? hitTestBuilding(Offset point, {double fallbackRadiusPt = 0}) {
@@ -642,16 +653,15 @@ class Boiler3DBuildingLayerState extends State<Boiler3DBuildingLayer>
         }
       }
     }
-    if (nearest == null) return null;
-    return (
-      boilerHouse: nearest is Boiler3DScreenGeometry
-          ? nearest.boilerHouse
-          : null,
-      house: nearest is House3DScreenGeometry ? nearest.location : null,
-      extrudePx: nearest.extrudePx,
-      onRoof: nearest.onRoof(point),
-    );
+    return nearest == null ? null : _hit(nearest, point);
   }
+
+  Building3DHit _hit(_ScreenBuilding g, Offset point) => (
+    boilerHouse: g is Boiler3DScreenGeometry ? g.boilerHouse : null,
+    house: g is House3DScreenGeometry ? g.location : null,
+    extrudePx: g.extrudePx,
+    onRoof: g.onRoof(point),
+  );
 
   @override
   void dispose() {
@@ -741,6 +751,9 @@ class _BuildingScene {
   final Map<int, double> boilerHeights;
   final Map<int, double> houseHeights;
   final List<_MapItem> items = [];
+  // Только реально нарисованные плашки. После сдвига или смены фильтра
+  // новая сцена не наследует области попадания предыдущего кадра.
+  final visibleLabels = <(RRect, _ScreenBuilding)>[];
   // Строим индекс только при наличии подписей на текущем масштабе.
   late final RoofLabelGrid obstacles = _indexVolumes();
 
@@ -1836,6 +1849,7 @@ class _OverlayPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final grid = RoofLabelGrid();
     if (w.isDrawingBuilding) _paintDraftBuilding(canvas, size, grid);
+    scene.visibleLabels.clear();
     for (final (item, rect, _, text) in _placedLabels(size, grid)) {
       final boiler = item.geometry is Boiler3DScreenGeometry;
       final highlighted = item.selected || item.direct;
@@ -1858,6 +1872,7 @@ class _OverlayPainter extends CustomPainter {
           ? HeatingNetworkPalette.selectionGlowLight
           : Colors.white.withValues(alpha: isDark ? .22 : .7);
       final pill = RRect.fromRectAndRadius(rect, const Radius.circular(7));
+      if (!w.isDrawingBuilding) scene.visibleLabels.add((pill, item.geometry));
       canvas.drawRRect(
         pill.shift(const Offset(0, 1.3)),
         Paint()..color = const Color(0x29000000),

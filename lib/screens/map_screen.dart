@@ -1568,7 +1568,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    final hit = _buildingLayerKey.currentState?.hitTestBuilding(event.localPosition);
+    final hit = _buildingLayerKey.currentState?.hitTestMapObject(event.localPosition);
     final hoveredBh = hit?.boilerHouse;
     if (hoveredBh != null) {
       if (_hoveredBoilerHouseId != hoveredBh.id ||
@@ -2598,8 +2598,11 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
 
     // Приоритет котельной / 3D-дома + Hit-testing ГИС тепловых сетей (буфер 26 pt по линиям, 22 pt по узлам)
-    final hit = _buildingLayerKey.currentState?.hitTestBuilding(tapPt,
-        fallbackRadiusPt: camera.zoom < 14 ? 9 : 0);
+    final buildings = _buildingLayerKey.currentState;
+    final radius = camera.zoom < 14 ? 9.0 : 0.0;
+    final hit = editorState.isActive
+        ? buildings?.hitTestBuilding(tapPt, fallbackRadiusPt: radius)
+        : buildings?.hitTestMapObject(tapPt, fallbackRadiusPt: radius);
     final hitBoiler = hit?.boilerHouse;
     final hitHouse = hit?.house;
 
@@ -3340,7 +3343,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   /// сами: переводим координаты объектов в точки экрана и берём
   /// ближайший в радиусе.
   Object? _objectUnderPoint(Offset screenPoint) {
-    final hit = _buildingLayerKey.currentState?.hitTestBuilding(
+    final hit = _buildingLayerKey.currentState?.hitTestMapObject(
         screenPoint, fallbackRadiusPt: _longPressHitRadius);
     return hit?.house ?? hit?.boilerHouse;
   }
