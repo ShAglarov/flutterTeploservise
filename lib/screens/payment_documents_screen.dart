@@ -512,7 +512,7 @@ class PaymentDocumentsScreen extends ConsumerStatefulWidget {
 }
 
 class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
-    with RealtimeScreenMixin<PaymentDocumentsScreen> {
+    with RealtimeScreenMixin<PaymentDocumentsScreen>, CashierDeskUpdates<PaymentDocumentsScreen> {
   // Пагинация (умная подгрузка при скролле без жёсткого потолка в 200 строк)
   static const int _pageSize = 100;
   static const double _prefetchThresholdPx = 700.0;
@@ -932,10 +932,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   void initState() {
     super.initState();
     _listScrollController.addListener(_onListScroll);
-    ref.listenManual(permissionStateProvider, (_, next) {
-      if (_cashier.cashAccountId != null && !canSeeCashAccounts(next) &&
+    ref.listenManual(permissionStateProvider, (previous, next) {
+      if (_cashier.cashAccountId != null && cashDeskAccessReduced(previous, next) &&
           next.hasPermission(PermissionKey.accountRead)) {
-        _selectCashier(const CashierAttribution());
+        _selectCashier(removeUnavailableDesk(context, _cashier));
       }
     });
     ref.listenManual(permissionStateProvider.select((p) => p.hasPermission(PermissionKey.accountRead)),
@@ -1176,6 +1176,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   Future<void> _loadDocuments({bool preserveScroll = false}) async {
     if (!_readerActive) return;
+    clearDeskChanges();
     _searchDebounce?.cancel();
     _stopWaitingForStats();
     final committed = _queuedWindow == true && !ref.read(isOfflineProvider);
@@ -1283,7 +1284,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         });
       }
     } catch (e) {
-      if (!_readerActive || requestId != _loadRequestId) return;
+      if (!mounted || !_readerActive || requestId != _loadRequestId) return;
+      if (e is DioException && e.response?.statusCode == 403 &&
+          _cashier.cashAccountId != null) {
+        _selectCashier(removeUnavailableDesk(context, _cashier));
+        return;
+      }
       setState(() {
         _error = ErrorMessageMapper.map(e);
         _isNetworkError = isNetworkError(e);
@@ -3142,10 +3148,23 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   @override
   Widget build(BuildContext context) {
+    final perms = ref.watch(permissionStateProvider);
+    // Вне фильтра по кассе привязка чека не меняет ни ПД, ни его сумму.
+    watchDeskChanges(
+      enabled: _readerActive && _cashier.cashAccountId != null &&
+          perms.hasPermission(PermissionKey.accountRead),
+      refresh: () {
+        if (_cashier.cashAccountId != null) _queueWindow(committed: true);
+      },
+      onDenied: () {
+        if (_readerActive && _cashier.cashAccountId != null) {
+          _selectCashier(removeUnavailableDesk(context, _cashier));
+        }
+      },
+    );
     if (!_readerActive) {
       return Scaffold(appBar: AppBar(), body: const Center(child: Text('Нет доступа к платёжным документам')));
     }
-    final perms = ref.watch(permissionStateProvider);
     final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
     final canReviewQr = perms.canReviewQrPayments(hasUk: hasUk);
     final canImportXls = perms.hasPermission(PermissionKey.dataImport) ||

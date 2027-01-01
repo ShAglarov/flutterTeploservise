@@ -1,23 +1,138 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../finance/finance_api.dart';
+import '../../finance/finance_sync.dart';
 import '../../models/cashier_attribution.dart';
 import '../../models/permission_key.dart';
 import '../../services/base_api_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
+import '../../utils/realtime_screen_mixin.dart';
 
 export '../../models/cashier_attribution.dart';
 
-bool canSeeCashAccounts(PermissionSnapshot p) => const {
+bool _allCashAccounts(PermissionSnapshot p) => const {
   PermissionKey.financeRead,
   PermissionKey.financeCorrect,
   PermissionKey.financeReconcile,
-  PermissionKey.financeCashier,
 }.any(p.hasPermission);
 
-/// Fetch the server-scoped directory only when the picker is opened. Reopening
-/// picks up new operators and desks without fetching them on every list update.
+bool canSeeCashAccounts(PermissionSnapshot p) =>
+    _allCashAccounts(p) || p.hasPermission(PermissionKey.financeCashier);
+
+// При переходе от всех касс к назначенным предыдущая выборка уже не годится.
+bool cashDeskAccessReduced(
+  PermissionSnapshot? previous,
+  PermissionSnapshot next,
+) =>
+    previous != null &&
+    (_allCashAccounts(previous)
+        ? !_allCashAccounts(next)
+        : canSeeCashAccounts(previous) && !canSeeCashAccounts(next));
+
+CashierAttribution removeUnavailableDesk(
+  BuildContext context,
+  CashierAttribution value,
+) {
+  if (value.cashAccountId == null) return value;
+  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+    const SnackBar(content: Text('Касса недоступна. Фильтр по кассе снят.')),
+  );
+  return CashierAttribution(
+    cashierId: value.cashierId,
+    cashierName: value.cashierName,
+  );
+}
+
+/// Назначение уже принятой оплаты и состав доступных касс меняют только
+/// финансовую ревизию. Используем общий канал сессии, без второго опроса.
+/// Один сигнал на пачку, в том числе если экран перекрыт диалогом.
+mixin CashierDeskUpdates<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+  final _deskSession = TenantService.sessionGeneration;
+  StreamSubscription<void>? _changes;
+  FinanceSync? _sync;
+  Timer? _timer;
+  bool _dirty = false;
+  bool _visible = false;
+  VoidCallback? _refresh;
+  VoidCallback? _deny;
+
+  bool get cashDeskDenied => _sync?.denied == true;
+
+  void watchDeskChanges({
+    required bool enabled,
+    required VoidCallback refresh,
+    required VoidCallback onDenied,
+  }) {
+    _refresh = enabled ? refresh : null;
+    _deny = onDenied;
+    _visible = ModalRoute.isCurrentOf(context) ?? true;
+    final listen =
+        enabled &&
+        ref.watch(tenantSessionProvider) == _deskSession &&
+        canSeeCashAccounts(ref.watch(permissionStateProvider)) &&
+        ref.watch(currentOrganizationFunctionProvider).hasUk;
+    final api = listen ? ref.watch(financeApiProvider) : null;
+    final sync = api == null ? null : financeSyncFor(api);
+    if (!enabled) clearDeskChanges();
+    if (!identical(_sync, sync)) {
+      _changes?.cancel();
+      _sync = sync;
+      _changes = sync?.changes.listen((_) {
+        if (!mounted ||
+            !identical(sync, _sync) ||
+            TenantService.sessionGeneration != _deskSession) {
+          return;
+        }
+        if (cashDeskDenied) {
+          clearDeskChanges();
+          _deny?.call();
+        } else {
+          markDeskChanged();
+        }
+      });
+      api?.startFinanceSync();
+    }
+    if (_dirty && _visible) markDeskChanged();
+  }
+
+  void markDeskChanged() {
+    if (_refresh == null || cashDeskDenied) return;
+    _dirty = true;
+    if (!_visible) return;
+    _timer ??= Timer(const Duration(milliseconds: 150), () {
+      _timer = null;
+      if (!mounted ||
+          !_visible ||
+          !_dirty ||
+          cashDeskDenied ||
+          TenantService.sessionGeneration != _deskSession) {
+        return;
+      }
+      _dirty = false;
+      _refresh?.call();
+    });
+  }
+
+  // Полное чтение с сервера уже учитывает ожидающий сигнал.
+  void clearDeskChanges() {
+    _dirty = false;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  @override
+  void dispose() {
+    clearDeskChanges();
+    _changes?.cancel();
+    super.dispose();
+  }
+}
+
+/// Справочник перечитывается только в открытом диалоге.
 class CashierFilterChip extends ConsumerWidget {
   const CashierFilterChip({
     super.key,
@@ -90,22 +205,63 @@ class _CashierPicker extends ConsumerStatefulWidget {
   ConsumerState<_CashierPicker> createState() => _CashierPickerState();
 }
 
-class _CashierPickerState extends ConsumerState<_CashierPicker> {
+class _CashierPickerState extends ConsumerState<_CashierPicker>
+    with
+        RealtimeScreenMixin<_CashierPicker>,
+        CashierDeskUpdates<_CashierPicker> {
   late int? _cashier = widget.initial.cashierId;
   late int? _desk = widget.initial.cashAccountId;
   late Future<Map> _directory = _load();
 
-  Future<Map> _load() async {
-    final response = await ref
-        .read(dioProvider)
-        .get('/payment-documents/cashier-filters');
-    final data = response.data;
-    if (data is! Map ||
-        data['cashiers'] is! List ||
-        data['cash_accounts'] is! List) {
-      throw const FormatException();
+  bool _reading = false;
+  bool _again = false;
+
+  @override
+  void initState() {
+    super.initState();
+    subscribeRealtime(
+      const {'cashier_operation', 'payment_document', 'receipt_reconcile'},
+      readsFromServer: true,
+      onEvents: (_) => markDeskChanged(),
+    );
+  }
+
+  bool get _current =>
+      mounted &&
+      !cashDeskDenied &&
+      TenantService.sessionGeneration == widget.session &&
+      ref.read(currentOrganizationProvider) == widget.org &&
+      ref.read(permissionStateProvider) == widget.rights;
+
+  void _reload() {
+    if (!_current) return;
+    if (_reading) {
+      _again = true;
+      return;
     }
-    return data;
+    setState(() {
+      _directory = _load();
+    });
+  }
+
+  Future<Map> _load() async {
+    _reading = true;
+    _again = false;
+    try {
+      final response = await ref
+          .read(dioProvider)
+          .get('/payment-documents/cashier-filters');
+      final data = response.data;
+      if (data is! Map ||
+          data['cashiers'] is! List ||
+          data['cash_accounts'] is! List) {
+        throw const FormatException();
+      }
+      return data;
+    } finally {
+      _reading = false;
+      if (_again && _current) _reload();
+    }
   }
 
   Map<int, String> _options(List rows) {
@@ -153,9 +309,16 @@ class _CashierPickerState extends ConsumerState<_CashierPicker> {
 
   @override
   Widget build(BuildContext context) {
-    if (ref.watch(tenantSessionProvider) != widget.session ||
-        ref.watch(currentOrganizationProvider) != widget.org ||
-        ref.watch(permissionStateProvider) != widget.rights) {
+    final allowed =
+        ref.watch(tenantSessionProvider) == widget.session &&
+        ref.watch(currentOrganizationProvider) == widget.org &&
+        ref.watch(permissionStateProvider) == widget.rights;
+    watchDeskChanges(
+      enabled: allowed,
+      refresh: _reload,
+      onDenied: () => setState(() {}),
+    );
+    if (!allowed || cashDeskDenied) {
       return AlertDialog(
         title: const Text('Доступ изменился'),
         actions: [
@@ -194,7 +357,7 @@ class _CashierPickerState extends ConsumerState<_CashierPicker> {
                     'Список недоступен. Проверьте подключение и повторите попытку.',
                   ),
                   TextButton(
-                    onPressed: () => setState(() => _directory = _load()),
+                    onPressed: _reload,
                     child: const Text('Повторить'),
                   ),
                 ] else if (!snap.hasData)
@@ -213,7 +376,8 @@ class _CashierPickerState extends ConsumerState<_CashierPicker> {
             ),
           ),
           actions: [
-            if (widget.initial.active)
+            if (widget.initial.active ||
+                (!ready && (_cashier != null || _desk != null)))
               TextButton(
                 onPressed: () =>
                     Navigator.pop(context, const CashierAttribution()),
@@ -224,7 +388,7 @@ class _CashierPickerState extends ConsumerState<_CashierPicker> {
               child: const Text('Отмена'),
             ),
             FilledButton(
-              onPressed: !ready
+              onPressed: !ready || snap.connectionState != ConnectionState.done
                   ? null
                   : () => Navigator.pop(
                       context,
