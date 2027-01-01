@@ -641,9 +641,7 @@ class _PaletteState extends ConsumerState<_Palette> {
             }
           }
         }
-        if (changed.contains('advance') &&
-            query.length <= 120 &&
-            (query.length >= 3 || int.tryParse(query) != null)) {
+        if (changed.contains('advance') && _canQueryAdvances(query)) {
           if (!typing) _refreshing.add('advance');
           _advanceLookup(query);
         }
@@ -720,6 +718,17 @@ class _PaletteState extends ConsumerState<_Palette> {
       _schedule();
     });
   }
+
+  // The advance assistant treats seven consecutive digits (including common
+  // separators) as private. Keep account numbers out of this parallel search
+  // while preserving its exact purchase-number exception.
+  static final _privateNumber = RegExp(r'\d(?:[\s().+/-]*\d){6}');
+  static final _purchaseNumber = RegExp(r'^(?:№\s*)?(?:зп-)?\d{4}-\d{6}$');
+
+  bool _canQueryAdvances(String query) =>
+      query.length <= 120 &&
+      (query.length >= 3 || int.tryParse(query) != null) &&
+      (!_privateNumber.hasMatch(query) || _purchaseNumber.hasMatch(query));
 
   Future<void> _advanceLookup(String query) async {
     const source = 'advance';
