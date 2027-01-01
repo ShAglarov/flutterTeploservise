@@ -487,38 +487,48 @@ class SyncRepository {
                     t.backendId.isBiggerThanValue(0)))
               .go();
         }
-        for (final incident in incidents) {
-          final lc = incident.lastComment;
-          if (lc != null) {
-            await (_db.delete(_db.incidentComments)
-                  ..where((t) =>
-                      t.incidentId.equals(incident.id) &
-                      t.backendId.isBiggerThanValue(lc.id)))
-                .go();
-          }
+        if (incidents.any((incident) => incident.lastComment != null)) {
+          await _db.batch((batch) {
+            for (final incident in incidents) {
+              final latest = incident.lastComment;
+              if (latest == null) continue;
+              batch.deleteWhere(_db.incidentComments, (t) =>
+                  t.incidentId.equals(incident.id) & t.backendId.isBiggerThanValue(latest.id));
+            }
+          });
         }
       }
 
-      // 1.5. Clean up temporary offline duplicate rows that have the same incidentUUID
+      // On Web each awaited query crosses the shared worker boundary. Keep
+      // the writer available for payments by matching UUIDs in bounded sets.
+      final uuids = incidents.map((i) => i.localUUID).whereType<String>()
+          .where((uuid) => uuid.isNotEmpty).toSet().toList();
+      final byUuid = <String, List<int>>{};
+      final table = _db.incidents;
+      for (var offset = 0; offset < uuids.length; offset += 400) {
+        final rows = await (_db.selectOnly(table)
+              ..addColumns([table.incidentUUID, table.backendId])
+              ..where(table.incidentUUID.isIn(uuids.skip(offset).take(400))))
+            .get();
+        for (final row in rows) {
+          final uuid = row.read(table.incidentUUID);
+          if (uuid != null) (byUuid[uuid] ??= []).add(row.read(table.backendId)!);
+        }
+      }
       for (final incident in incidents) {
-        if (incident.localUUID != null && incident.localUUID!.isNotEmpty) {
-          // Find any existing offline record with this UUID that isn't the real backend ID
-          final existingLocals = await (_db.select(_db.incidents)
-                ..where((t) => t.incidentUUID.equals(incident.localUUID!) & t.backendId.equals(incident.id).not()))
-              .get();
-              
-          for (final local in existingLocals) {
-            // A websocket ack may precede the POST response. Reattach any
-            // unsent comments, photos and documents before replacing the row.
-            if (local.backendId < 0 && incident.id > 0) {
-              await resolveTemporaryId('incident', local.backendId, incident.id);
-              continue;
-            }
-            await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(local.backendId))).go();
-            await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(local.backendId))).go();
-            await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(local.backendId))).go();
-            dev.log('🗑️ [SyncRepo] Deleted ghost offline incident ${local.backendId} matching UUID ${incident.localUUID}', name: 'SYNC');
+        final existing = byUuid.remove(incident.localUUID);
+        if (existing == null) continue;
+        for (final localId in existing) {
+          if (localId == incident.id) continue;
+          // A websocket ack may precede the POST response. Reattach any
+          // unsent comments, photos and documents before replacing the row.
+          if (localId < 0 && incident.id > 0) {
+            await resolveTemporaryId('incident', localId, incident.id);
+            continue;
           }
+          await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(localId))).go();
+          await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(localId))).go();
+          await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(localId))).go();
         }
       }
 
@@ -3547,40 +3557,42 @@ class SyncRepository {
     );
   }
 
-  Future<void> deleteIncident(int backendId) async {
-    invalidateSnapshot('incident_comment:$backendId');
+  Future<void> deleteIncident(int backendId) => _deleteIncidents([backendId]);
+
+  Future<void> _deleteIncidents(List<int> ids) async {
+    if (ids.isEmpty) return;
+    for (final id in ids) {
+      invalidateSnapshot('incident_comment:$id');
+    }
     invalidateSnapshot('incident_comment');
-    await (_db.delete(_db.syncMetadata)
-          ..where((t) => t.syncKey.equals('chat_synced_at_$backendId')))
-        .go();
-    await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(backendId))).go();
-    await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(backendId) & t.backendId.isBiggerThanValue(0))).go();
-    await (_db.delete(_db.incidentComments)..where((t) => t.incidentId.equals(backendId) & t.backendId.isBiggerThanValue(0))).go();
-    await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(backendId))).go();
+    await _db.batch((batch) {
+      for (var offset = 0; offset < ids.length; offset += 400) {
+        final group = ids.skip(offset).take(400).toList();
+        batch.deleteWhere(_db.syncMetadata, (t) =>
+            t.syncKey.isIn(group.map((id) => 'chat_synced_at_$id')));
+        batch.deleteWhere(_db.affectedHouses, (t) => t.incidentId.isIn(group));
+        // Keep pending local files and messages until the outbox resolves them.
+        batch.deleteWhere(_db.incidentPhotos, (t) =>
+            t.incidentId.isIn(group) & t.backendId.isBiggerThanValue(0));
+        batch.deleteWhere(_db.incidentComments, (t) =>
+            t.incidentId.isIn(group) & t.backendId.isBiggerThanValue(0));
+        batch.deleteWhere(_db.incidents, (t) => t.backendId.isIn(group));
+      }
+    });
   }
 
   /// Remove local incidents that no longer exist on the server.
   /// Called after a full GET /incidents/ refresh to reconcile stale data.
   Future<void> reconcileIncidents(List<int> serverIncidentIds) async {
-    final dirty = await pendingIds('incident');
-
-    final localIncidents = await _db.select(_db.incidents).get();
-    final serverIdSet = serverIncidentIds.toSet()..addAll(dirty);
-
-    final toDelete = localIncidents
-        .where((inc) => inc.backendId > 0 && !serverIdSet.contains(inc.backendId))
-        .map((inc) => inc.backendId)
-        .toList();
-
-    if (toDelete.isEmpty) return;
-
     await _db.transaction(() async {
-      for (final id in toDelete) {
-        await deleteIncident(id);
-      }
+      final keep = serverIncidentIds.toSet()..addAll(await pendingIds('incident'));
+      final table = _db.incidents;
+      final local = await (_db.selectOnly(table)
+            ..addColumns([table.backendId])
+            ..where(table.backendId.isBiggerThanValue(0)))
+          .map((row) => row.read(table.backendId)!).get();
+      await _deleteIncidents(local.where((id) => !keep.contains(id)).toList());
     });
-
-    dev.log('🗑️ [SyncRepo] Reconciled: removed ${toDelete.length} stale incidents', name: 'SYNC');
   }
 
   /// Remove local boiler houses that no longer exist on the server.
