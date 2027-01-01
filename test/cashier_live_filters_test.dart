@@ -43,6 +43,10 @@ void main() {
   late bool removed;
   late bool missingHeader;
   String? registerFailure;
+  String? documentFailure;
+  bool nextPage = false;
+  bool forbidden = false;
+  bool withoutAmount = false;
   Completer<void>? blocked;
   String? delayed;
   int reads(String path) => requests.where((r) => r.path == path).length;
@@ -63,7 +67,10 @@ void main() {
       },
       '${_pd}periods' => ['2026-01-01'],
       '${_pd}locations' => [],
-      '${_pd}statistics' => {'total_paid': 74.81, 'matched_paid': amount},
+      '${_pd}statistics' => {
+        'total_paid': 74.81,
+        if (!withoutAmount) 'matched_paid': amount,
+      },
       _pd => {
         'items': [
           {
@@ -72,10 +79,10 @@ void main() {
             'account_number': '001',
             'period_date': '2026-01-01',
             'total_paid': 74.81,
-            'matched_paid': amount,
+            if (!withoutAmount) 'matched_paid': amount,
           },
         ],
-        'total': 1,
+        'total': nextPage && filter != null ? 2 : 1,
       },
       _register => {
         'total': amount,
@@ -104,7 +111,8 @@ void main() {
 
   Future<void> start(WidgetTester t, Widget page) async {
     assigned = second = removed = missingHeader = false;
-    registerFailure = null;
+    registerFailure = documentFailure = null;
+    nextPage = forbidden = withoutAmount = false;
     requests = [];
     blocked = null;
     delayed = null;
@@ -123,7 +131,19 @@ void main() {
         InterceptorsWrapper(
           onRequest: (req, handler) async {
             requests.add(req);
-            if (removed && req.queryParameters['cash_account_id'] == 11) {
+            final failedPage = switch (documentFailure) {
+              'summary' => req.path == '${_pd}statistics',
+              'list' => req.path == _pd && req.queryParameters['skip'] == 0,
+              'next' => req.path == _pd && req.queryParameters['skip'] != 0,
+              _ => false,
+            };
+            final data = response(req);
+            if (req.path == delayed) {
+              delayed = null;
+              await blocked!.future;
+            }
+            if ((removed && req.queryParameters['cash_account_id'] == 11) ||
+                (forbidden && failedPage)) {
               handler.reject(
                 DioException.badResponse(
                   statusCode: 403,
@@ -144,18 +164,13 @@ void main() {
               );
               return;
             }
-            final data = response(req);
-            if (req.path == delayed) {
-              delayed = null;
-              await blocked!.future;
-            }
             handler.resolve(
               Response(
                 requestOptions: req,
                 data: data,
                 statusCode: 200,
                 headers: Headers.fromMap({
-                  if (!missingHeader)
+                  if (!missingHeader && !failedPage)
                     CashierAttribution.header: [
                       if (failure == 'wrong')
                         '8:12'
@@ -328,6 +343,93 @@ void main() {
       },
     );
   }
+
+  for (final page in ['list', 'summary', 'next']) {
+    testWidgets('ПД · после восстановления связи отказ на $page очищает выборку', (
+      t,
+    ) async {
+      await start(t, const PaymentDocumentsScreen());
+      await select(t);
+      final before = reads(_pd);
+      nextPage = page == 'next';
+      forbidden = true;
+      documentFailure = page;
+      socket.reconnect.add(null);
+      await tick(t);
+      final q = requests.lastWhere((r) => r.path == _pd).queryParameters;
+      expect(q['cashier_id'], 8);
+      expect(q, isNot(contains('cash_account_id')));
+      expect(find.textContaining('Север'), findsNothing);
+      expect(find.textContaining('30,30', findRichText: true), findsNothing);
+      expect(find.text('Касса недоступна. Фильтр по кассе снят.'), findsOneWidget);
+      // Отказ при повторном чтении без кассы не запускает бесконечный запрос.
+      expect(reads(_pd), before + (nextPage ? 3 : 2));
+      if (!nextPage) {
+        expect(find.text('Не удалось загрузить документы'), findsOneWidget);
+        expect(find.textContaining('74,81', findRichText: true), findsNothing);
+      }
+    });
+
+    testWidgets('ПД · неподтверждённый фильтр на $page не смешивает список и сводку', (
+      t,
+    ) async {
+      await start(t, const PaymentDocumentsScreen());
+      await select(t);
+      expect(find.textContaining('30,30', findRichText: true), findsWidgets);
+      nextPage = page == 'next';
+      documentFailure = page;
+      sync.changed();
+      await tick(t);
+      expect(find.textContaining('Сервер не подтвердил'), findsOneWidget);
+      expect(find.textContaining('30,30', findRichText: true), findsNothing);
+      expect(find.text('0 док.'), findsOneWidget);
+      documentFailure = null;
+      nextPage = false;
+      assigned = true;
+      await tap(t, find.text('Повторить'));
+      final q = requests.lastWhere((r) => r.path == _pd).queryParameters;
+      expect(q['cashier_id'], 8);
+      expect(q['cash_account_id'], 11);
+      expect(find.textContaining('74,81', findRichText: true), findsWidgets);
+    });
+  }
+
+  testWidgets('ПД · нет суммы по подтверждённому фильтру', (t) async {
+    await start(t, const PaymentDocumentsScreen());
+    await select(t);
+    withoutAmount = true;
+    receiptEvent();
+    await tick(t);
+    expect(find.textContaining('Сервер не подтвердил'), findsOneWidget);
+    expect(find.textContaining('30,30', findRichText: true), findsNothing);
+    expect(find.text('0 док.'), findsOneWidget);
+  });
+
+  testWidgets('ПД · поздний отказ по сводке до обрыва не снимает актуальную кассу', (
+    t,
+  ) async {
+    await start(t, const PaymentDocumentsScreen());
+    await select(t);
+    delayed = '${_pd}statistics';
+    blocked = Completer<void>();
+    documentFailure = 'summary';
+    forbidden = true;
+    sync.changed();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(delayed, isNull);
+    final before = reads(_pd);
+    documentFailure = null;
+    assigned = true;
+    socket.reconnect.add(null);
+    await tick(t);
+    blocked!.complete();
+    await tick(t);
+    expect(reads(_pd), before + 1);
+    expect(find.textContaining('Север'), findsWidgets);
+    expect(find.textContaining('74,81', findRichText: true), findsWidgets);
+    expect(find.textContaining('Касса недоступна'), findsNothing);
+  });
 
   testWidgets(
     'ПД поясняют неподтверждённый фильтр, ручной повтор сохраняет оба условия',
