@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
@@ -131,6 +132,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   }
 
   final TextEditingController _smartAmountCtrl = TextEditingController();
+  final FocusNode? _serviceAmountFocus = kIsWeb ? FocusNode() : null;
   final TextEditingController _serviceAmountCtrl = TextEditingController();
   final TextEditingController _recalcAmountCtrl = TextEditingController();
   final TextEditingController _chargeAmountCtrl = TextEditingController();
@@ -290,6 +292,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     _debounce?.cancel();
     _previewCancel?.cancel();
     _smartAmountCtrl.dispose();
+    _serviceAmountFocus?.dispose();
     _serviceAmountCtrl.dispose();
     _recalcAmountCtrl.dispose();
     _chargeAmountCtrl.dispose();
@@ -300,6 +303,23 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       c.dispose();
     }
     super.dispose();
+  }
+
+  void _fillServiceDebt() {
+    final value = _currentServiceRow!.debtEnd.toStringAsFixed(2);
+    _serviceAmountCtrl.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    // Web syncs the accessible HTML input only while focused. Reconnect an
+    // inactive field on desktop without opening mobile software keyboards.
+    if (_serviceAmountFocus?.hasFocus == false &&
+        const {TargetPlatform.macOS, TargetPlatform.windows, TargetPlatform.linux}
+            .contains(defaultTargetPlatform)) {
+      _serviceAmountFocus?.requestFocus();
+    }
+    _amountFieldError = null;
+    _schedulePreview(immediate: true, debtPreset: true);
   }
 
   String _resolveInitialService(String? preferred) {
@@ -1699,6 +1719,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           const SizedBox(height: 8),
           TextField(
             key: const Key('cashier_service_amount_field'),
+            groupId: _serviceAmountFocus ?? EditableText,
+            focusNode: _serviceAmountFocus,
             controller: _serviceAmountCtrl,
             enabled: !_busy,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -1720,20 +1742,19 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             const SizedBox(height: 6),
             Align(
               alignment: Alignment.centerLeft,
-              child: ActionChip(
-                label: Text(
-                  'Закрыть долг по услуге (${formatRubForUi(_currentServiceRow!.debtEnd)})',
-                  style: const TextStyle(fontSize: 11.5),
+              // Keep the Web input connected until its accessible value is
+              // updated. A mouse press outside normally blurs it on pointer down.
+              child: TextFieldTapRegion(
+                enabled: kIsWeb,
+                groupId: _serviceAmountFocus ?? EditableText,
+                child: ActionChip(
+                  label: Text(
+                    'Закрыть долг по услуге (${formatRubForUi(_currentServiceRow!.debtEnd)})',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _busy ? null : _fillServiceDebt,
                 ),
-                visualDensity: VisualDensity.compact,
-                onPressed: _busy
-                    ? null
-                    : () {
-                        _serviceAmountCtrl.text =
-                            _currentServiceRow!.debtEnd.toStringAsFixed(2);
-                        _amountFieldError = null;
-                        _schedulePreview(immediate: true, debtPreset: true);
-                      },
               ),
             ),
           ],
