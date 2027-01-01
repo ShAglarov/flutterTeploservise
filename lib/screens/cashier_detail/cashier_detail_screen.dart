@@ -2303,7 +2303,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     BuildContext context, List<OfflineOutboxDb> ops, List<OfflineOutboxDb> checking,
   ) {
     final cs = Theme.of(context).colorScheme;
-    final hasError = checking.isNotEmpty || ops.any((o) => o.status == OutboxStatus.failedNeedsReview);
+    final hasError = ops.any((o) => o.status == OutboxStatus.failedNeedsReview);
+    final sending = ops.every((o) => o.status == OutboxStatus.syncing);
+    final status = sending ? 'Отправляется' : 'Ожидает отправки';
     final accentColor = hasError ? AppTheme.red(context) : AppTheme.orange(context);
 
     return InkWell(
@@ -2328,7 +2330,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   child: Text(
                     hasError
                         ? 'Операции требуют внимания (${ops.length})'
-                        : 'Ожидает отправки (${ops.length})',
+                        : '$status (${ops.length})',
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
@@ -2337,7 +2339,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   ),
                 ),
                 IosStatusPill(
-                  label: hasError ? 'На сверке' : 'Ожидает отправки',
+                  label: hasError || checking.isNotEmpty ? 'На сверке' : status,
                   color: accentColor,
                 ),
               ],
@@ -2378,7 +2380,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                               (op.status == OutboxStatus.failedNeedsReview || checking.contains(op)))
                             Text(
                               'На сверке · ${formatRubForUi(CashierOutbox.paymentCents(op) / 100)} · не учтено в остатке',
-                              style: TextStyle(fontSize: 12, color: AppTheme.red(context)),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: checking.contains(op) ? AppTheme.orange(context) : AppTheme.red(context),
+                              ),
                             ),
                           Text(
                             op.status == OutboxStatus.syncing
