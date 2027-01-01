@@ -21,6 +21,7 @@ import '../utils/app_theme.dart';
 import '../utils/money_format.dart';
 import '../widgets/cashier_outbox_dialog.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/access_timing_tile.dart';
 import '../widgets/pending_conflict_dialog.dart';
 
 export '../widgets/cashier_outbox_dialog.dart' show discardConfirmedOutboxItem;
@@ -303,6 +304,7 @@ class _SyncQueueScreenState extends ConsumerState<SyncQueueScreen> {
                 notice: _notice,
                 onSyncNow: _syncAllNow,
               ),
+              const AccessTimingTile(),
               const SizedBox(height: 18),
               if (ref.watch(canReadOfflineProvider)) ...[
                 _syncSectionHeader(context, 'Данные для работы без сети'),

@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrint, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'access_timings.dart';
 import 'background_process_gate.dart';
 import 'base_api_service.dart';
 import 'offline_auth_vault_service.dart';
@@ -240,18 +241,20 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   Future<void> _persist(PermissionSnapshot snapshot, {bool vault = true}) {
     final session = _session;
     final service = ref.read(permissionServiceProvider);
+    final write = ref.read(accessTimingsProvider).start(AccessStep.store);
     return _writes = _writes.then((_) async {
+      write.mark(AccessStep.previous);
       if (!_current(session)) return;
       await Future.wait([
-        service.saveToCache(snapshot),
+        service.saveToCache(snapshot).whenComplete(() => write.mark(AccessStep.settings)),
         if (vault)
           ref.read(offlineAuthVaultProvider).updatePermissions(
             snapshot,
             owner: session.owner,
             current: () => _current(session),
-          ),
+          ).whenComplete(() => write.mark(AccessStep.vault)),
       ]);
-    }).catchError((Object error) {
+    }).whenComplete(() => write.finish()).catchError((Object error) {
       _permLog('Ошибка записи прав: ${error.runtimeType}');
     });
   }
@@ -337,10 +340,13 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
         (session.owner.user == null || session.owner.org == TenantService.currentOrganizationId) &&
         ref.read(backgroundProcessGateProvider).generation == attempt.gate;
     var confirmed = false;
+    final measure = ref.read(accessTimingsProvider).start(AccessStep.permissions);
     try {
       final service = ref.read(permissionServiceProvider);
       final snapshot = await service.loadFromServer();
+      measure.mark(AccessStep.request);
       await _cacheLoadFuture;
+      measure.mark(AccessStep.initialRead);
       if (!current()) return false;
       // Даже при той же версии HTTP, начатый до WS, мог ещё содержать
       // старую роль или отозванный ключ. Подтвердит только новая проверка.
@@ -352,6 +358,7 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
         _savingAccepted = saving;
         try {
           await _persist(accepted);
+          measure.mark(AccessStep.store);
         } finally {
           if (identical(_savingAccepted, saving)) _savingAccepted = null;
         }
@@ -368,6 +375,8 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
       await _persist(state);
     } catch (e) {
       _permLog('NOTIFIER ERROR: ${e.runtimeType}');
+    } finally {
+      measure.finish();
     }
     if (!current()) return false;
     _check(confirmed ? PermissionCheck.confirmed : PermissionCheck.failed);

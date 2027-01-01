@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/offline_identity.dart';
 import '../providers/connectivity_provider.dart';
 import '../utils/app_logger.dart';
+import 'access_timings.dart';
 import 'background_process_gate.dart';
 import 'base_api_service.dart';
 import 'permission_service.dart';
@@ -62,6 +63,7 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
   }
 
   return QueueAuthorization(
+    timings: ref.watch(accessTimingsProvider),
     gate: gate,
     isCurrent: () =>
         ref.mounted &&
@@ -146,6 +148,7 @@ class QueueAuthorization {
   int _checkSerial = 0;
 
   QueueAuthorization({
+    this.timings,
     required BackgroundProcessGate gate,
     required bool Function() isCurrent,
     required bool Function() verified,
@@ -161,6 +164,7 @@ class QueueAuthorization {
        _recheck = recheck,
        _refresh = refresh;
 
+  final AccessTimings? timings;
   final BackgroundProcessGate _gate;
   final bool Function() _isCurrent;
   final bool Function() _verified;
@@ -239,6 +243,7 @@ class QueueAuthorization {
     // Обе очереди ждут один и тот же допуск. Если зависла проверка
     // профиля, освобождаем и ожидающих whenIdle. Уже отправленные
     // изменения не прерываем и без нового допуска не повторяем.
+    final measurement = timings?.start(recheck ? AccessStep.repeated : AccessStep.access);
     final serial = ++_checkSerial;
     _phase.value = QueueAccessPhase.checking;
     var passed = false;
@@ -258,6 +263,7 @@ class QueueAuthorization {
           ]).timeout(
             const Duration(seconds: 45),
             onTimeout: () {
+              measurement?.mark(AccessStep.expired);
               if (_gate.isGenerationCurrent(generation)) {
                 logDebug(
                   'Отправка отложена: профиль или права не подтверждены за 45 с',
@@ -281,6 +287,7 @@ class QueueAuthorization {
     } catch (error) {
       logDebug('Отправка отложена до проверки доступа: ${error.runtimeType}');
     } finally {
+      measurement?.finish(passed ? AccessStep.accepted : AccessStep.deferred);
       unawaited(subscription.cancel());
       if (serial == _checkSerial) {
         _phase.value = passed || !_gate.isGenerationCurrent(generation)

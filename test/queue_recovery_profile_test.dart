@@ -669,6 +669,15 @@ void main() {
         expect(q.calls(_house), 0);
         expect(q.calls(_payment), 0);
       }
+      if (mode == 'разрешено') {
+        final trace = q.access.timings!.snapshot().join('\n');
+        expect(trace, contains('Истекло время'));
+        expect(trace, contains('Подтверждено'));
+        expect(trace, contains('Сохранение прав'));
+        expect(trace, contains('Владелец базы'));
+        expect(trace, isNot(contains('operator')));
+        expect(trace, isNot(contains('/api/')));
+      }
       final requests = mode == 'отказ' || mode == 'смена сети' ? 1 : 2;
       expect(q.calls(_profile), requests);
       expect(q.calls(_permissions), requests);
