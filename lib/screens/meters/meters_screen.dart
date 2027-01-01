@@ -28,6 +28,7 @@ import '../../utils/network_errors.dart';
 import '../../utils/offset_page.dart';
 import '../../utils/realtime_list_patcher.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../utils/server_recovery.dart';
 import '../../widgets/house_selection_dialog.dart';
 import '../../widgets/incomplete_list_prompt.dart';
 import '../../widgets/ios_ui.dart';
@@ -53,7 +54,7 @@ class MetersScreen extends ConsumerStatefulWidget {
 class _MetersScreenState extends ConsumerState<MetersScreen>
     with
         SingleTickerProviderStateMixin,
-        RealtimeScreenMixin<MetersScreen> {
+        RealtimeScreenMixin<MetersScreen>, ServerRecovery<MetersScreen> {
   late final TabController _tabController;
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _kpiScrollCtrl = ScrollController();
@@ -98,6 +99,15 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
 
     _load(reset: true);
 
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.meterRead),
+      refresh: () {
+        ref.invalidate(meterStatsProvider);
+        if (_searchDebounce?.isActive != true) {
+          _load(reset: true, silent: true, recovery: true);
+        }
+      },
+    );
     subscribeRealtime(
       const {'meter', 'meter_value', 'meter_settings', 'meter_gis_batch', 'saved_location', 'account'},
       readsFromServer: true,
@@ -181,7 +191,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     return true;
   }
 
-  Future<void> _load({bool reset = false, bool silent = false}) async {
+  Future<void> _load({bool reset = false, bool silent = false, bool recovery = false}) async {
     if (!reset && (_refreshing || _loading || _loadingMore || !_page.canLoadMore)) {
       return;
     }
@@ -189,6 +199,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     // Перечитывание нескольких страниц после события должно быть цельным.
     final refresh = _listRead = reset && !silent ? ListRevalidation() : null;
     final seq = ++_loadSeq;
+    bool current() => mounted && seq == _loadSeq && (!recovery || recoveryAllowed);
     _refreshing = true;
     final target = _page.nextOffset;
     final offset = reset ? 0 : _page.nextOffset;
@@ -232,7 +243,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       );
 
       var next = merge(await loadPage(offset));
-      while (mounted && seq == _loadSeq && tab == _tabController.index &&
+      while (current() && tab == _tabController.index &&
           silent && reset && next.canLoadMore && next.nextOffset < target) {
         final page = await loadPage(next.nextOffset);
         next = next.merge(
@@ -243,7 +254,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         );
       }
       void apply(OffsetPage<MeterModel> result) {
-        if (!mounted || seq != _loadSeq || tab != _tabController.index) return;
+        if (!current() || tab != _tabController.index) return;
         setState(() {
           _page = result;
           _pageUnavailable = false;
@@ -259,7 +270,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         apply(merge(MeterListPage.fromJson(response.data as Map<String, dynamic>)));
       });
     } catch (e) {
-      if (!mounted || seq != _loadSeq) return;
+      if (!current()) return;
       setState(() {
         _loading = false;
         _loadingMore = false;

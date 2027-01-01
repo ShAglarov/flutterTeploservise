@@ -18,6 +18,7 @@ import 'models/permission_key.dart';
 import 'utils/constants.dart';
 import 'screens/map_screen.dart';
 import 'widgets/operator_shortcuts.dart';
+import 'widgets/session_focus_scope.dart';
 import 'screens/login_screen.dart';
 import 'screens/boiler_digital_twin_screen.dart';
 import 'screens/residents_management_screen.dart';
@@ -1194,7 +1195,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         return AutoDismissScaffoldMessenger(
           session: signedIn ? session : null,
           key: scaffoldMessengerKey,
-          child: content,
+          child: SessionFocusScope(child: content),
         );
       },
       onGenerateRoute: signedIn ? financeRoute : null,

@@ -25,6 +25,7 @@ import '../charge_preview_screen.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../utils/server_recovery.dart';
 import '../../utils/meter_number.dart';
 import '../../widgets/house_selection_dialog.dart';
 import '../../widgets/ios_ui.dart';
@@ -139,7 +140,7 @@ class _BulkRowEditors {
 
 class _MeterBulkReadingsScreenState
     extends ConsumerState<MeterBulkReadingsScreen>
-    with RealtimeScreenMixin<MeterBulkReadingsScreen> {
+    with RealtimeScreenMixin<MeterBulkReadingsScreen>, ServerRecovery<MeterBulkReadingsScreen> {
   List<Map<String, dynamic>> _locations = const [];
   int? _locationId;
   late DateTime _period;
@@ -158,6 +159,7 @@ class _MeterBulkReadingsScreenState
   String? _error;
   int _loadSeq = 0;
   bool _refreshQueued = false;
+  bool _queuedRecovery = false;
   bool _refreshing = false;
   bool _refreshFailed = false;
   bool _merging = false;
@@ -207,6 +209,10 @@ class _MeterBulkReadingsScreenState
     _period = DateTime(initP.year, initP.month, 1);
     _scope = widget.initialScope;
     _loadLocations();
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.meterRead),
+      refresh: () => _requestRefresh(recovery: true),
+    );
     subscribeRealtime(
       const {'meter', 'meter_value', 'meter_settings', 'account', 'saved_location'},
       where: (event) {
@@ -238,18 +244,26 @@ class _MeterBulkReadingsScreenState
     );
   }
 
-  void _requestRefresh() {
+  void _requestRefresh({bool recovery = false}) {
+    if (recovery && !recoveryAllowed) return;
     if (_saving || _loadingSheet || _loadingLocations || _refreshing) {
       _refreshQueued = true;
+      _queuedRecovery |= recovery;
       return;
     }
-    if (_sheet != null && !_houseRemoved) _loadSheet(merge: true);
+    if (recovery && ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead)) {
+      _loadLocations(silent: true, recovery: true);
+    } else if (!_houseRemoved && (_sheet != null || recovery)) {
+      _loadSheet(merge: _sheet != null, recovery: recovery);
+    }
   }
 
   void _flushRefresh() {
     if (!mounted || !_refreshQueued) return;
     _refreshQueued = false;
-    _requestRefresh();
+    final recovery = _queuedRecovery;
+    _queuedRecovery = false;
+    _requestRefresh(recovery: recovery);
   }
 
   @override
@@ -290,7 +304,7 @@ class _MeterBulkReadingsScreenState
     _editors.clear();
   }
 
-  Future<void> _loadLocations({bool silent = false}) async {
+  Future<void> _loadLocations({bool silent = false, bool recovery = false}) async {
     final request = ++_locationsSeq;
     final keepSheet = silent && !_loadingLocations && _locationId != null;
     if (!keepSheet) {
@@ -302,6 +316,10 @@ class _MeterBulkReadingsScreenState
     try {
       final list = await ref.read(meterServiceProvider).pickerLocations([?_locationId], bulk: true);
       if (!mounted || request != _locationsSeq) return;
+      if (recovery && !recoveryAllowed) {
+        if (!keepSheet) setState(() => _loadingLocations = false);
+        return;
+      }
       int? targetLoc = _locationId;
       if (targetLoc == null && list.isNotEmpty) {
         targetLoc = (list.first['id'] as num?)?.toInt();
@@ -313,7 +331,13 @@ class _MeterBulkReadingsScreenState
         _loadingLocations = false;
       });
       if (!keepSheet && targetLoc != null) {
-        await _loadSheet();
+        await _loadSheet(recovery: recovery);
+      } else if (recovery && !_houseRemoved && targetLoc != null) {
+        if (_saving || _loadingSheet || _refreshing) {
+          _refreshQueued = _queuedRecovery = true;
+        } else {
+          await _loadSheet(merge: _sheet != null, recovery: true);
+        }
       }
     } catch (e) {
       if (!mounted || request != _locationsSeq || keepSheet) return;
@@ -321,10 +345,12 @@ class _MeterBulkReadingsScreenState
         _loadingLocations = false;
         _error = extractMeterError(e).message;
       });
+    } finally {
+      if (request == _locationsSeq) _flushRefresh();
     }
   }
 
-  Future<void> _loadSheet({bool merge = false}) async {
+  Future<void> _loadSheet({bool merge = false, bool recovery = false}) async {
     final locId = _locationId;
     if (locId == null) return;
     final seq = ++_loadSeq;
@@ -343,6 +369,13 @@ class _MeterBulkReadingsScreenState
             scope: _scope,
           );
       if (!mounted || seq != _loadSeq) return;
+      if (recovery && !recoveryAllowed) {
+        setState(() {
+          _loadingSheet = false;
+          _refreshing = false;
+        });
+        return;
+      }
       // Сохраняем фокус и исходный ввод оператора на неизменённых ресурсах.
       final active = sheet.rows.map((r) => r.meterResourceId).toSet();
       final removed = _editors.keys.where((id) => !active.contains(id)).toList();
