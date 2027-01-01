@@ -752,7 +752,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   }
 }
 
-class JournalForm extends ConsumerStatefulWidget {
+class JournalForm extends StatelessWidget {
   const JournalForm({
     super.key,
     required this.action,
@@ -764,11 +764,29 @@ class JournalForm extends ConsumerStatefulWidget {
   final int? accountId;
   final Map<String, dynamic>? entry;
 
+  // Другое действие требует своих справочников и нового подтверждения.
   @override
-  ConsumerState<JournalForm> createState() => _JournalFormState();
+  Widget build(BuildContext context) => _JournalEditor(
+    key: ValueKey((action, accountId, entry?['id'])),
+    form: this,
+  );
 }
 
-class _JournalFormState extends _EditState<JournalForm> {
+class _JournalEditor extends ConsumerStatefulWidget {
+  const _JournalEditor({required super.key, required this.form});
+  final JournalForm form;
+
+  @override
+  ConsumerState<_JournalEditor> createState() => _JournalFormState();
+}
+
+class _JournalFormState extends _EditState<_JournalEditor> {
+  static const _optionsPath = '/journal/options';
+  static const _transferQuery = {'include_houses': false};
+  static final _transferKey = financeReadKey(
+    _optionsPath,
+    query: _transferQuery,
+  );
   static const _directions = {
     'uk': 'Управление домами',
     'rso': 'Ресурсоснабжение',
@@ -798,6 +816,7 @@ class _JournalFormState extends _EditState<JournalForm> {
 
   _Records _accounts = [];
   Map<int, String> _staff = {}, _houses = {};
+  bool _usingFullCopy = false;
   _Row _entry = {};
   int? _source, _destination, _sender, _recipient, _house;
   final _sharedHouses = <int>{};
@@ -806,7 +825,7 @@ class _JournalFormState extends _EditState<JournalForm> {
   String _direction = 'unallocated';
   late String _category = (_isIncome ? _income : _expense).first;
 
-  String get _action => widget.action;
+  String get _action => widget.form.action;
   bool get _isIncome => _action == 'income';
   bool get _isTransfer => _action == 'transfer';
   bool get _correct => _action == 'refund' || _action == 'reverse';
@@ -838,17 +857,38 @@ class _JournalFormState extends _EditState<JournalForm> {
   @override
   Iterable<String> get readKeys => _linked
       ? [
-          '/journal/entries/${widget.entry!['id']}',
+          '/journal/entries/${widget.form.entry!['id']}',
           '/journal/accounts',
           '/context',
         ]
-      : const ['/journal/options'];
+      : [_isTransfer && !_usingFullCopy ? _transferKey : _optionsPath];
+
+  Future<_Row> _loadOptions() async {
+    final query = _isTransfer ? _transferQuery : null;
+    final offline = financeIsOffline(api);
+    try {
+      final options = await api.get(_optionsPath, query: query) as _Row;
+      _usingFullCopy = false;
+      return options;
+    } on FinanceOfflineException {
+      // До обновления для перевода могла сохраниться только полная копия.
+      if (!_isTransfer ||
+          !offline ||
+          !sessionActive ||
+          !financeIsOffline(api)) {
+        rethrow;
+      }
+      final options = await api.get(_optionsPath) as _Row;
+      _usingFullCopy = true;
+      return options;
+    }
+  }
 
   Future<void> _loadMoney({required bool initial}) async {
     if (!sessionActive) return;
     if (_linked) {
       final linked = await Future.wait([
-        api.get('/journal/entries/${widget.entry!['id']}'),
+        api.get('/journal/entries/${widget.form.entry!['id']}'),
         api.get('/journal/accounts'),
         if (initial) api.get('/context'),
       ]);
@@ -857,7 +897,7 @@ class _JournalFormState extends _EditState<JournalForm> {
       _entry = linked[0] as _Row;
       _accounts = _rows(linked[1]);
     } else {
-      final options = await api.get('/journal/options');
+      final options = await _loadOptions();
       if (!sessionActive) return;
       today = DateTime.parse(options['today']);
       _both = options['both'] != false;
@@ -872,10 +912,10 @@ class _JournalFormState extends _EditState<JournalForm> {
           )
           .toList();
       _staff = _names(_rows(options['staff']));
-      _houses = _names(_rows(options['houses']));
+      _houses = _isTransfer ? const {} : _names(_rows(options['houses']));
       if (!initial) return;
-      if (_names(_accounts).containsKey(widget.accountId)) {
-        _source = widget.accountId;
+      if (_names(_accounts).containsKey(widget.form.accountId)) {
+        _source = widget.form.accountId;
       } else if (_accounts.length == 1) {
         _source = _accounts.first['id'];
       }
