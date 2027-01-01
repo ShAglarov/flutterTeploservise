@@ -17,6 +17,42 @@ import '../widgets/ios_ui.dart';
 import 'incident_detail_screen.dart';
 import 'resident_dossier_screen.dart';
 
+extension _PaymentPresentation on Account360PaymentDiscipline {
+  // При нулевой базе API может вернуть условные 100% для классификации.
+  // Проверяем только наличие базы в тех же 12 периодах, в целых копейках.
+  double? get displayRate {
+    if (monthlyHistory.isEmpty) return null;
+    final recalcs = monthlyHistory.take(12).fold<int>(
+      0,
+      (sum, month) => sum + (month.recalc * 100).round(),
+    );
+    return (totalCharged12m * 100).round() + recalcs > 0
+        ? collectionRate12m
+        : null;
+  }
+
+  bool get emptyAssessment =>
+      statusCode == 'good' &&
+      currentDebt == 0 &&
+      totalCharged12m == 0 &&
+      totalPaid12m == 0 &&
+      monthsWithPayment12m == 0 &&
+      (lastPaymentAmount ?? 0) == 0 &&
+      (lastPaymentDate?.isEmpty ?? true) &&
+      recentPayments.isEmpty &&
+      monthlyHistory.every(
+        (m) =>
+            m.debtStart == 0 &&
+            m.charged == 0 &&
+            m.recalc == 0 &&
+            m.paid == 0 &&
+            m.debtEnd == 0,
+      );
+
+  String get displayStatus =>
+      emptyAssessment ? 'Недостаточно данных для оценки' : statusLabel;
+}
+
 /// Полное 360° досье по лицевому счёту:
 /// контакты (включая доп. номера и данные из обращений ГИС ЖКХ),
 /// платёжная дисциплина («как платит за услуги»),
@@ -481,7 +517,10 @@ class _AccountDossier360ScreenState
     final acc = data.account;
     final pay = data.paymentDiscipline;
     final ap = data.appealsSummary;
-    final payColor = _paymentStatusColor(context, pay.statusCode);
+    final rate = pay.displayRate;
+    final payColor = pay.emptyAssessment
+        ? _readableNeutralStatus(context)
+        : _paymentStatusColor(context, pay.statusCode);
     final apColor = _appealActivityColor(context, ap.activityLevel);
     final debtColor =
         pay.currentDebt > 100 ? _readableRed(context) : _readableGreen(context);
@@ -537,7 +576,7 @@ class _AccountDossier360ScreenState
             children: [
               IosStatusPill(
                 key: const Key('dossier360_payment_status_pill'),
-                label: pay.statusLabel,
+                label: pay.displayStatus,
                 color: payColor,
                 icon: Icons.payments_rounded,
                 maxLines: null,
@@ -574,8 +613,8 @@ class _AccountDossier360ScreenState
               final rateMetric = _miniMetric(
                 context,
                 'Оплата за 12 мес.',
-                '${pay.collectionRate12m.toStringAsFixed(0)}%',
-                payColor,
+                rate == null ? '—' : '${rate.toStringAsFixed(0)}%',
+                rate == null ? _readableNeutralStatus(context) : payColor,
               );
               final appealsMetric = _miniMetric(
                 context,
@@ -837,6 +876,8 @@ class _AccountDossier360ScreenState
     final acc = data.account;
     final prof = data.residentProfile;
     final pay = data.paymentDiscipline;
+    final rate = pay.displayRate;
+    final rateSuffix = rate == null ? '' : ' (${rate.toStringAsFixed(1)}%)';
 
     return [
       // 1. Контакты и доп. номера
@@ -1012,7 +1053,7 @@ class _AccountDossier360ScreenState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _kvRow(context, 'Оценка плательщика', pay.statusLabel),
+            _kvRow(context, 'Оценка плательщика', pay.displayStatus),
             _kvRow(
               context,
               'Текущий долг${pay.latestPeriod != null ? ' (${pay.latestPeriod})' : ''}',
@@ -1021,7 +1062,7 @@ class _AccountDossier360ScreenState
             _kvRow(
               context,
               'Начислено / оплачено (12 мес.)',
-              '${_fmtMoney(pay.totalCharged12m)} / ${_fmtMoney(pay.totalPaid12m)} (${pay.collectionRate12m.toStringAsFixed(1)}%)',
+              '${_fmtMoney(pay.totalCharged12m)} / ${_fmtMoney(pay.totalPaid12m)}$rateSuffix',
             ),
             _kvRow(
               context,
