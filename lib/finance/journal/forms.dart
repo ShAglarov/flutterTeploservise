@@ -97,6 +97,7 @@ class _Intent {
 abstract class _EditState<T extends ConsumerStatefulWidget>
     extends ConsumerState<T>
     with FinanceLiveState<T> {
+  static const _invalidFields = 'Проверьте выделенные поля';
   final _form = GlobalKey<FormState>();
   final fields = <String, String>{};
   late final FinanceApi api = ref.read(financeApiProvider);
@@ -238,6 +239,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
     return TextFormField(
       key: ValueKey(key),
       initialValue: fields[key],
+      autovalidateMode: AutovalidateMode.onUserInteractionIfError,
       onChanged: (v) => fields[key] = v,
       keyboardType: keyboard,
       maxLines: limit > 180 ? 3 : 1,
@@ -373,7 +375,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
     if (_onlineOnly && financeIsOffline(api)) return;
     FocusScope.of(context).unfocus();
     if (!validateJournalFields(_form.currentState!)) {
-      setState(() => _error = 'Проверьте выделенные поля');
+      setState(() => _error = _invalidFields);
       return;
     }
     try {
@@ -658,6 +660,11 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                       child: _scrollable(
                         Form(
                           key: _form,
+                          onChanged: () {
+                            if (_error == _invalidFields) {
+                              setState(() => _error = null);
+                            }
+                          },
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [

@@ -432,6 +432,28 @@ void main() {
   };
   const light = {'include_houses': false};
 
+  testWidgets('Исправленные поля расхода не остаются пустыми для проверки', (
+    t,
+  ) async {
+    final api = await _open(
+      t,
+      const JournalForm(action: 'expense', accountId: 42),
+    );
+    await _tap(t, 'Проверить');
+    expect(find.text('Проверьте выделенные поля'), findsOneWidget);
+    expect(find.text('Заполните поле'), findsNWidgets(manual.length));
+    await _fill(t, {'amount': '0'});
+    expect(find.text('Сумма должна быть больше нуля'), findsOneWidget);
+    expect(find.text('Заполните поле'), findsNWidgets(manual.length - 1));
+    await _fill(t, manual);
+    expect(find.text('Сумма должна быть больше нуля'), findsNothing);
+    expect(find.text('Заполните поле'), findsNothing);
+    expect(find.text('Проверьте выделенные поля'), findsNothing);
+    await _tap(t, 'Проверить');
+    expect(find.text('Провести операцию'), findsOneWidget);
+    expect(api.writes, isEmpty);
+  });
+
   for (final action in ['expense', 'income']) {
     testWidgets(
       'Операция $action без дома не читает полный список даже при обновлении',
