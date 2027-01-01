@@ -21,7 +21,14 @@ mixin NetworkSheetSave<W extends ConsumerStatefulWidget> on ConsumerState<W> {
   static const _denied =
       'Нет права изменять теплосеть. Ввод останется в форме до её закрытия.';
 
-  bool get _canWriteNow =>
+  // Вложенный диалог находится в другом маршруте и сам следит за правами.
+  bool watchNetworkEdit(WidgetRef dialog) =>
+      _openedIn == dialog.watch(houseSessionProvider) &&
+      _openedIn.session == TenantService.sessionGeneration &&
+      dialog.watch(currentOrganizationFunctionProvider).hasRso &&
+      _mayEdit(dialog.watch(permissionStateProvider));
+
+  bool get canWriteNetworkNow =>
       _openedIn == ref.read(houseSessionProvider) &&
       _openedIn.session == TenantService.sessionGeneration &&
       ref.read(currentOrganizationFunctionProvider).hasRso &&
@@ -104,7 +111,7 @@ mixin NetworkSheetSave<W extends ConsumerStatefulWidget> on ConsumerState<W> {
       Navigator.pop(context, result(draft));
       return;
     }
-    if (!_canWriteNow) {
+    if (!canWriteNetworkNow) {
       setState(() => _saveError = null);
       return;
     }
@@ -130,14 +137,14 @@ mixin NetworkSheetSave<W extends ConsumerStatefulWidget> on ConsumerState<W> {
       };
       setState(() {
         _saving = false;
-        _saveError = _canWriteNow ? text : null;
+        _saveError = canWriteNetworkNow ? text : null;
       });
       return;
     }
     if (!mounted) return;
     final route = ModalRoute.of(context);
     if (route == null || !route.isActive) return;
-    final value = _canWriteNow ? result(saved) : null;
+    final value = canWriteNetworkNow ? result(saved) : null;
     if (route.isCurrent) {
       Navigator.pop(context, value);
     } else {

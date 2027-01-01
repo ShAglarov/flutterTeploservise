@@ -3246,16 +3246,6 @@ class MapScreenState extends ConsumerState<MapScreen>
     final canCreateIncident = ref.read(canCreateIncidentProvider);
     final edCtrl = ref.read(networkEditorProvider.notifier);
 
-    final mapDataNow = ref.read(mapDataProvider);
-    final adjacentSegs = mapDataNow.pipeSegments.where((s) {
-      if (s.isDeleted) return false;
-      final matchStart = s.startNodeLocalUuid == node.localUuid ||
-          (node.backendId != null && s.startNodeId == node.backendId);
-      final matchEnd = s.endNodeLocalUuid == node.localUuid ||
-          (node.backendId != null && s.endNodeId == node.backendId);
-      return matchStart || matchEnd;
-    }).toList();
-
     final result = await showModalBottomSheet<NetworkNodeSheetResult>(
       context: context,
       isScrollControlled: true,
@@ -3264,8 +3254,7 @@ class MapScreenState extends ConsumerState<MapScreen>
         node: node,
         onSave: edCtrl.saveNode,
         canWrite: canWrite,
-        adjacentSegments: adjacentSegs,
-        allNodes: mapDataNow.networkNodes,
+        followMap: true,
         onCreateIncidentHere: canCreateIncident
             ? () => _openCreateIncidentFromNode(node)
             : null,
