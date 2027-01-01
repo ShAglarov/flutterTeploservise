@@ -18,6 +18,7 @@ class QrInvoiceStatus extends ConsumerStatefulWidget {
     required this.debtKopecks,
     required this.onPaid,
     required this.reference,
+    this.awaitingReview = false,
     required this.onInvalidated,
     required this.onRejected,
   });
@@ -28,6 +29,8 @@ class QrInvoiceStatus extends ConsumerStatefulWidget {
   final int debtKopecks;
   final VoidCallback onPaid;
   final String reference;
+  /// The receipt already hides its QR while the bank transfer is reviewed.
+  final bool awaitingReview;
   final VoidCallback onInvalidated;
   final ValueChanged<String> onRejected;
 
@@ -119,22 +122,25 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
       _invoice = invoice;
       _error = null;
     });
+    // On the first transition to review the dialog must drop its payable
+    // code. Once hidden, keep checking just this reference for a decision.
+    if (invoice.status == InvoiceStatus.pending ||
+        (widget.awaitingReview && invoice.status == InvoiceStatus.review)) {
+      _timer = Timer(const Duration(seconds: 30), _load);
+      return;
+    }
+    _notified = true;
     if (invoice.status == InvoiceStatus.paid ||
         invoice.status == InvoiceStatus.partial) {
-      _notified = true;
       widget.onPaid();
-    } else if (invoice.status != InvoiceStatus.pending) {
-      // A superseded or disputed receipt must no longer expose the old QR.
-      _notified = true;
-      widget.onInvalidated();
     } else {
-      _timer = Timer(const Duration(seconds: 30), _load);
+      widget.onInvalidated();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final valid = ref.watch(qrPaymentsProvider) == _api && _api.canIssue;
+    final sameSession = ref.watch(qrPaymentsProvider) == _api;
     ref.listen(isOfflineProvider, (_, offline) {
       if (offline) {
         _pause();
@@ -143,11 +149,21 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
       }
     });
     final code = widget.reference;
-    if (!valid ||
+    if (!sameSession ||
         ref.watch(isOfflineProvider) ||
         !QrInvoice.referencePattern.hasMatch(code)) {
       return const SizedBox.shrink();
     }
+    // A read-only receipt retains its existing label without polling.
+    if (widget.awaitingReview &&
+        _error == null &&
+        (_invoice == null || _invoice!.status == InvoiceStatus.review)) {
+      return Padding(
+        padding: const EdgeInsets.all(6),
+        child: SelectableText('$code · Перевод на сверке'),
+      );
+    }
+    if (!_api.canIssue) return const SizedBox.shrink();
     final theme = Theme.of(context);
     final status =
         _error ??
