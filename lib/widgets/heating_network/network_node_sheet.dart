@@ -24,6 +24,7 @@ import '../../services/tenant_service.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/heating_network_styles.dart';
 import '../live_conflict_guard.dart';
+import 'network_sheet_save.dart';
 
 class NetworkNodeSheetResult {
   final NetworkNodeModel savedNode;
@@ -38,6 +39,7 @@ class NetworkNodeSheetResult {
 class NetworkNodeSheet extends ConsumerStatefulWidget {
   final NetworkNodeModel node;
   final bool canWrite;
+  final Future<NetworkNodeModel> Function(NetworkNodeModel)? onSave;
   final List<PipeSegmentModel> adjacentSegments;
   final List<NetworkNodeModel> allNodes;
   final VoidCallback? onDelete;
@@ -47,6 +49,7 @@ class NetworkNodeSheet extends ConsumerStatefulWidget {
     super.key,
     required this.node,
     required this.canWrite,
+    this.onSave,
     this.adjacentSegments = const [],
     this.allNodes = const [],
     this.onDelete,
@@ -58,7 +61,7 @@ class NetworkNodeSheet extends ConsumerStatefulWidget {
 }
 
 class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
-    with RealtimeScreenMixin<NetworkNodeSheet> {
+    with RealtimeScreenMixin<NetworkNodeSheet>, NetworkSheetSave<NetworkNodeSheet> {
   late NetworkNodeModel _source;
   int _photosRequest = 0;
   static const _uuid = Uuid();
@@ -849,19 +852,26 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
   void _submit({required bool continueFromHere}) {
     if (_conflictCtrl?.hasWarning == true) return;
     HapticFeedback.selectionClick();
-    Navigator.pop(
-      context,
-      NetworkNodeSheetResult(
-        savedNode: _buildResultModel(),
+    saveNetworkSheet(
+      draft: _buildResultModel(),
+      save: widget.onSave,
+      result: (saved) => NetworkNodeSheetResult(
+        savedNode: saved,
         continueFromHere: continueFromHere,
       ),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => networkSheet(
+    hasWriter: widget.onSave != null,
+    canWrite: widget.canWrite,
+    content: _content,
+  );
+
+  Widget _content(bool canWrite, Widget notice) {
     final theme = Theme.of(context);
-    final readOnly = !widget.canWrite;
+    final readOnly = !canWrite;
 
     return DraggableScrollableSheet(
       initialChildSize: 0.84,
@@ -911,7 +921,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                         ],
                       ),
                     ),
-                    if (widget.canWrite && widget.onDelete != null)
+                    if (canWrite && widget.onDelete != null)
                       IconButton(
                         tooltip: 'Удалить узел',
                         icon: const Icon(
@@ -1112,7 +1122,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                           'Запорная арматура (${_valves.length})',
                           style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
                         ),
-                        if (widget.canWrite)
+                        if (canWrite)
                           TextButton.icon(
                             onPressed: () => _showValveDialog(),
                             icon: const Icon(Icons.add_rounded, size: 17),
@@ -1143,7 +1153,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                           margin: const EdgeInsets.only(bottom: 8),
                           child: ListTile(
                             dense: true,
-                            onTap: widget.canWrite
+                            onTap: canWrite
                                 ? () => _showValveDialog(existing: v, editIndex: idx)
                                 : null,
                             leading: Icon(
@@ -1175,7 +1185,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                                 ),
                               ],
                             ),
-                            trailing: widget.canWrite
+                            trailing: canWrite
                                 ? Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
@@ -1301,7 +1311,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                                   style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
                                 ),
                               ),
-                              if (widget.canWrite)
+                              if (canWrite)
                                 TextButton.icon(
                                   key: const ValueKey('add_abris_btn'),
                                   onPressed: () => _showAbrisDialog(),
@@ -1326,7 +1336,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                                 margin: const EdgeInsets.only(bottom: 6),
                                 child: ListTile(
                                   dense: true,
-                                  onTap: widget.canWrite
+                                  onTap: canWrite
                                       ? () => _showAbrisDialog(existing: item, editIndex: idx)
                                       : null,
                                   leading: Icon(
@@ -1341,7 +1351,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                                   subtitle: item.note != null && item.note!.isNotEmpty
                                       ? Text(item.note!, style: const TextStyle(fontSize: 11.5))
                                       : null,
-                                  trailing: widget.canWrite
+                                  trailing: canWrite
                                       ? IconButton(
                                           icon: const Icon(Icons.close_rounded, size: 18),
                                           onPressed: () => setState(() => _abris.removeAt(idx)),
@@ -1413,7 +1423,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                             ),
                           ),
                           const SizedBox(height: 8),
-                          if (widget.canWrite)
+                          if (canWrite)
                             OutlinedButton.icon(
                               key: const ValueKey('upload_balance_act_btn'),
                               onPressed: _uploadingAct ? null : _pickAndUploadBalanceAct,
@@ -1468,7 +1478,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                                         icon: const Icon(Icons.open_in_new_rounded, size: 18),
                                         onPressed: () => _openDocumentUrl(doc),
                                       ),
-                                      if (widget.canWrite)
+                                      if (canWrite)
                                         IconButton(
                                           tooltip: 'Удалить акт',
                                           icon: const Icon(Icons.delete_outline_rounded, size: 18),
@@ -1496,7 +1506,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                             style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
                           ),
                         ),
-                        if (widget.canWrite)
+                        if (canWrite)
                           TextButton.icon(
                             onPressed: _uploadingPhoto ? null : _pickAndUploadPhoto,
                             icon: _uploadingPhoto
@@ -1546,7 +1556,8 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                 ),
               ),
 
-              if (widget.canWrite)
+              notice,
+              if (canWrite)
                 SafeArea(
                   top: false,
                   child: Padding(

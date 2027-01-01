@@ -3138,6 +3138,12 @@ class MapScreenState extends ConsumerState<MapScreen>
         backgroundColor: Colors.transparent,
         builder: (ctx) => PipeSegmentSheet(
           segment: seg,
+          onSave: (draft) => edCtrl.saveSegmentAndNodes(
+            segment: draft,
+            upsertNodes: upsertNodes,
+            clearDrawing: isNew,
+            pendingStartEdgeCut: pendingStartEdgeCut,
+          ),
           previousTemplate: edState.lastSavedTemplate,
           canWrite: canWrite,
           isNewSegment: isNew,
@@ -3181,16 +3187,10 @@ class MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    final saved = await edCtrl.saveSegmentAndNodes(
-      segment: result.savedSegment,
-      upsertNodes: upsertNodes,
-      clearDrawing: isNew,
-      pendingStartEdgeCut: pendingStartEdgeCut,
-    );
-    if (!mounted) return;
+    final saved = result.savedSegment;
     setState(() => _selectedSegmentUuid = null);
 
-    if (result.continueFromEnd) {
+    if (result.continueFromEnd && _canContinueNetwork()) {
       NetworkNodeModel? endNode = explicitEndNode;
       if (endNode == null) {
         final allNodes = ref.read(mapDataProvider).networkNodes;
@@ -3221,6 +3221,10 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
+  bool _canContinueNetwork() => _sameHouseSession &&
+      ref.read(currentOrganizationFunctionProvider).hasRso &&
+      ref.read(permissionStateProvider).allowsAction(PermissionKey.heatingNetworkWrite);
+
   Future<void> _openNodeSheet(NetworkNodeModel node) async {
     final canWrite = ref
         .read(permissionStateProvider)
@@ -3244,6 +3248,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       backgroundColor: Colors.transparent,
       builder: (ctx) => NetworkNodeSheet(
         node: node,
+        onSave: edCtrl.saveNode,
         canWrite: canWrite,
         adjacentSegments: adjacentSegs,
         allNodes: mapDataNow.networkNodes,
@@ -3272,8 +3277,8 @@ class MapScreenState extends ConsumerState<MapScreen>
     setState(() => _selectedNodeUuid = null);
     if (result == null) return;
 
-    final saved = await edCtrl.saveNode(result.savedNode);
-    if (result.continueFromHere && mounted) {
+    final saved = result.savedNode;
+    if (result.continueFromHere && _canContinueNetwork()) {
       _collapseSheet();
       if (!ref.read(networkEditorProvider).isActive) {
         edCtrl.enterEditor(initialAimMode: _defaultAimMode());

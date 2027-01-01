@@ -26,6 +26,7 @@ import '../../services/tenant_service.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/heating_network_styles.dart';
 import '../live_conflict_guard.dart';
+import 'network_sheet_save.dart';
 import 'network_editor_overlay.dart';
 
 class PipeSegmentSheetResult {
@@ -42,6 +43,7 @@ class PipeSegmentSheet extends ConsumerStatefulWidget {
   final PipeSegmentModel segment;
   final PipeSegmentModel? previousTemplate;
   final bool canWrite;
+  final Future<PipeSegmentModel> Function(PipeSegmentModel)? onSave;
   final bool isNewSegment;
   final int activeTemporaryRepairsCount;
   final List<PipeInspectionModel>? initialInspections;
@@ -56,6 +58,7 @@ class PipeSegmentSheet extends ConsumerStatefulWidget {
     required this.segment,
     this.previousTemplate,
     required this.canWrite,
+    this.onSave,
     this.isNewSegment = false,
     this.activeTemporaryRepairsCount = 0,
     this.initialInspections,
@@ -71,7 +74,7 @@ class PipeSegmentSheet extends ConsumerStatefulWidget {
 }
 
 class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
-    with RealtimeScreenMixin<PipeSegmentSheet> {
+    with RealtimeScreenMixin<PipeSegmentSheet>, NetworkSheetSave<PipeSegmentSheet> {
   late PipeSegmentModel _source;
   int _photosRequest = 0;
   int _inspectionsRequest = 0;
@@ -1168,24 +1171,31 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
       return;
     }
     HapticFeedback.selectionClick();
-    Navigator.pop(
-      context,
-      PipeSegmentSheetResult(
-        savedSegment: _buildResultModel(),
+    saveNetworkSheet(
+      draft: _buildResultModel(),
+      save: widget.onSave,
+      result: (saved) => PipeSegmentSheetResult(
+        savedSegment: saved,
         continueFromEnd: continueFromEnd,
       ),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => networkSheet(
+    hasWriter: widget.onSave != null,
+    canWrite: widget.canWrite,
+    content: _content,
+  );
+
+  Widget _content(bool canWrite, Widget notice) {
     final theme = Theme.of(context);
     final previewModel = _buildResultModel();
     final previewColor = resolveNormalPipeColor(previewModel, NetworkColorMode.material);
     final effLen = previewModel.effectiveLengthM;
     final singlePipeLen = previewModel.singlePipeLengthM;
     final age = previewModel.ageYears();
-    final readOnly = !widget.canWrite;
+    final readOnly = !canWrite;
     // У черновика уже стоит pending до первой записи в локальную очередь.
     // Статус участка не определяет доступность сети.
     final syncLabel = switch (_source.syncStatus) {
@@ -1561,7 +1571,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                     ],
 
                     // Инструменты геометрии существующего участка
-                    if (widget.canWrite && !widget.isNewSegment) ...[
+                    if (canWrite && !widget.isNewSegment) ...[
                       Wrap(
                         spacing: 8,
                         runSpacing: 6,
@@ -1601,7 +1611,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                     ],
 
                     // Переключатель «Заполнить как предыдущий участок» (ускорение рисования цепи!)
-                    if (widget.canWrite && widget.previousTemplate != null) ...[
+                    if (canWrite && widget.previousTemplate != null) ...[
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         dense: true,
@@ -1620,7 +1630,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                     ],
 
                     // Готовые типовые шаблоны труб РСО (заполнение в 1 нажатие без ручного перебора!)
-                    if (widget.canWrite) ...[
+                    if (canWrite) ...[
                       const _SectionTitle('Быстрый выбор типовой трубы (1 нажатие)'),
                       _HorizontalMouseScroll(
                         builder: (context, scrollController) => SingleChildScrollView(
@@ -2388,7 +2398,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                       ?.copyWith(fontWeight: FontWeight.w700),
                                 ),
                               ),
-                              if (widget.canWrite)
+                              if (canWrite)
                                 TextButton.icon(
                                   key: const ValueKey('add_crossing_btn'),
                                   onPressed: () => _showCrossingDialog(),
@@ -2430,10 +2440,10 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                   backgroundColor: accent.withValues(alpha: 0.13),
                                   side: BorderSide(color: accent.withValues(alpha: 0.5)),
                                   label: Text(label, style: const TextStyle(fontSize: 12)),
-                                  onPressed: widget.canWrite
+                                  onPressed: canWrite
                                       ? () => _showCrossingDialog(existing: item, editIndex: idx)
                                       : null,
-                                  onDeleted: widget.canWrite
+                                  onDeleted: canWrite
                                       ? () => setState(() => _crossings.removeAt(idx))
                                       : null,
                                 );
@@ -2640,7 +2650,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                   ? 'Фото шурфов и вскрытий'
                                   : 'Фото шурфов и вскрытий (${_photos.length})'),
                             ),
-                            if (widget.canWrite)
+                            if (canWrite)
                               TextButton.icon(
                                 onPressed: _uploadingPhoto ? null : _pickAndUploadPhoto,
                                 icon: _uploadingPhoto
@@ -2727,7 +2737,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                       ?.copyWith(fontWeight: FontWeight.w700),
                                 ),
                               ),
-                              if (widget.canWrite)
+                              if (canWrite)
                                 TextButton.icon(
                                   key: const ValueKey('add_inspection_btn'),
                                   onPressed: _savingInspection ? null : _showAddInspectionDialog,
@@ -2856,7 +2866,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                                           ),
                                         )
                                       : null,
-                                  trailing: widget.canWrite
+                                  trailing: canWrite
                                       ? IconButton(
                                           tooltip: 'Удалить проверку',
                                           icon: const Icon(Icons.close_rounded, size: 18),
@@ -2874,7 +2884,8 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
               ),
 
               // Нижняя панель кнопок: Сохранить + «+ Продолжить с другой трубой»
-              if (widget.canWrite)
+              notice,
+              if (canWrite)
                 SafeArea(
                   top: false,
                   child: Padding(
