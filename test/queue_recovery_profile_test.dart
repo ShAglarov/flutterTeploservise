@@ -623,6 +623,92 @@ void main() {
   for (final mode in [
     'разрешено',
     'отказ',
+    'отзыв после тайм-аута',
+    'другая сеть',
+    'второй тайм-аут',
+    'уже запущена',
+  ]) {
+    testWidgets('Долгая запись прав другого экрана · $mode', (t) async {
+      final cache = _HoldCache(q.dio);
+      await t.runAsync(() async {
+        q.container.dispose();
+        await q.openSession(permissions: cache);
+      });
+      q.network(false);
+      q.network(true);
+      final verifier = q.container.read(permissionStateProvider.notifier);
+      final already = mode == 'уже запущена';
+      final profile = already ? null : q.holdFirst(_profile);
+      var finished = false;
+      void recover() => q.reconnect().then((_) => finished = true);
+      if (!already) {
+        recover();
+        await _tick(t);
+        expect(
+          q.container.read(permissionCheckProvider),
+          PermissionCheck.confirmed,
+        );
+      }
+
+      // Сигнал WS начинает свежий запрос до завершения загрузки профиля.
+      final hold = cache.active = Completer<void>();
+      if (mode == 'отказ') {
+        q.server.on('GET', _permissions, (_) => const FakeReply(403));
+      }
+      final other = verifier.verifyAfterChange();
+      await _tick(t);
+      final joined = verifier.pendingVerification();
+      expect(joined, isNotNull);
+      if (already) recover();
+      profile?.complete();
+      await _tick(t);
+      expect(q.container.read(currentProfileConfirmedProvider), isTrue);
+      expect(
+        q.container.read(permissionCheckProvider),
+        PermissionCheck.checking,
+      );
+      final initialRequests = already ? 1 : 2;
+      expect(q.calls(_permissions), initialRequests);
+      await t.pump(const Duration(seconds: 45));
+      await _tick(t);
+      expect(verifier.pendingVerification(), same(joined));
+      expect(q.calls(_house), 0);
+      expect(q.calls(_payment), 0);
+
+      if (mode == 'отзыв после тайм-аута') {
+        q.server.on('GET', _permissions, (_) => const FakeReply(403));
+      }
+      if (mode == 'другая сеть') {
+        q.network(false);
+        q.network(true);
+      }
+      if (mode == 'второй тайм-аут') {
+        await t.pump(const Duration(seconds: 46));
+        await _tick(t);
+        expect(finished, isTrue);
+        expect(verifier.pendingVerification(), same(joined));
+      }
+      hold.complete();
+      await _tick(t);
+      expect(await other, mode != 'отказ' && mode != 'другая сеть');
+      expect(finished, isTrue);
+      final success = mode == 'разрешено' || already;
+      final retry = success || mode == 'отзыв после тайм-аута';
+      expect(q.calls(_permissions), initialRequests + (retry ? 1 : 0));
+      expect(q.calls(_profile), retry ? 2 : 1);
+      if (success) {
+        q.expectOnce();
+      } else {
+        expect(q.access.canSend, isFalse);
+        expect(q.calls(_house), 0);
+        expect(q.calls(_payment), 0);
+      }
+    });
+  }
+
+  for (final mode in [
+    'разрешено',
+    'отказ',
     'смена сети',
     'отзыв',
     'ожидание профиля',

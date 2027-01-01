@@ -23,6 +23,8 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
   final tenant = ref.watch(tenantSessionProvider);
   int? confirmedSession;
   Future<bool>? rightsCheck;
+  Future<bool>? joinedCheck;
+  int attempt = 0;
   bool Function()? waitingForProfile;
   bool savingRights = false;
 
@@ -44,9 +46,9 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
         final pending = ref
             .read(permissionStateProvider.notifier)
             .pendingVerification();
-        if (pending == null || !observed.add(pending) || !await pending) {
-          return false;
-        }
+        if (pending == null || !observed.add(pending)) return false;
+        joinedCheck = pending;
+        if (!await pending) return false;
         continue;
       }
       if (rights != PermissionCheck.confirmed) return false;
@@ -81,9 +83,28 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
     refresh: () async {
       final generation = session.generation;
       final gateGeneration = gate.generation;
-      final checking = ref
-          .read(permissionStateProvider.notifier)
-          .verifyFromServer();
+      final current = ++attempt;
+      final permissions = ref.read(permissionStateProvider.notifier);
+      final joined = joinedCheck;
+      // Другой экран ещё сохраняет принятые права. Не отменяем его
+      // проверку и не выдаём по ней допуск после тайм-аута. Ждём её
+      // в пределах единственного повтора, затем запрашиваем свежую пару.
+      if (savingRights &&
+          joined != null &&
+          identical(joined, permissions.pendingVerification())) {
+        savingRights = false;
+        if (!await joined ||
+            current != attempt ||
+            !ref.mounted ||
+            generation != session.generation ||
+            !gate.isGenerationCurrent(gateGeneration) ||
+            ref.read(permissionCheckProvider) != PermissionCheck.confirmed) {
+          return false;
+        }
+      }
+      final existing = permissions.pendingVerification();
+      final checking = permissions.verifyFromServer();
+      joinedCheck = identical(existing, checking) ? checking : null;
       savingRights = false;
       rightsCheck = checking;
       final profile = ref.refresh(currentUserProvider.future);
@@ -111,6 +132,7 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
     },
     waitingForProfile: () => waitingForProfile?.call() == true,
     onVerificationTimeout: () {
+      attempt++;
       final pending = rightsCheck;
       rightsCheck = null;
       if (ref.mounted && pending != null) {
@@ -120,8 +142,8 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
           'Проверка очереди: права=${rights.name}, ожидание профиля=$profilePending',
         );
         final permissions = ref.read(permissionStateProvider.notifier);
-        savingRights = permissions.savingAccepted(pending);
-        permissions.expireVerification(pending);
+        savingRights = permissions.savingAccepted(joinedCheck ?? pending);
+        if (joinedCheck == null) permissions.expireVerification(pending);
       }
     },
   );
