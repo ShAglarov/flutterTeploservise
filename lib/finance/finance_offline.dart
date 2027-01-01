@@ -607,6 +607,9 @@ class _LocalFinance extends FinanceSync {
       final code = e.response?.statusCode;
       if (code == 401 || (code == 403 && path == '/context')) {
         _deny();
+      } else if (!current() && _fallback(e)) {
+        // A superseded GET must not mark the new connection or its cache stale.
+        throw const FinanceReadInvalidated();
       } else if (current() && (code == 403 || code == 404)) {
         try {
           await vault.remove(key);
