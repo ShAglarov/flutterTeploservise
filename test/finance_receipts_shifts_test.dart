@@ -1054,6 +1054,144 @@ void main() {
     });
   }
 
+  for (final next in [
+    'свободна',
+    'занята',
+    'отзыв до ответа',
+    'отзыв',
+    'другая организация',
+    'отказ сервера',
+  ]) {
+    testWidgets('Закрытие видно до конца повторного чтения · $next', (t) async {
+      final api = _Api();
+      final sync = bind(api);
+      await _show(t, api, width: 951);
+      await _tap(t, 'Касса № 2 · № 13');
+      await _tap(t, 'Закрыть смену');
+      await t.enterText(find.byKey(const ValueKey('counted')), '3500');
+      await t.pumpAndSettle();
+      await t.tap(find.byType(FilledButton));
+      await t.pumpAndSettle();
+      await _tap(t, 'Подтвердить');
+      expect(find.textContaining('· Закрыта'), findsOneWidget);
+
+      // Возврат требует ответа сервера. Сигнал в полёте ставит в очередь
+      // ещё одно чтение, которое может завершиться существенно позже.
+      final first = Completer<void>();
+      final second = Completer<void>();
+      var reads = 0;
+      api.beforeList = () async {
+        if (++reads == 1) return first.future;
+        await second.future;
+        if (next == 'отказ сервера') {
+          final request = RequestOptions(path: '/receipts/shifts');
+          throw DioException.badResponse(
+            statusCode: 403,
+            requestOptions: request,
+            response: Response(requestOptions: request, statusCode: 403),
+          );
+        }
+      };
+      await t.pageBack();
+      await t.pumpAndSettle();
+      sync.changed();
+      await t.pump();
+      expect(reads, 1);
+      if (next == 'отзыв до ответа') sync.revoke();
+      first.complete();
+      await t.pumpAndSettle();
+      if (next == 'отзыв до ответа') {
+        expect(reads, 1);
+        expect(find.text('Касса № 2 · № 13'), findsNothing);
+        expect(find.text('Открыть смену'), findsNothing);
+        expect(api.writes.single.$1, '/receipts/shifts/13/close');
+        return;
+      }
+      expect(reads, 2);
+      expect(find.text('Открыта'), findsNothing);
+      expect(find.text('Закрыта'), findsOneWidget);
+      expect(find.text('Открыть смену'), findsNothing);
+      expect(find.text('Ваша смена'), findsNothing);
+
+      expect(find.text('Проверяем доступность касс…'), findsOneWidget);
+      api.secondShift = api.shift;
+      api.shift = {..._openShift, 'id': 14};
+      if (next == 'отзыв') {
+        sync.revoke();
+        await t.pumpAndSettle();
+        expect(find.text('Закрыта'), findsNothing);
+      } else if (next == 'другая организация') {
+        await _show(t, _Api(shift: null));
+      } else if (next == 'свободна') {
+        api.shift = null;
+      }
+      second.complete();
+      await t.pumpAndSettle();
+      expect(find.text('Проверяем доступность касс…'), findsNothing);
+      expect(
+        find.text('Касса № 2 · № 14'),
+        next == 'занята' ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Открыть смену'),
+        next == 'свободна' || next == 'другая организация'
+            ? findsOneWidget
+            : findsNothing,
+      );
+      if (next == 'отзыв') {
+        expect(
+          find.text('Доступ изменился. Откройте раздел заново.'),
+          findsOneWidget,
+        );
+      }
+      if (next == 'отказ сервера') {
+        expect(
+          find.text('Недостаточно прав для этой операции.'),
+          findsOneWidget,
+        );
+      }
+      if (next != 'занята' && next != 'свободна') {
+        expect(find.text('Касса № 2 · № 13'), findsNothing);
+      }
+      expect(reads, 2);
+      expect(api.writes.single.$1, '/receipts/shifts/13/close');
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final occupied in [false, true]) {
+    testWidgets('Проверка открытия ждёт актуальный ответ · занята $occupied', (
+      t,
+    ) async {
+      final api = _Api(shift: null);
+      final sync = bind(api);
+      await _show(t, api);
+      await _tap(t, 'Касса № 2');
+      await _tap(t, 'Открыть смену');
+      final first = Completer<void>();
+      final second = Completer<void>();
+      var reads = 0;
+      api.beforeList = () => ++reads == 1 ? first.future : second.future;
+      await _tap(t, 'Подтвердить');
+      sync.changed();
+      await t.pump();
+      first.complete();
+      await t.pumpAndSettle();
+      expect(api.writes, isEmpty);
+      expect(reads, 2);
+      if (occupied) api.shift = {..._openShift, 'id': 14};
+      second.complete();
+      await t.pumpAndSettle();
+      if (occupied) {
+        expect(api.writes, isEmpty);
+        expect(find.text('Касса № 2 · № 14'), findsOneWidget);
+      } else {
+        expect(api.writes.single.$1, '/receipts/shifts');
+        expect(find.text('Смена № 13'), findsOneWidget);
+      }
+    });
+  }
+
   testWidgets(
     'Сохранённый список и поздний ответ не заменяют выбранную смену',
     (t) async {
