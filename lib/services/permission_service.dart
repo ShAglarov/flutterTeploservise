@@ -293,6 +293,9 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     return request;
   }
 
+  /// Присоединиться к текущему запросу без нового GET или отмены чужой проверки.
+  Future<bool>? pendingVerification() => _inFlightLoad;
+
   /// Тайм-аут очереди завершает только ожидаемую ею проверку. После
   /// смены сеанса, сети или отказа 403 уже может идти другая проверка.
   void expireVerification(Future<bool> pending) {

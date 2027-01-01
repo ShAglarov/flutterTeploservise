@@ -262,6 +262,58 @@ void main() {
   });
   tearDown(() => q.dispose());
 
+  for (final deny in [false, true]) {
+    testWidgets(
+      'При возврате сети профиль догоняет новую проверку прав, отказ=$deny',
+      (t) async {
+        q.network(false);
+        q.worker.start(syncImmediately: false);
+        q.sender.start(syncImmediately: false);
+        await _tick(t);
+        final profile = q.holdFirst(_profile);
+        q.network(true);
+        var finished = false;
+        q.reconnect().then((_) => finished = true);
+        await _tick(t);
+        expect(
+          q.container.read(permissionCheckProvider),
+          PermissionCheck.confirmed,
+        );
+        if (deny) {
+          q.server.on('GET', _permissions, (_) => const FakeReply(403));
+        }
+        final rights = q.holdFirst(_permissions);
+        final verifying = q.container
+            .read(permissionStateProvider.notifier)
+            .verifyFromServer();
+        await _tick(t);
+        profile.complete();
+        await _tick(t);
+        expect(q.calls(_house), 0);
+        expect(q.calls(_payment), 0);
+        rights.complete();
+        await _tick(t);
+        expect(await verifying, !deny);
+        expect(finished, isTrue);
+        expect(q.access.canSend, !deny);
+        if (!deny) {
+          q.expectOnce();
+        } else {
+          expect(q.calls(_house), 0);
+          expect(q.calls(_payment), 0);
+          expect(
+            q.container.read(permissionStateProvider).permissions,
+            isEmpty,
+          );
+        }
+        expect(q.calls(_permissions), 2);
+        expect(q.calls(_profile), 1);
+        q.worker.stop();
+        q.sender.stop();
+      },
+    );
+  }
+
   for (final delayed in [_profile, _permissions]) {
     testWidgets(
       'Сеть вернулась до обработки $delayed: дом и платёж уходят один раз',
