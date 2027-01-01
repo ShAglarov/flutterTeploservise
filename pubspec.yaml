@@ -2,7 +2,7 @@ name: teploservice_flutter
 description: "Pulse помогает сотрудникам ЖКХ вести обращения, координировать работы и отслеживать состояние домов на карте."
 publish_to: 'none'
 
-version: 5.1.168+5001168
+version: 5.1.169+5001169
 
 environment:
   sdk: ^3.11.0
@@ -117,7 +117,7 @@ msix_config:
   publisher_display_name: "Shamil Aglarov"
   identity_name: "8B480D1D.Pulse"
   publisher: "CN=C8ED80F6-9BE8-4B30-8563-A23FC0412C86"
-  msix_version: "5.1.168.0"
+  msix_version: "5.1.169.0"
   logo_path: "assets/icon/app_icon.png"
   capabilities: "internetClient, microphone" # Windows App SDK push activation is registered by tool/windows_msix.py.
   store: true
