@@ -21,6 +21,7 @@ import '../../services/receipt_pdf_generator.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/detailed_receipt.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
@@ -1851,6 +1852,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
+    final detailedA4 = _activeStyle == ReceiptDisplayStyle.detailed &&
+        !_prefs.receiptLayout.isThermal && MediaQuery.sizeOf(context).width >= 680;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2103,7 +2106,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             children: [
               Expanded(
                 child: Text(
-                  _activeStyle.subtitle,
+                  detailedA4
+                      ? 'Услуги, периоды оплаты, аванс и реквизиты. Шрифт увеличен.'
+                      : _activeStyle.subtitle,
                   style: TextStyle(
                     fontSize: 11,
                     color: Theme.of(context).colorScheme.onSurface.withAlpha(155),
@@ -2181,6 +2186,17 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               ),
           ],
         ),
+
+        if (detailedA4)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              'Для крупной печати выберите «${ReceiptPrintLayout.a4Full.label}», '
+              'для двух длинных чеков — «${ReceiptPrintLayout.a4TwoCopiesFull.label}». '
+              'В окне печати укажите масштаб 100 %.',
+              style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          ),
 
         // ── Интерактивный селектор сектора на листе А4 ──
         if (_prefs.receiptLayout.maxSectors > 1) ...[
@@ -2476,7 +2492,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       ReceiptDisplayStyle.kkt54 =>
         _miniKkt54Card(d, compact: compact, badge: badge),
       ReceiptDisplayStyle.detailed =>
-        _miniDetailedCard(d, compact: compact, badge: badge),
+        _prefs.receiptLayout.isThermal
+            ? _miniDetailedCard(d, compact: compact, badge: badge)
+            : _a4DetailedCard(d, compact: compact, badge: badge),
     };
   }
 
@@ -2485,16 +2503,17 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     ReceiptDataModel d, {
     required bool compact,
     bool numbered = false,
+    double? paperFontSize,
   }) {
     final svcs = d.visibleServices;
     if (svcs.isEmpty) return const SizedBox.shrink();
 
     final hasRecalc = svcs.any((s) => s.recalc.abs() >= 0.005) ||
         d.totalRecalc.abs() >= 0.005;
-    final tableFs = compact
+    final tableFs = paperFontSize ?? (compact
         ? (hasRecalc ? 4.8 : 5.2)
-        : (hasRecalc ? 6.6 : 7.2);
-    final padH = compact ? 2.0 : 3.5;
+        : (hasRecalc ? 6.6 : 7.2));
+    final padH = compact ? (paperFontSize == null ? 2.0 : 1.5) : 3.5;
     final padV = compact ? 1.3 : 2.2;
 
     final sumStart = svcs.fold<double>(0.0, (a, s) => a + s.debtStart);
@@ -2513,8 +2532,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
         text,
         textAlign: align,
         softWrap: !fitSingleLine,
-        maxLines: fitSingleLine ? 1 : 2,
-        overflow: fitSingleLine ? TextOverflow.visible : TextOverflow.ellipsis,
+        maxLines: fitSingleLine ? 1 : (paperFontSize == null ? 2 : null),
+        overflow: fitSingleLine || paperFontSize != null ? TextOverflow.visible : TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: tableFs,
           fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
@@ -2553,7 +2572,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       child: Table(
         key: const Key('preview_services_table'),
         border: TableBorder.all(color: const Color(0xFF64748B), width: 0.9),
-        columnWidths: colWidths,
+        columnWidths: paperFontSize == null ? colWidths : const {0: FlexColumnWidth(DetailedReceipt.serviceColumnWeight)},
         defaultVerticalAlignment: TableCellVerticalAlignment.middle,
         children: [
           TableRow(
@@ -2561,7 +2580,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             children: [
               if (numbered) cell('№', bold: true, align: TextAlign.center, fitSingleLine: true),
               cell(numbered ? 'Вид услуги' : 'Услуга', bold: true, fitSingleLine: true),
-              cell('Долг на начало', bold: true, align: TextAlign.right, fitSingleLine: true),
+              cell('Долг на начало', bold: true, align: TextAlign.right, fitSingleLine: paperFontSize == null),
               cell('Начислено', bold: true, align: TextAlign.right, fitSingleLine: true),
               if (hasRecalc) cell('Перерасчёт', bold: true, align: TextAlign.right, fitSingleLine: true),
               cell('Оплачено', bold: true, align: TextAlign.right, fitSingleLine: true),
@@ -2609,6 +2628,268 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               cell(formatMoneyNumberForUi(sumPaid), bold: true, align: TextAlign.right, fitSingleLine: true),
               cell(formatMoneyNumberForUi(sumEnd), bold: true, align: TextAlign.right, fitSingleLine: true),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _a4Service(ReceiptServiceLine line, {required double fs, required bool hasRecalc}) {
+    Widget pair(String label, double value, {bool signed = false, bool bold = false}) {
+      return Padding(
+        padding: EdgeInsets.symmetric(vertical: fs * 0.08),
+        child: Row(
+          children: [
+            Text(
+              label,
+              style: TextStyle(fontSize: fs, fontWeight: bold ? FontWeight.w700 : null),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Text(
+                  formatRubForUi(value, showSign: signed),
+                  style: TextStyle(fontSize: fs + 1, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      key: const Key('preview_services_table'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          line.label,
+          style: TextStyle(fontSize: fs + 1, fontWeight: FontWeight.w800),
+        ),
+        pair('Долг на начало', line.debtStart),
+        pair('Начислено', line.charged),
+        if (hasRecalc) pair('Перерасчёт', line.recalc, signed: true),
+        pair('Оплачено', line.paid),
+        pair(line.debtEnd <= -0.005 ? 'Итого (аванс)' : 'Итого', line.debtEnd, bold: true),
+      ],
+    );
+  }
+
+  Widget _a4DetailedCard(ReceiptDataModel d, {required bool compact, String? badge}) {
+    final full = _prefs.receiptLayout == ReceiptPrintLayout.a4Full;
+    // Размеры в пунктах PDF. Вписываем весь чек в свой сектор, чтобы зум
+    // работал для листа целиком и длинный чек не требовал второй прокрутки.
+    final width = compact ? 272.0 : (full ? 539.0 : 550.0);
+    final detail = DetailedReceipt(d);
+    final services = detail.services;
+    final fs = full ? DetailedReceipt.fullPageFont : DetailedReceipt.sectorFont;
+    final hasDebt = d.totalDebt >= 0.005;
+    final paid = d.totalPaid >= 0.005;
+    final cashier = detail.cashier;
+    final paidServices = services.where((s) => s.paid >= 0.005);
+    final charges = paidServices.fold<double>(0, (sum, s) => sum + s.charged);
+    final period = detail.period;
+    final bankLine = detail.bankLine;
+    final caption = TextStyle(fontSize: fs - 1, color: const Color(0xFF475569));
+    final heading = TextStyle(fontSize: fs + 1, fontWeight: FontWeight.w800);
+    final total = paid
+        ? 'ИТОГО ОПЛАЧЕНО: ${formatRubForUi(d.totalPaid)}'
+        : hasDebt
+        ? 'ИТОГО К ОПЛАТЕ: ${formatRubForUi(d.totalDebt)}'
+        : 'ЗАДОЛЖЕННОСТИ НЕТ (0,00\u00A0₽)';
+
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                d.org['name']?.isNotEmpty == true ? d.org['name']! : 'Управляющая организация',
+                style: heading,
+              ),
+            ),
+            if (badge != null) ...[
+              const SizedBox(width: 6),
+              Text(
+                badge == 'Абоненту' ? 'ЭКЗЕМПЛЯР АБОНЕНТА' : 'ЭКЗЕМПЛЯР КАССИРА',
+                style: caption.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ],
+          ],
+        ),
+        if ((d.org['inn'] ?? '').isNotEmpty)
+          Text(
+            'ИНН ${d.org['inn']}'
+            '${(d.org['kpp'] ?? '').isNotEmpty ? ' / КПП ${d.org['kpp']}' : ''}'
+            '${(d.org['phone'] ?? '').isNotEmpty ? ' · Тел: ${d.org['phone']}' : ''}',
+            style: caption,
+          ),
+        Text(
+          '${paid ? 'ЧЕК ОБ ОПЛАТЕ' : 'КВИТАНЦИЯ'} ${d.receiptNumber} '
+          'от ${formatDateRu(d.paymentDate ?? d.periodDate)}',
+          style: caption,
+        ),
+        if (d.isOfflineReceipt)
+          Text(
+            d.offlineStamp,
+            style: const TextStyle(fontWeight: FontWeight.w800, color: Colors.deepOrange),
+          ),
+        Container(
+          margin: const EdgeInsets.symmetric(vertical: 3),
+          padding: const EdgeInsets.all(4),
+          color: const Color(0xFFF5F7FA),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Л/С: ${d.accountNumber ?? '—'} · ${d.fio ?? '—'}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              if ((d.address ?? '').isNotEmpty) Text('Адрес: ${d.address}', style: caption),
+              if (period.isNotEmpty) Text(period, style: caption),
+            ],
+          ),
+        ),
+        for (final service in services) ...[
+          if (service.summary.isNotEmpty) Text('${service.label} · ${service.summary}', style: caption),
+          if (service.readings.isNotEmpty) Text(service.readings, style: caption),
+        ],
+        if (detail.single)
+          _a4Service(services.single, fs: fs, hasRecalc: detail.hasRecalc)
+        else if (services.isNotEmpty)
+          _miniServicesTable(d, compact: compact, paperFontSize: detail.tableFont(fs, compact: compact)),
+        Container(
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+          color: hasDebt && !paid ? const Color(0xFFFEF2F2) : const Color(0xFFF5F7FA),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  total,
+                  key: const Key('preview_a4_total'),
+                  style: TextStyle(
+                    fontSize: fs + 5,
+                    fontWeight: FontWeight.w800,
+                    color: hasDebt && !paid ? Colors.red.shade900 : const Color(0xFF14171F),
+                  ),
+                ),
+              ),
+              if (!hasDebt)
+                Text(
+                  paid ? 'ОПЛАЧЕНО · ДОЛГА НЕТ' : 'ДОЛГА НЕТ',
+                  style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF1E6F4E)),
+                ),
+            ],
+          ),
+        ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (d.targetedPayment && paidServices.isNotEmpty)
+                    Text(
+                      'По услуге: ${paidServices.map((s) => s.label).join(', ')}'
+                      '${charges >= 0.005 ? ' (${formatRubForUi(charges)}/мес)' : ''}',
+                      style: caption,
+                    ),
+                  _miniPeriodAndDebtSection(d, fs: fs, compact: compact, showMonthRows: true, paper: true),
+                  if (d.penaltiesTotal >= 0.005)
+                    Text('Неустойки/пени (справочно): ${formatRubForUi(d.penaltiesTotal)}', style: caption),
+                ],
+              ),
+            ),
+            if (hasDebt) ...[
+              const SizedBox(width: 5),
+              // В BankQrImage размер уже включает белое поле вокруг кода.
+              _a4PaymentQr(d, size: compact ? 76 : (full ? 128 : 84), caption: caption),
+            ],
+          ],
+        ),
+        if (d.effectiveInfoQrs.isNotEmpty)
+          _buildInfoQrsStrip(
+            d,
+            qrSize: full ? 60 : fs * 4,
+            fs: fs - 1.5,
+            showHeading: full,
+            wrapLabels: true,
+          ),
+        if (!compact)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Кассир: _________________ / ${cashier.isEmpty ? '____________' : cashier} /',
+                    style: caption,
+                  ),
+                ),
+                Text('М.П.', style: caption),
+              ],
+            ),
+          ),
+        if (bankLine.isNotEmpty) Text(bankLine, style: caption),
+      ],
+    );
+
+    return Container(
+      key: const Key('preview_style_detailed'),
+      margin: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        border: Border.all(color: const Color(0xFF94A3B8), width: 0.7),
+        borderRadius: BorderRadius.circular(3),
+      ),
+      child: SizedBox.expand(
+        child: MediaQuery.withNoTextScaling(
+          child: FittedBox(
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              width: width,
+              child: DefaultTextStyle(
+                style: TextStyle(
+                  fontFamily: 'Roboto',
+                  fontSize: fs,
+                  color: const Color(0xFF14171F),
+                  height: 1.15,
+                ),
+                child: Padding(padding: EdgeInsets.all(compact ? 5 : (full ? 12 : 8)), child: body),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _a4PaymentQr(ReceiptDataModel d, {required double size, required TextStyle caption}) {
+    final text = (d.qrString ?? '').trim();
+    if (text.isEmpty && (d.qrBytesBase64 ?? '').isEmpty) {
+      return SizedBox(
+        width: size,
+        child: Text(d.qrError ?? 'QR недоступен', style: caption),
+      );
+    }
+    return SizedBox(
+      width: size + 8,
+      child: Column(
+        children: [
+          BankQrImage.receipt(text: text, base64Bytes: d.qrBytesBase64, size: size),
+          Text(
+            '${d.totalPaid >= 0.005 ? 'Остаток' : 'К оплате'}: ${formatRubForUi(d.totalDebt)}',
+            style: caption.copyWith(fontWeight: FontWeight.w700),
+            textAlign: TextAlign.center,
           ),
         ],
       ),
@@ -2786,6 +3067,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     required double qrSize,
     required double fs,
     bool showHeading = false,
+    bool wrapLabels = false,
     Key? widgetKey,
   }) {
     final items = d.effectiveInfoQrs
@@ -2846,8 +3128,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                       const SizedBox(height: 2),
                       Text(
                         item.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        maxLines: wrapLabels ? null : 2,
+                        overflow: wrapLabels ? TextOverflow.visible : TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: fs,
@@ -3598,35 +3880,42 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     required double fs,
     required bool compact,
     required bool showMonthRows,
+    bool paper = false,
   }) {
     final ppd = d.effectivePaymentPeriodDisplay;
     final items = ppd?.items ?? const <PaymentPeriodDisplayItem>[];
-    final useTwoCols = items.length > (compact ? 8 : 11);
+    final monthLimit = _prefs.receiptLayout == ReceiptPrintLayout.a4Full ? 12 : (compact ? 5 : 7);
+    final useTwoCols = items.length > (paper ? monthLimit : (compact ? 8 : 11));
     final rowFs = useTwoCols ? (fs - 0.9) : (fs - 0.6);
+    final overflow = paper ? TextOverflow.visible : TextOverflow.ellipsis;
 
-    Widget buildMonthRow(PaymentPeriodDisplayItem m) => Row(
-          children: [
+    Widget buildMonthRow(PaymentPeriodDisplayItem m) {
+      final amount = Text(
+        formatRubForUi(m.amount),
+        style: TextStyle(fontSize: rowFs, fontWeight: FontWeight.w700),
+      );
+      return Row(
+        children: [
+          Expanded(
+            flex: paper ? 3 : 1,
+            child: Text(
+              '${m.displayLabel}${m.isAdvance ? ' (авансом)' : ''}',
+              maxLines: paper ? null : 1,
+              overflow: overflow,
+              style: TextStyle(fontSize: rowFs, color: m.isAdvance ? Colors.teal.shade800 : Colors.black87),
+            ),
+          ),
+          const SizedBox(width: 3),
+          if (paper)
             Expanded(
-              child: Text(
-                '${m.displayLabel}${m.isAdvance ? ' (авансом)' : ''}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: rowFs,
-                  color: m.isAdvance ? Colors.teal.shade800 : Colors.black87,
-                ),
-              ),
-            ),
-            const SizedBox(width: 3),
-            Text(
-              formatRubForUi(m.amount),
-              style: TextStyle(
-                fontSize: rowFs,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
-        );
+              flex: 2,
+              child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight, child: amount),
+            )
+          else
+            amount,
+        ],
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3642,8 +3931,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               ),
               child: Text(
                 'Период: ${ppd.header}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+                maxLines: paper ? null : 2,
+                overflow: overflow,
                 style: TextStyle(
                   fontSize: fs - 0.5,
                   fontWeight: FontWeight.w700,
@@ -3684,12 +3973,20 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               style: TextStyle(fontSize: fs - 0.6, color: Colors.black54),
             ),
           if (ppd.hasOverpayment)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
+            Container(
+              margin: const EdgeInsets.only(top: 2),
+              padding: paper ? const EdgeInsets.symmetric(horizontal: 4, vertical: 2) : null,
+              decoration: paper
+                  ? BoxDecoration(
+                      color: const Color(0xFFEDF8F3),
+                      border: Border.all(color: const Color(0xFF1E6F4E), width: 0.5),
+                      borderRadius: BorderRadius.circular(2),
+                    )
+                  : null,
               child: Text(
                 ppd.overpaymentText!,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+                maxLines: paper ? null : 2,
+                overflow: overflow,
                 style: TextStyle(
                   fontSize: fs - 0.4,
                   fontWeight: FontWeight.w700,
@@ -3698,19 +3995,23 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               ),
             ),
         ],
+        if (paper && ppd == null)
+          for (final line in d.paymentPeriodLines) Text('${line['label']} ${line['value']}'.trim()),
+        if (paper)
+          for (final line in d.recalcLines) Text('${line['label']} ${line['value']}'.trim()),
         if (d.totalDebt >= 0.005 && d.debtBreakdown.isNotEmpty) ...[
           for (final b in d.debtBreakdown)
             Text(
               'Долг (${b.displayLabel}): ${formatRubForUi(b.amount)}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              maxLines: paper ? null : 1,
+              overflow: overflow,
               style: TextStyle(fontSize: fs - 0.5, color: Colors.red.shade900),
             ),
         ] else if (d.totalDebt >= 0.005 && d.debtPeriodLabel.isNotEmpty)
           Text(
             'Задолженность: ${d.debtPeriodLabel}',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+            maxLines: paper ? null : 2,
+            overflow: overflow,
             style: TextStyle(fontSize: fs - 0.5, color: Colors.red.shade900),
           ),
         if (d.balanceAfterPayment != null &&
@@ -3718,8 +4019,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             (d.totalDebt >= 0.005 || d.advanceBreakdown == null))
           Text(
             d.balanceAfterPayment!.label,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+            maxLines: paper ? null : 2,
+            overflow: overflow,
             style: TextStyle(
               fontSize: fs - 0.5,
               fontWeight: FontWeight.w700,

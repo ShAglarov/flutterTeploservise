@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 // pdf встраивает два подмножества Roboto. Один код может означать разные
 // символы в обычном и жирном начертаниях, поэтому сверяем шрифт каждой строки.
-String readReceiptPdfText(List<int> bytes) {
+String readReceiptPdfText(List<int> bytes, {double minFontSize = 0}) {
   final pdf = latin1.decode(bytes);
   expect(pdf, startsWith('%PDF'));
   final objects = {
@@ -45,14 +45,17 @@ String readReceiptPdfText(List<int> bytes) {
   }
   final result = StringBuffer();
   for (final page in streams.values.where((s) => s.contains(']TJ'))) {
-    final parts = RegExp(r'/(\w+)\s+[\d.]+\s+Tf|<([a-fA-F0-9]+)>');
+    final parts = RegExp(r'/(\w+)\s+([\d.]+)\s+Tf|<([a-fA-F0-9]+)>');
     var font = <String, String>{};
+    var fontSize = 0.0;
     for (final m in parts.allMatches(page)) {
       if (m.group(1) != null) {
         font = fonts[m.group(1)]!;
+        fontSize = double.parse(m.group(2)!);
         continue;
       }
-      final run = m.group(2)!.toLowerCase();
+      if (fontSize < minFontSize) continue;
+      final run = m.group(3)!.toLowerCase();
       for (var i = 0; i + 4 <= run.length; i += 4) {
         result.write(font[run.substring(i, i + 4)] ?? '');
       }
