@@ -44,7 +44,9 @@ import 'package:teploservice_flutter/services/installer_downloads.dart';
 import 'package:teploservice_flutter/services/mobile_push_service.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/queue_authorization.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
+import 'package:teploservice_flutter/services/realtime_transport.dart';
 import 'package:teploservice_flutter/services/saved_credentials_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/server_manager.dart';
@@ -56,6 +58,19 @@ import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/widgets/operator_shortcuts.dart';
 
 class _Sync extends Fake implements SyncService, DataSyncService {
+  int applied = 0;
+  @override
+  Future<void> applyCommittedScopes(
+    Set<String> scopes, {
+    required bool recovery,
+    Map<String, Set<String>> entityIds = const {},
+    int? actionHead,
+    bool gisAppealImport = false,
+    bool Function()? liveSession,
+  }) async {
+    applied++;
+  }
+
   @override
   Future<void> start() async {}
   @override
@@ -74,6 +89,26 @@ class _Push extends Fake implements MobilePushService {
   void cancel() {}
 }
 
+class _Replay extends RealtimeTransport {
+  _Replay() : super(() => 17);
+  final connected = Completer<void>();
+  late ApplyChanges apply;
+  @override
+  void bind(ApplyChanges apply, {PriorityRefresh? onPriority}) {
+    this.apply = apply;
+  }
+}
+
+class _Recovery extends Fake implements QueueAuthorization {
+  final release = Completer<bool>();
+  bool started = false;
+  @override
+  Future<bool> authorizeRecovery() {
+    started = true;
+    return release.future;
+  }
+}
+
 class _Socket extends Fake implements RealtimeService {
   final force = StreamController<String>.broadcast(sync: true);
   @override
@@ -86,9 +121,11 @@ class _Socket extends Fake implements RealtimeService {
   @override
   Stream<void> get onReconnect => const Stream.empty();
   @override
-  Never? get transport => null;
+  _Replay? transport;
   @override
-  Future<void> connect() async {}
+  Future<void> connect() async {
+    await transport?.connected.future;
+  }
   @override
   void disconnect() {}
 }
@@ -102,6 +139,14 @@ class _Storage extends Fake implements SecureStorageService {
 }
 
 class _Rights extends PermissionStateNotifier {
+  final response = Completer<bool>();
+  int verifications = 0;
+  @override
+  Future<bool> verifyAfterChange() {
+    verifications++;
+    return response.future;
+  }
+
   @override
   PermissionSnapshot build() => const PermissionSnapshot(isLoaded: true);
   Completer<void>? loaded;
@@ -203,9 +248,15 @@ class _Fixture {
   final rights = _Rights();
   final theme = _Theme();
   final owner = _Owner();
+  final sync = _Sync();
   late final ProviderContainer scope;
   late final NavigatorState initial;
-  Future<void> start(WidgetTester t, {bool routes = false, bool offline = true}) async {
+  Future<void> start(
+    WidgetTester t, {
+    bool routes = false,
+    bool offline = true,
+    _Recovery? recovery,
+  }) async {
     SharedPreferences.setMockInitialValues({});
     t.view.physicalSize = const Size(1240, 1000);
     t.view.devicePixelRatio = 1;
@@ -249,7 +300,6 @@ class _Fixture {
         },
       ),
     );
-    final sync = _Sync();
     addTearDown(socket.force.close);
     addTearDown(push.opens.close);
     addTearDown(dio.close);
@@ -278,6 +328,7 @@ class _Fixture {
         ),
         themeControllerProvider.overrideWith(() => theme),
         syncWorkerProvider.overrideWithValue(_Worker()),
+        if (recovery != null) queueAuthorizationProvider.overrideWithValue(recovery),
         outboxSyncServiceProvider.overrideWithValue(_Outbox()),
         outboxSummaryProvider.overrideWith(
           (_) => Stream.value(const OutboxSummary()),
@@ -360,6 +411,50 @@ class _Fixture {
 }
 
 void main() {
+  for (final (change, allowed, draining) in [
+    ('system', true, true),
+    ('user_permission', false, true),
+    ('user_permission', true, false),
+  ]) {
+    testWidgets('Профиль при $change · права=$allowed, восстановление=$draining', (t) async {
+      final f = _Fixture();
+      final replay = _Replay();
+      f.socket.transport = replay;
+      final recovery = _Recovery();
+      await f.start(t, routes: true, offline: false, recovery: recovery);
+      expect(recovery.started, isTrue);
+      if (!draining) {
+        recovery.release.complete(false);
+        await t.pumpAndSettle();
+      }
+      final initial = f.scope.read(currentUserProvider.future);
+      final result = replay.apply(
+        {change},
+        recovery: true,
+        entityIds: const {},
+        actionHead: null,
+      );
+      final checked = expectLater(result, allowed ? completes : throwsStateError);
+      await t.pumpAndSettle();
+      final whileChecking = f.scope.read(currentUserProvider.future);
+      expect(f.sync.applied, 0);
+      f.rights.response.complete(allowed);
+      await t.pumpAndSettle();
+      await checked;
+      if (draining) recovery.release.complete(false);
+      await t.pumpAndSettle();
+      final after = f.scope.read(currentUserProvider.future);
+      // Не запускать начальную загрузку карты после проверки очередей.
+      await t.pumpWidget(const SizedBox.shrink());
+      replay.connected.complete();
+      await t.pump();
+      expect(f.rights.verifications, 1);
+      expect(f.sync.applied, allowed ? 1 : 0);
+      expect(whileChecking, draining ? isNot(same(initial)) : same(initial));
+      expect(after, draining ? same(whileChecking) : isNot(same(initial)));
+    });
+  }
+
   testWidgets('С правом создания дома без сети карта объясняет, что нужна связь', (t) async {
     final f = _Fixture();
     await f.start(t, routes: true);

@@ -964,10 +964,17 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         if (!currentSession() || !ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) {
           throw StateError('Session paused');
         }
-        if (scopes.contains('user_permission') || scopes.contains('system')) {
-          final ok = await ref.read(requestPriorityProvider).runLive(
+        final accessChanged = scopes.contains('user_permission') || scopes.contains('system');
+        final parallel = accessChanged && _draining != null && _drainGeneration == gate.generation;
+        if (accessChanged) {
+          final rights = ref.read(requestPriorityProvider).runLive(
             ref.read(permissionStateProvider.notifier).verifyAfterChange,
           );
+          // При восстановлении оба чтения делят общий срок очереди.
+          // Профиль можно грузить сразу. Для применения изменений всё
+          // так же нужны актуальные права, для отправки — обе проверки.
+          if (parallel) ref.invalidate(currentUserProvider);
+          final ok = await rights;
           if (!currentSession() || !ok) {
             throw StateError('Current permissions could not be confirmed');
           }
@@ -975,7 +982,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         if (!currentSession() || !ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) {
           throw StateError('Session paused');
         }
-        if (scopes.any(const {'user', 'user_permission', 'system', 'organization'}.contains)) {
+        if (!parallel && (accessChanged || scopes.contains('user') || scopes.contains('organization'))) {
           ref.invalidate(currentUserProvider);
         }
         await ref.read(dataSyncServiceProvider).applyCommittedScopes(
