@@ -815,7 +815,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         final ops = _operationsPage?.operations ?? const <CashierOperationItem>[];
         for (final op in ops) {
           if (op.operationType == 'payment' && !op.isUndone && !op.isPendingLocal) {
-            latestPayTx = op.txGroupId;
+            latestPayTx = op.receiptGroupId;
             latestPayOpId = op.id;
             break;
           }

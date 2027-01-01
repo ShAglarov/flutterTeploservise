@@ -399,6 +399,13 @@ class CashierOperationItem {
     this.hasReceiptScan = false,
   });
 
+  // В ответе receipt-data для старых чеков без серверной группы
+  // возвращается клиентский номер. ID операции передаётся вместе с ним.
+  String? get receiptGroupId {
+    if (txGroupId?.isNotEmpty == true) return txGroupId;
+    return clientTxId?.isNotEmpty == true ? clientTxId : null;
+  }
+
   factory CashierOperationItem.fromJson(Map<String, dynamic> j) {
     final recId =
         j['reconcile_item_id'] != null ? _toInt(j['reconcile_item_id']) : null;
