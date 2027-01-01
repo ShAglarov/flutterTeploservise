@@ -59,6 +59,7 @@ class _BankStub implements HttpClientAdapter {
   late final dio = Dio()..httpClientAdapter = this;
   Map<String, dynamic>? latest;
   int amount = 150001;
+  bool disconnected = false;
   bool matched = false;
   bool canMatch = true;
   int? failure;
@@ -123,7 +124,7 @@ class _BankStub implements HttpClientAdapter {
       ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(dio),
-          isOfflineProvider.overrideWithValue(offline),
+          isOfflineProvider.overrideWith((_) => offline || disconnected),
           permissionStateProvider.overrideWith(() => _Grants(review)),
         ],
         child: MaterialApp(home: screen),
@@ -582,6 +583,108 @@ void main() {
     );
     final utf = payload.replaceFirst('ST00011', 'ST00012');
     expect(BankQrImage.receipt(text: utf, size: 180).bytes, utf8.encode(utf));
+  });
+
+  testWidgets('Новый поиск счёта после обрыва не ждёт прежний ответ', (
+    t,
+  ) async {
+    final bank = _BankStub();
+    addTearDown(bank.dio.close);
+    await _lookup(t, bank);
+    final scope = ProviderScope.containerOf(
+      t.element(find.byType(MaterialApp)),
+      listen: false,
+    );
+    final old = Completer<void>();
+    final fresh = Completer<void>();
+    var reads = 0;
+    bank.dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) async {
+          if (response.requestOptions.path.endsWith(refCode)) {
+            await (++reads == 1 ? old : fresh).future;
+          }
+          handler.next(response);
+        },
+      ),
+    );
+    final lookup = find.widgetWithText(OutlinedButton, 'Найти счёт');
+    await t.ensureVisible(lookup);
+    await t.pumpAndSettle();
+    await t.tap(lookup);
+    await t.pump(const Duration(milliseconds: 100));
+    expect(reads, 1);
+    bank.disconnected = true;
+    scope.invalidate(isOfflineProvider);
+    await t.pump();
+    bank.disconnected = false;
+    scope.invalidate(isOfflineProvider);
+    await t.pumpAndSettle();
+    expect(reads, 1);
+    expect(t.widget<OutlinedButton>(lookup).onPressed, isNotNull);
+    bank.latest = invoice()..['personal_account'] = 'updated';
+    await t.ensureVisible(lookup);
+    await t.pumpAndSettle();
+    await t.tap(lookup);
+    await t.pump(const Duration(milliseconds: 100));
+    expect(reads, 2);
+    old.complete();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(t.widget<OutlinedButton>(lookup).onPressed, isNull);
+    expect(find.text('ЛС 0077-1'), findsNothing);
+    fresh.complete();
+    await t.pumpAndSettle();
+    expect(find.text('ЛС updated'), findsOneWidget);
+    expect(bank.calls.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('Обрыв во время привязки не повторяет POST', (t) async {
+    final bank = _BankStub()..matchFailure = 504;
+    addTearDown(bank.dio.close);
+    await _lookup(t, bank);
+    final scope = ProviderScope.containerOf(
+      t.element(find.byType(MaterialApp)),
+      listen: false,
+    );
+    await t.drag(find.byType(ListView), const Offset(0, -400));
+    await t.pumpAndSettle();
+    await t.enterText(
+      find.byKey(const Key('qr-reason')),
+      'Сверены реквизиты платежа',
+    );
+    await t.pumpAndSettle();
+    await tap(t, find.byType(CheckboxListTile));
+    final delayed = Completer<void>();
+    bank.dio.interceptors.add(
+      InterceptorsWrapper(
+        onError: (error, handler) async {
+          if (error.requestOptions.method == 'POST') await delayed.future;
+          handler.next(error);
+        },
+      ),
+    );
+    final submit = find.byKey(const Key('qr-match'));
+    await t.ensureVisible(submit);
+    await t.pumpAndSettle();
+    await t.tap(submit);
+    await t.pump(const Duration(milliseconds: 100));
+    int writes() => bank.calls.where((o) => o.method == 'POST').length;
+    expect(writes(), 1);
+    bank.disconnected = true;
+    scope.invalidate(isOfflineProvider);
+    await t.pump();
+    bank.disconnected = false;
+    scope.invalidate(isOfflineProvider);
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(submit, findsNothing);
+    final lookup = find.widgetWithText(OutlinedButton, 'Найти счёт');
+    expect(t.widget<OutlinedButton>(lookup).onPressed, isNull);
+    delayed.complete();
+    await t.pumpAndSettle();
+    expect(find.textContaining('проверьте результат сверки'), findsOneWidget);
+    expect(t.widget<OutlinedButton>(lookup).onPressed, isNull);
+    expect(writes(), 1);
   });
 
   testWidgets('Even a one-kopeck mismatch blocks posting', (tester) async {

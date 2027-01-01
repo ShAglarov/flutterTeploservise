@@ -87,6 +87,7 @@ class _Bank {
   int session = 1;
   int? denial;
   Completer<void>? hold;
+  final delayedReads = <String, Completer<int>>{};
   late FinanceApi api;
 
   int count(String path) => requests.where((r) => r.path == path).length;
@@ -200,12 +201,18 @@ class _Bank {
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (r, h) async {
+          final delay = delayedReads.remove(r.path);
           final result = await _response(r);
-          if (r.path == _reviews && denial != null) {
+          final status = delay != null
+              ? await delay.future
+              : r.path == _reviews
+              ? denial
+              : null;
+          if (status != null && status != 200) {
             h.reject(
               DioException(
                 requestOptions: r,
-                response: Response(requestOptions: r, statusCode: denial),
+                response: Response(requestOptions: r, statusCode: status),
                 type: DioExceptionType.badResponse,
               ),
             );
@@ -358,6 +365,85 @@ Future<void> _waitForReviewRequest(WidgetTester t, _Bank bank) async {
 }
 
 void main() {
+  for (final path in [_reviews, _decisions, _options]) {
+    for (final oldFirst in [true, false]) {
+      for (final status in [200, 403]) {
+        testWidgets(
+          'QR. Свежий GET $path не ждёт старый ($status, старый первым $oldFirst)',
+          (t) async {
+            final bank = _Bank();
+            final scope = await bank.show(t, const QrReviewScreen());
+            if (path == _decisions) await _history(t, bank);
+            if (path == _options) {
+              await _tap(t, find.byKey(_row));
+              await _tap(t, find.text('Частичный зачёт'));
+              await _tap(t, find.text('Управление домами'));
+              await _tap(t, find.byKey(_field));
+              await t.enterText(find.byKey(_field), _reason);
+              await t.pumpAndSettle();
+              await _tap(t, find.byType(CheckboxListTile));
+            }
+            final baseline = bank.count(path);
+            final stale = bank.delayedReads[path] = Completer<int>();
+            bank.signal();
+            Future<void> waitRead(int count) async {
+              for (var i = 0; i < 10 && bank.count(path) < count; i++) {
+                await t.pump(const Duration(milliseconds: 16));
+              }
+              expect(bank.count(path), count);
+            }
+
+            await waitRead(baseline + 1);
+            bank.offline = true;
+            scope.invalidate(isOfflineProvider);
+            await t.pump();
+            expect(find.byKey(_row), findsNothing);
+            bank.hasTransfer = false;
+            bank.edited = true;
+            final fresh = bank.delayedReads[path] = Completer<int>();
+            bank.offline = false;
+            scope.invalidate(isOfflineProvider);
+            await waitRead(baseline + 2);
+
+            final refresh = find.widgetWithIcon(IconButton, Icons.refresh);
+            if (oldFirst) {
+              stale.complete(status);
+              await t.pump();
+              await t.pump(const Duration(milliseconds: 50));
+              expect(t.widget<IconButton>(refresh).onPressed, isNull);
+              expect(find.byKey(_row), findsNothing);
+            }
+            fresh.complete(200);
+            await t.pumpAndSettle();
+            if (!oldFirst) {
+              stale.complete(status);
+              await t.pumpAndSettle();
+            }
+            expect(t.widget<IconButton>(refresh).onPressed, isNotNull);
+            expect(bank.count(path), baseline + 2);
+            expect(
+              find.textContaining('Доступ к платежам закрыт'),
+              findsNothing,
+            );
+            expect(bank.requests.every((r) => r.method == 'GET'), isTrue);
+            if (path == _reviews) {
+              expect(find.text('Ожидают сверки: 0'), findsOneWidget);
+            } else if (path == _decisions) {
+              expect(bank.history, [0, 50, 50, 50]);
+              expect(find.text('Страница 50 · ответ 4'), findsOneWidget);
+            } else {
+              expect(
+                t.widget<TextField>(find.byKey(_field)).controller!.text,
+                _reason,
+              );
+              expect(find.text('Подтвердить · Частичный зачёт'), findsNothing);
+            }
+          },
+        );
+      }
+    }
+  }
+
   testWidgets(
     'QR без сети: открытые касса, ПД, ЛС и банк после восстановления',
     (t) async {
