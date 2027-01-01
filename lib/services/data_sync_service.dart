@@ -68,6 +68,8 @@ final dataSyncServiceProvider = Provider<DataSyncService>((ref) {
 class _SyncOrder {
   Future<void> _incidents = Future.value();
   Future<void> _other = Future.value();
+  int _pending = 0;
+  bool get idle => _pending == 0;
 
   static const _independent = {
     'account', 'account_phone', 'payment_document', 'xls_payment_detail',
@@ -83,8 +85,12 @@ class _SyncOrder {
         : independent
             ? _other
             : Future.wait([_incidents, _other]).then<void>((_) {});
+    _pending++;
     final result = previous.then((_) => body());
-    final done = result.then<void>((_) {}, onError: (Object _) {});
+    void release(Object? _) {
+      _pending--;
+    }
+    final done = result.then<void>(release, onError: release);
     if (!independent) _incidents = done;
     if (!incidentOnly) _other = done;
     return result;
@@ -1163,9 +1169,28 @@ class DataSyncService {
       _ref.exists(isOfflineProvider) && !_ref.read(isOfflineProvider) &&
       _ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
 
+  // A small live graph update must claim its turn before the first Drift
+  // eviction, not after that eviction has queued behind a full account dump.
+  // Mixed pages can themselves require a bootstrap; keep those independent.
+  bool _onlyNetwork(Set<String> scopes) =>
+      scopes.any(networkScopes.contains) &&
+      scopes.every((scope) => scope == 'action_log' || networkScopes.contains(scope));
+
   /// Read current values from the authenticated API while a previous page
   /// is blocked. No mutation, replay marker, financial calculation or ACK.
   Future<void> refreshPriority(
+    Set<String> scopes,
+    Map<String, Set<String>> ids,
+    bool Function() current,
+  ) {
+    Future<void> refresh() => _refreshPriority(scopes, ids, current);
+    if (_ref.mounted && _onlyNetwork(scopes)) {
+      return _ref.read(requestPriorityProvider).runLive(refresh);
+    }
+    return refresh();
+  }
+
+  Future<void> _refreshPriority(
     Set<String> scopes,
     Map<String, Set<String>> ids,
     bool Function() current,
@@ -1279,7 +1304,7 @@ class DataSyncService {
         if (hints.isNotEmpty) refreshPriority(hints, entityIds, valid).ignore();
       });
     }
-    return _serialize(() async {
+    Future<void> apply() => _serialize(() async {
       if (!recovery) stopHint();
       final generation = _generation;
       final selected = scopes.map((s) => s.toLowerCase()).toSet();
@@ -1322,6 +1347,14 @@ class DataSyncService {
         bus.publish(event, includeRemoteReaders: !readAhead);
       }
     }, scopes: scopes).whenComplete(stopHint);
+    // Never hold the bootstrap lane while waiting for an earlier replay or
+    // the initial map. The delayed read hint above handles a busy lane.
+    if (liveSession != null && !recovery && _onlyNetwork(scopes) &&
+        _processingQueue.idle && _syncRepo.openingMap == null &&
+        !_unverifiedChange && _ref.mounted && liveSession()) {
+      return _ref.read(requestPriorityProvider).runLive(apply);
+    }
+    return apply();
   }
 
   RealtimeDomainEvent _committedEvent(String scope, Map<String, Set<String>> entityIds) {

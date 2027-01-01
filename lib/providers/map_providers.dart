@@ -20,6 +20,7 @@ import '../services/location_service.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_scopes.dart';
+import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/directory_search.dart';
 import '../utils/app_logger.dart';
@@ -28,6 +29,19 @@ import 'connectivity_provider.dart';
 import 'house_directory_providers.dart';
 
 part 'map_providers.g.dart';
+
+// A network reader may have no access to the house directory. Keep both
+// readiness signals together so one reconnect starts only one missing load.
+final _mapRecoveryProvider = Provider.autoDispose((ref) {
+  final houses = ref.watch(canFetchHousesProvider);
+  final network = ref.watch(permissionStateProvider.select(
+    (rights) => rights.hasPermission(PermissionKey.heatingNetworkRead),
+  ));
+  final online = !ref.watch(isOfflineProvider) &&
+      (!ref.exists(serverReachabilityProvider) ||
+          ref.watch(serverReachabilityProvider) != ServerReachability.reconnecting);
+  return (houses: houses && online, network: network && online);
+});
 
 class MapDataState {
   final List<BoilerHouseResponse> boilerHouses;
@@ -414,11 +428,20 @@ class MapData extends _$MapData {
     // Сеть и права новой учётной записи могут появиться после открытия карты.
     // Догружаем пропущенные данные, не сбрасывая уже показанные инциденты.
     if (identity.user != null) {
-      ref.listen(canFetchHousesProvider, (_, ready) async {
+      ref.listen(_mapRecoveryProvider, (previous, ready) async {
         checkIncidentHouses(state.incidents);
-        if (!ready) return;
+        if (!ready.houses && !ready.network) return;
+        // An installed empty graph may have missed its very first pipe
+        // offline. Do not reuse the short-lived empty GET on reconnection.
+        if (previous?.network == false && ready.network && _fetching == null &&
+            state.pipeSegments.isEmpty && syncRepo.hasInstalledSnapshot('heating_network')) {
+          syncRepo.forgetSnapshot('heating_network');
+        }
         await _fetching;
-        if (owner.mounted && !syncRepo.hasInstalledSnapshot('saved_location')) {
+        if (!owner.mounted) return;
+        final current = owner.read(_mapRecoveryProvider);
+        if ((current.houses && !syncRepo.hasInstalledSnapshot('saved_location')) ||
+            (current.network && !syncRepo.hasInstalledSnapshot('heating_network'))) {
           await _fetchInitialData(missingOnly: true);
         }
       });
