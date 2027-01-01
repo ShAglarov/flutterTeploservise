@@ -31,6 +31,7 @@ import '../services/offline_cache_store.dart';
 import '../services/tenant_service.dart';
 
 part 'management_company_queue.dart';
+part 'network_queue.dart';
 
 final syncRepositoryProvider = Provider<SyncRepository>((ref) {
   final db = ref.watch(databaseProvider);
@@ -2097,6 +2098,7 @@ class SyncRepository {
       for (final task in await _networkTasks()) {
         if (task.syncStatus != 'pending') continue;
         final payload = decodePayload(task);
+        if (_hasNetworkRequest(payload)) continue;
         var dirty = false;
         for (final field in changed.keys) {
           final key = field == 'nodes' ? 'node_versions' : 'segment_versions';
@@ -4172,13 +4174,7 @@ class SyncRepository {
     return rows.map(_mapPipeSegmentDb).toList();
   }
 
-  Future<
-      ({
-        List<NetworkNodeModel> pendingNodes,
-        List<PipeSegmentModel> pendingSegments,
-        List<String> deletedNodeUuids,
-        List<String> deletedSegmentUuids,
-      })> getPendingHeatingNetworkChanges() async {
+  Future<PendingNetworkGraph> getPendingHeatingNetworkChanges() async {
     final nodeRows = await (_db.select(_db.networkNodes)
           ..where((t) => t.syncStatus.equals('pending')))
         .get();
@@ -4399,7 +4395,9 @@ class SyncRepository {
     PipeSegmentModel? expectedSegment,
     NetworkNodeModel? expectedNode,
   }) async {
+    final session = TenantService.sessionGeneration;
     return _db.transaction(() async {
+      checkNetworkSession(session);
       final nowIso = DateTime.now().toUtc().toIso8601String();
       bool sameVersion(String? current, String? expected) {
         if (current == expected) return true;
@@ -4424,11 +4422,27 @@ class SyncRepository {
         }
       }
       final tasks = await _networkTasks();
-      final sending = tasks.any((t) => t.syncStatus == 'syncing');
+      PendingChangeDb? existingTask;
+      var capturing = false;
+      final sentNodes = <String>{};
+      final sentSegments = <String>{};
       final nodeVersions = <String, String>{};
       final segmentVersions = <String, String>{};
       for (final task in tasks) {
         final saved = decodePayload(task);
+        if (saved.containsKey(_networkOwner) &&
+            saved[_networkOwner] != TenantService.currentOrganizationId) {
+          throw NetworkQueueSessionChanged();
+        }
+        // Сохраняем удаление ещё не привязанного объекта только тогда,
+        // когда его создание могло дойти до сервера.
+        if (saved[_networkRequest] case final Map request) {
+          sentNodes.addAll((request['nodes'] as Map).keys.cast<String>());
+          sentSegments.addAll((request['segments'] as Map).keys.cast<String>());
+        } else if (saved[_networkAccepted] != true) {
+          if (task.syncStatus == 'syncing') capturing = true;
+          if (task.syncStatus == 'pending') existingTask ??= task;
+        }
         nodeVersions.addAll(networkVersions(saved, 'node_versions'));
         segmentVersions.addAll(networkVersions(saved, 'segment_versions'));
       }
@@ -4507,7 +4521,7 @@ class SyncRepository {
               ..where((t) => t.localUuid.equals(segUuid)))
             .getSingleOrNull();
         if (existing == null) continue;
-        if (existing.backendId == null && !sending) {
+        if (existing.backendId == null && !capturing && !sentSegments.contains(segUuid)) {
           // Ещё не отправлен на сервер — удаляем локально без следа
           await (_db.delete(_db.pipeSegments)..where((t) => t.localUuid.equals(segUuid))).go();
         } else {
@@ -4526,7 +4540,7 @@ class SyncRepository {
               ..where((t) => t.localUuid.equals(nodeUuid)))
             .getSingleOrNull();
         if (existing == null) continue;
-        if (existing.backendId == null && !sending) {
+        if (existing.backendId == null && !capturing && !sentNodes.contains(nodeUuid)) {
           await (_db.delete(_db.networkNodes)..where((t) => t.localUuid.equals(nodeUuid))).go();
         } else {
           await (_db.update(_db.networkNodes)..where((t) => t.localUuid.equals(nodeUuid))).write(
@@ -4539,15 +4553,15 @@ class SyncRepository {
         }
       }
 
-      // Коалесинг очереди: достаточно одной актуальной pending-задачи heating_network_batch
-      final existingTask = tasks.where((t) => t.syncStatus == 'pending').firstOrNull;
       final payload = {
+        _networkOwner: TenantService.currentOrganizationId,
         'batch_marker': nowIso,
         'node_versions': nodeVersions,
         'segment_versions': segmentVersions,
         idempotencyField: const Uuid().v4(),
       };
-      if (existingTask == null) {
+      final openTask = existingTask;
+      if (openTask == null) {
         await enqueueChange(
           entityType: 'heating_network_batch',
           entityId: 0,
@@ -4556,11 +4570,12 @@ class SyncRepository {
           priority: 2,
         );
       } else {
-        await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(existingTask.id)))
+        await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(openTask.id)))
             .write(PendingChangesCompanion(payload: Value(encodePayload(payload))));
       }
       // Отзыв во время batch откатывает и геометрию, и задание очереди.
       ensureWriteAllowed?.call();
+      checkNetworkSession(session);
       return nowIso;
     });
   }
@@ -4871,6 +4886,7 @@ class SyncRepository {
         for (final task in await _networkTasks()) {
           if (task.syncStatus != 'pending') continue;
           final payload = decodePayload(task);
+          if (_hasNetworkRequest(payload)) continue;
           final nodes = networkVersions(payload, 'node_versions');
           final segments = networkVersions(payload, 'segment_versions');
           for (final n in result.nodes) {

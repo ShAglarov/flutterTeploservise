@@ -380,7 +380,13 @@ class SyncWorker {
       if (change.entityType == 'account' && await _cacheStore.accountScope() == null) {
         return _Outcome.deferred;
       }
-      if (change.entityType != 'heating_network_batch') {
+      PendingNetworkGraph? network;
+      if (change.entityType == 'heating_network_batch') {
+        final batch = await _repository.claimNetworkBatch(change.id, attemptAt);
+        if (batch == null) return _Outcome.deferred;
+        network = batch.graph;
+        change = batch.change;
+      } else {
         final locked = await _repository.claimPending(change.id, attemptAt);
         if (locked == null) return _Outcome.deferred;
         change = locked;
@@ -439,7 +445,7 @@ class SyncWorker {
         case 'account':
           return await _processAccountChange(change, payload);
         case 'heating_network_batch':
-          await _processHeatingNetworkBatch(change);
+          await _processHeatingNetworkBatch(network);
           break;
         case 'equipment_batch':
           await _processEquipmentBatch();
@@ -460,7 +466,7 @@ class SyncWorker {
       await _repository.updatePendingStatus(change.id, 'pending');
       return _Outcome.deferred;
     } catch (e) {
-      if (deliveryPaused(e) ||
+      if (e is NetworkQueueSessionChanged || deliveryPaused(e) ||
           (e is DioException && e.type == DioExceptionType.cancel && !_canSend)) {
         await _repository.updatePendingStatus(change.id, 'pending');
         return _Outcome.deferred;
@@ -1165,26 +1171,11 @@ class SyncWorker {
 
   /// Атомарная пакетная выгрузка всех pending узлов, участков и удалений теплосети
   /// (Nodes -> Segments -> Soft-delete), затем догрузка ожидающих фото шурфов/ТК.
-  Future<void> _processHeatingNetworkBatch(PendingChangeDb change) async {
+  Future<void> _processHeatingNetworkBatch(PendingNetworkGraph? pending) async {
     final service = _heatingNetworkService;
     if (service == null) throw const _DependencyNotReady();
 
-    // Freeze the list and its coalesced idempotency key atomically. Mutations
-    // made during the request are assigned a new queue item.
-    final pending = await _repository.transaction(() async {
-      final fresh = await _repository.getPendingChangeById(change.id);
-      if (fresh == null) throw const _DependencyNotReady();
-      final payload = SyncRepository.decodePayload(fresh);
-      _idemKey = payload[SyncRepository.idempotencyField] as String? ?? _idemKey;
-      await _repository.updatePendingStatus(change.id, 'syncing');
-      return _repository.getPendingHeatingNetworkChanges();
-    });
-    final hasGraphChanges = pending.pendingNodes.isNotEmpty ||
-        pending.pendingSegments.isNotEmpty ||
-        pending.deletedNodeUuids.isNotEmpty ||
-        pending.deletedSegmentUuids.isNotEmpty;
-
-    if (hasGraphChanges) {
+    if (pending != null) {
       await service.batchSync(
         nodes: pending.pendingNodes,
         segments: pending.pendingSegments,

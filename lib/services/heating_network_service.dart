@@ -15,6 +15,7 @@ import '../utils/offline_write.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
 import 'offline_cache_interceptor.dart';
+import 'tenant_service.dart';
 
 final heatingNetworkServiceProvider = Provider<HeatingNetworkService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -150,21 +151,21 @@ class HeatingNetworkService {
   // Восстанавливаем только подтверждённые сервером связи этого участка.
   static NetworkBatchSyncResult _batchResult(
     Map<String, dynamic> data,
-    List<PipeSegmentModel> sent,
+    List<dynamic> sent,
   ) {
-    final byUuid = {for (final segment in sent) segment.localUuid: segment};
+    final byUuid = {for (final segment in sent.whereType<Map>()) segment['local_uuid']: segment};
     if (data['segments'] case final List rows) {
       data['segments'] = rows.whereType<Map>().map((row) {
         final source = byUuid[row['local_uuid']];
         if (source == null) return row;
         return {
           ...row,
-          if (row['start_node_local_uuid'] == null && source.startNodeId != null &&
-              row['start_node_id'] == source.startNodeId)
-            'start_node_local_uuid': source.startNodeLocalUuid,
-          if (row['end_node_local_uuid'] == null && source.endNodeId != null &&
-              row['end_node_id'] == source.endNodeId)
-            'end_node_local_uuid': source.endNodeLocalUuid,
+          if (row['start_node_local_uuid'] == null && source['start_node_id'] != null &&
+              row['start_node_id'] == source['start_node_id'])
+            'start_node_local_uuid': source['start_node_local_uuid'],
+          if (row['end_node_local_uuid'] == null && source['end_node_id'] != null &&
+              row['end_node_id'] == source['end_node_id'])
+            'end_node_local_uuid': source['end_node_local_uuid'],
         };
       }).toList();
     }
@@ -180,14 +181,12 @@ class HeatingNetworkService {
     List<String> deletedSegmentUuids = const [],
     String? idempotencyKey,
   }) async {
+    final session = TenantService.sessionGeneration;
     final devId = await _getDeviceId();
-    final opts = _buildWriteOptions(idempotencyKey: idempotencyKey, deviceId: devId);
-
     final snapshotVersion = _syncRepository.snapshotVersion('heating_network');
     final versions = await _syncRepository.networkBatchVersions(idempotencyKey);
-    final resp = await _dio.post(
-      '/heating-network/batch-sync',
-      data: {
+    final candidate = NetworkBatchCommand(
+      {
         'nodes': [for (final node in nodes) {
           ...node.toBatchJson(),
           'if_unmodified_since': ?versions.nodes[node.localUuid],
@@ -202,22 +201,45 @@ class HeatingNetworkService {
         'deleted_segment_versions': {for (final id in deletedSegmentUuids) id: ?versions.segments[id]},
         if (devId != null && devId.isNotEmpty) 'device_id': devId,
       },
-      options: opts,
+      {for (final node in nodes) node.localUuid: node.updatedAt},
+      {for (final seg in segments) seg.localUuid: seg.updatedAt},
     );
-    final result = _batchResult(Map<String, dynamic>.from(resp.data as Map), segments);
+    _syncRepository.checkNetworkSession(session);
+    final command = isOfflineReplay
+        ? await _syncRepository.freezeNetworkRequest(idempotencyKey, candidate)
+        : candidate;
+    _syncRepository.checkNetworkSession(session);
+    final resp = await _dio.post(
+      '/heating-network/batch-sync',
+      data: command.body,
+      options: _buildWriteOptions(
+        idempotencyKey: idempotencyKey,
+        deviceId: command.body['device_id'] as String?,
+      ),
+    );
+    _syncRepository.checkNetworkSession(session);
+    final result = _batchResult(
+      Map<String, dynamic>.from(resp.data as Map),
+      command.body['segments'] as List,
+    );
     final replayed = const ['x-idempotent-replayed', 'idempotent-replayed'].any(
       (key) => resp.headers[key]?.any((value) => value.trim().toLowerCase() == 'true') == true,
     );
     final changed = _syncRepository.snapshotVersion('heating_network') != snapshotVersion;
     _invalidateSnapshotAndCache();
 
-    Future<void> acknowledge() => _syncRepository.reconcileBatchSyncResult(
-      result,
-      sentNodes: {for (final node in nodes) node.localUuid: node.updatedAt},
-      sentSegments: {for (final seg in segments) seg.localUuid: seg.updatedAt},
-      deletedNodeUuids: deletedNodeUuids,
-      deletedSegmentUuids: deletedSegmentUuids,
-    );
+    Future<void> acknowledge() async {
+      _syncRepository.checkNetworkSession(session);
+      await _syncRepository.reconcileBatchSyncResult(
+        result,
+        sentNodes: command.sentNodes,
+        sentSegments: command.sentSegments,
+        deletedNodeUuids: (command.body['deleted_node_uuids'] as List).cast<String>(),
+        deletedSegmentUuids: (command.body['deleted_segment_uuids'] as List).cast<String>(),
+      );
+      if (isOfflineReplay) await _syncRepository.acceptNetworkRequest(idempotencyKey);
+      _syncRepository.checkNetworkSession(session);
+    }
 
     if (replayed || changed) {
       // Повтор возвращает исходный ответ. За время отправки другая сессия
@@ -227,6 +249,7 @@ class HeatingNetworkService {
       await SnapshotLoader<_NetworkSnapshot>(_syncRepository, 'heating_network').run(
         fetch: (checkCurrent) async {
           try {
+            _syncRepository.checkNetworkSession(session);
             return await _fetchFullNetworkImpl(checkCurrent);
           } on DioException catch (error) {
             // Отказ GET не означает удаление объекта (404) или конфликт POST.
@@ -242,8 +265,11 @@ class HeatingNetworkService {
             snapshot.segments,
             reconcileMissing: true,
           );
+          _syncRepository.checkNetworkSession(session);
         },
       );
+    } else if (isOfflineReplay) {
+      await _syncRepository.transaction(acknowledge);
     } else {
       await acknowledge();
     }
