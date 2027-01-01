@@ -176,11 +176,18 @@ class BoilerHouseService {
     return result;
   }
 
-  Future<void> deleteBoilerHouse(int id, {String? idempotencyKey}) async {
+  Future<void> deleteBoilerHouse(
+    int id, {
+    String? idempotencyKey,
+    String? ifUnmodifiedSince,
+  }) async {
     try {
       await _dio.delete(
         '/boiler-houses/$id',
-        options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+        options: offlineWriteOptions(
+          idempotencyKey: idempotencyKey,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
       );
     } on DioException catch (e) {
       if (e.response?.statusCode != 404) rethrow;

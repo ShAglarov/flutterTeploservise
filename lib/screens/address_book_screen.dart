@@ -1,3 +1,4 @@
+import '../utils/offline_write.dart' show mapDeletionConflict;
 import '../management_registry/map_registry.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -333,6 +334,9 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         backgroundColor: AppTheme.green(context),
       ));
     } catch (e) {
+      if (_canDelete && mapDeletionConflict(e)) {
+        await _refreshDirectory(silent: true, preserveWindow: true);
+      }
       if (_sameSession) _showError(e);
     }
   }

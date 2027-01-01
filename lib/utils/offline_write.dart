@@ -93,6 +93,13 @@ String? deletionVersion(Object? raw) {
 String? deletionVersionOf(Map<String, dynamic> row) =>
     deletionVersion(row['updated_at'] ?? row['created_at']);
 
+/// Только конфликт версии. 409 из-за зависимостей имеет отдельный сценарий.
+bool mapDeletionConflict(Object error) {
+  if (error is! DioException || error.response?.statusCode != 409) return false;
+  final data = error.response?.data;
+  return data is Map && data['code'] == 'conflict';
+}
+
 // The legacy worker calls the same typed service methods as online forms.
 // Scope the replay flag to its async call chain, including nested uploads.
 final _offlineReplayZone = Object();

@@ -24,6 +24,7 @@ import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/appeal_brief.dart';
 import '../utils/offline_write.dart';
+import '../utils/error_message_mapper.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_appeal_deadline.dart';
 import '../widgets/gis_appeal_sync.dart';
@@ -1365,7 +1366,7 @@ class _IncidentListScreenState extends ConsumerState<_IncidentListBody> {
               label: 'Удалить',
               icon: Icons.delete_outline_rounded,
               color: AppTheme.red(context),
-              onPressed: (_) => _deleteIncident(inc.id, inc.title, boilerHouseId: resolvedBhId),
+              onPressed: (_) => _deleteIncident(inc, boilerHouseId: resolvedBhId),
             ),
           if (canUpdate)
             _buildCustomSlidableAction(
@@ -1423,7 +1424,7 @@ class _IncidentListScreenState extends ConsumerState<_IncidentListBody> {
             case 'resume':
               _resumeIncident(inc, boilerHouseId: resolvedBhId);
             case 'delete':
-              _deleteIncident(inc.id, inc.title, boilerHouseId: resolvedBhId);
+              _deleteIncident(inc, boilerHouseId: resolvedBhId);
           }
         },
         itemBuilder: (ctx) => [
@@ -1718,8 +1719,15 @@ class _IncidentListScreenState extends ConsumerState<_IncidentListBody> {
     }
   }
 
-  Future<void> _deleteIncident(int id, String? title, {int? boilerHouseId}) async {
-    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentDelete)) {
+  Future<void> _deleteIncident(IncidentResponse incident, {int? boilerHouseId}) async {
+    final id = incident.id;
+    final title = incident.title;
+    final version = deletionVersion(incident.updatedAt ?? incident.createdAt);
+    bool allowed() {
+      final rights = ref.read(permissionStateProvider);
+      return rights.canReadIncidents && rights.hasPermission(PermissionKey.incidentDelete);
+    }
+    if (!allowed()) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1742,6 +1750,12 @@ class _IncidentListScreenState extends ConsumerState<_IncidentListBody> {
       }
       return;
     }
+    if (id > 0 && version == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Обновите карточку инцидента перед удалением.')),
+      );
+      return;
+    }
     final session = TenantService.sessionGeneration;
     if (!await canDeleteIncidentWithPurchases(context, ref, id) || !mounted ||
         session != TenantService.sessionGeneration) {
@@ -1756,7 +1770,8 @@ class _IncidentListScreenState extends ConsumerState<_IncidentListBody> {
       icon: Icons.delete_outline_rounded,
     );
 
-    if (confirm && mounted && session == TenantService.sessionGeneration) {
+    if (confirm && mounted && session == TenantService.sessionGeneration &&
+        allowed() && ref.read(writeAccessProvider)) {
       try {
         final service = ref.read(incidentServiceProvider);
         final syncRepo = ref.read(syncRepositoryProvider);
@@ -1766,8 +1781,8 @@ class _IncidentListScreenState extends ConsumerState<_IncidentListBody> {
                 preferQueue: true,
                 isOffline: ref.read(isOfflineProvider),
                 canEditOffline: ref.read(canEditOfflineProvider),
-                online: () => service.deleteIncident(id),
-                offline: () => syncRepo.deleteIncidentOffline(id),
+                online: () => service.deleteIncident(id, ifUnmodifiedSince: version),
+                offline: () => syncRepo.deleteIncidentOffline(id, baseVersion: version),
               );
         if (outcome == WriteOutcome.sent) {
           _refreshTelemetryCaches(boilerHouseId ?? _scopeBoilerHouseId);
@@ -1781,8 +1796,18 @@ class _IncidentListScreenState extends ConsumerState<_IncidentListBody> {
           ));
         }
       } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка удаления: $e')));
+        bool current() => mounted && session == TenantService.sessionGeneration && allowed();
+        if (mapDeletionConflict(e) && current()) {
+          try {
+            await ref.read(incidentServiceProvider).getIncident(
+              id, requireServer: true, isCurrent: current,
+            );
+          } catch (_) {
+            // Показываем исходный конфликт. Удаление не повторяется.
+          }
+        }
+        if (mounted && session == TenantService.sessionGeneration) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ErrorMessageMapper.map(e))));
         }
       }
     }

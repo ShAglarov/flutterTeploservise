@@ -1622,7 +1622,7 @@ class SyncRepository {
   /// Неотправленные правки, комментарии и фото к нему теряют смысл и
   /// убираются из очереди. Если инцидент и создан без сети — на сервер
   /// не уходит ничего.
-  Future<void> deleteIncidentOffline(int id) => transaction(() async {
+  Future<void> deleteIncidentOffline(int id, {String? baseVersion}) => transaction(() async {
     _ensureActive();
     if (id < 0) {
       final create = await (_db.select(_db.pendingChanges)
@@ -1666,6 +1666,7 @@ class SyncRepository {
         entityType: 'incident',
         entityId: id,
         actionType: 'delete',
+        baseVersion: baseVersion,
         payload: {idempotencyField: const Uuid().v4()},
       );
     }
@@ -2180,6 +2181,7 @@ class SyncRepository {
             ? offlineUpdate!['gis_house_kind'] as String?
             : houseKind ?? row.gisHouseKind),
         updatedAt: Value(version ?? row.updatedAt),
+        serverRevision: Value(version == null ? row.serverRevision : updatedAt),
       ));
     } else {
       final row = await (_db.select(_db.boilerHouses)
@@ -2193,6 +2195,7 @@ class SyncRepository {
         longitude: Value(center.longitude),
         additionalDataJson: data,
         updatedAt: Value(version ?? row.updatedAt),
+        serverRevision: Value(version == null ? row.serverRevision : updatedAt),
       ));
     }
     invalidateSnapshot(entity);
@@ -2320,6 +2323,7 @@ class SyncRepository {
             siteNumber: Value(bh.siteNumber),
             siteManager: Value(bh.siteManager),
             siteManagerId: Value(bh.siteManagerId),
+            serverRevision: Value(bh.updatedAt ?? bh.createdAt),
             updatedAt: Value(bh.updatedAt != null ? DateTime.parse(bh.updatedAt!) : null),
             totalBoilersCount: Value(bh.totalBoilersCount),
             additionalDataJson: Value(
@@ -2686,6 +2690,7 @@ class SyncRepository {
         providesHotWater: Value(loc.providesHotWater ?? false),
         heatLoadHeatingGcalH: Value(loc.heatLoadHeatingGcalH),
         heatLoadDhwGcalH: Value(loc.heatLoadDhwGcalH),
+        serverRevision: Value(loc.updatedAt ?? loc.createdAt),
         updatedAt: Value(
             loc.updatedAt != null ? DateTime.tryParse(loc.updatedAt!) : null),
         // Характеристики и ГИС: без них кэш терял введённое вручную.
@@ -3384,7 +3389,7 @@ class SyncRepository {
     for (final r in rows) {
       final payload = decodePayload(r);
       // Удаление было подтверждено только для показанной версии.
-      if (r.entityType == 'account' && r.actionType == 'delete') continue;
+      if (r.actionType == 'delete') continue;
       if (!payload.containsKey(baseVersionField)) continue;
       payload[baseVersionField] = newBase;
       await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(r.id)))
@@ -4089,7 +4094,7 @@ class SyncRepository {
       boilerHouseUUID: bh.boilerHouseUUID,
       additionalData: parsedAdditional,
       createdAt: bh.updatedAt?.toIso8601String() ?? DateTime.now().toIso8601String(),
-      updatedAt: bh.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
+      updatedAt: bh.serverRevision ?? bh.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
       totalBoilersCount: bh.totalBoilersCount,
     );
   }
@@ -5554,7 +5559,7 @@ extension IncidentsCompanionExtension on $IncidentsTable {
       gisAnswerAt: Value(incident.gisAnswerAt),
       // Drift DateTime stores seconds. Preserve the exact revision in the
       // existing text field for all incident edits, including ordinary ones.
-      gisServerUpdatedAt: Value(incident.updatedAt),
+      gisServerUpdatedAt: Value(incident.updatedAt ?? incident.createdAt),
       accountId: Value(incident.accountId),
       gisAnswerPretrialEnabled: Value(incident.gisAnswerPretrialEnabled),
       gisAnswerPretrialAttachmentId: Value(incident.gisAnswerPretrialAttachmentId),

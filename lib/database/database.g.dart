@@ -3433,6 +3433,17 @@ class $BoilerHousesTable extends BoilerHouses
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _serverRevisionMeta = const VerificationMeta(
+    'serverRevision',
+  );
+  @override
+  late final GeneratedColumn<String> serverRevision = GeneratedColumn<String>(
+    'server_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _updatedAtMeta = const VerificationMeta(
     'updatedAt',
   );
@@ -3477,6 +3488,7 @@ class $BoilerHousesTable extends BoilerHouses
     siteManager,
     siteManagerId,
     siteNumber,
+    serverRevision,
     updatedAt,
     totalBoilersCount,
     additionalDataJson,
@@ -3550,6 +3562,15 @@ class $BoilerHousesTable extends BoilerHouses
         siteNumber.isAcceptableOrUnknown(data['site_number']!, _siteNumberMeta),
       );
     }
+    if (data.containsKey('server_revision')) {
+      context.handle(
+        _serverRevisionMeta,
+        serverRevision.isAcceptableOrUnknown(
+          data['server_revision']!,
+          _serverRevisionMeta,
+        ),
+      );
+    }
     if (data.containsKey('updated_at')) {
       context.handle(
         _updatedAtMeta,
@@ -3615,6 +3636,10 @@ class $BoilerHousesTable extends BoilerHouses
         DriftSqlType.string,
         data['${effectivePrefix}site_number'],
       ),
+      serverRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_revision'],
+      ),
       updatedAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}updated_at'],
@@ -3645,6 +3670,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
   final String? siteManager;
   final int? siteManagerId;
   final String? siteNumber;
+  final String? serverRevision;
   final DateTime? updatedAt;
   final int? totalBoilersCount;
   final String? additionalDataJson;
@@ -3657,6 +3683,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
     this.siteManager,
     this.siteManagerId,
     this.siteNumber,
+    this.serverRevision,
     this.updatedAt,
     this.totalBoilersCount,
     this.additionalDataJson,
@@ -3685,6 +3712,9 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
     }
     if (!nullToAbsent || siteNumber != null) {
       map['site_number'] = Variable<String>(siteNumber);
+    }
+    if (!nullToAbsent || serverRevision != null) {
+      map['server_revision'] = Variable<String>(serverRevision);
     }
     if (!nullToAbsent || updatedAt != null) {
       map['updated_at'] = Variable<DateTime>(updatedAt);
@@ -3720,6 +3750,9 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
       siteNumber: siteNumber == null && nullToAbsent
           ? const Value.absent()
           : Value(siteNumber),
+      serverRevision: serverRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverRevision),
       updatedAt: updatedAt == null && nullToAbsent
           ? const Value.absent()
           : Value(updatedAt),
@@ -3746,6 +3779,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
       siteManager: serializer.fromJson<String?>(json['siteManager']),
       siteManagerId: serializer.fromJson<int?>(json['siteManagerId']),
       siteNumber: serializer.fromJson<String?>(json['siteNumber']),
+      serverRevision: serializer.fromJson<String?>(json['serverRevision']),
       updatedAt: serializer.fromJson<DateTime?>(json['updatedAt']),
       totalBoilersCount: serializer.fromJson<int?>(json['totalBoilersCount']),
       additionalDataJson: serializer.fromJson<String?>(
@@ -3765,6 +3799,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
       'siteManager': serializer.toJson<String?>(siteManager),
       'siteManagerId': serializer.toJson<int?>(siteManagerId),
       'siteNumber': serializer.toJson<String?>(siteNumber),
+      'serverRevision': serializer.toJson<String?>(serverRevision),
       'updatedAt': serializer.toJson<DateTime?>(updatedAt),
       'totalBoilersCount': serializer.toJson<int?>(totalBoilersCount),
       'additionalDataJson': serializer.toJson<String?>(additionalDataJson),
@@ -3780,6 +3815,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
     Value<String?> siteManager = const Value.absent(),
     Value<int?> siteManagerId = const Value.absent(),
     Value<String?> siteNumber = const Value.absent(),
+    Value<String?> serverRevision = const Value.absent(),
     Value<DateTime?> updatedAt = const Value.absent(),
     Value<int?> totalBoilersCount = const Value.absent(),
     Value<String?> additionalDataJson = const Value.absent(),
@@ -3796,6 +3832,9 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
         ? siteManagerId.value
         : this.siteManagerId,
     siteNumber: siteNumber.present ? siteNumber.value : this.siteNumber,
+    serverRevision: serverRevision.present
+        ? serverRevision.value
+        : this.serverRevision,
     updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
     totalBoilersCount: totalBoilersCount.present
         ? totalBoilersCount.value
@@ -3822,6 +3861,9 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
       siteNumber: data.siteNumber.present
           ? data.siteNumber.value
           : this.siteNumber,
+      serverRevision: data.serverRevision.present
+          ? data.serverRevision.value
+          : this.serverRevision,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
       totalBoilersCount: data.totalBoilersCount.present
           ? data.totalBoilersCount.value
@@ -3843,6 +3885,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
           ..write('siteManager: $siteManager, ')
           ..write('siteManagerId: $siteManagerId, ')
           ..write('siteNumber: $siteNumber, ')
+          ..write('serverRevision: $serverRevision, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('totalBoilersCount: $totalBoilersCount, ')
           ..write('additionalDataJson: $additionalDataJson')
@@ -3860,6 +3903,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
     siteManager,
     siteManagerId,
     siteNumber,
+    serverRevision,
     updatedAt,
     totalBoilersCount,
     additionalDataJson,
@@ -3876,6 +3920,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
           other.siteManager == this.siteManager &&
           other.siteManagerId == this.siteManagerId &&
           other.siteNumber == this.siteNumber &&
+          other.serverRevision == this.serverRevision &&
           other.updatedAt == this.updatedAt &&
           other.totalBoilersCount == this.totalBoilersCount &&
           other.additionalDataJson == this.additionalDataJson);
@@ -3890,6 +3935,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
   final Value<String?> siteManager;
   final Value<int?> siteManagerId;
   final Value<String?> siteNumber;
+  final Value<String?> serverRevision;
   final Value<DateTime?> updatedAt;
   final Value<int?> totalBoilersCount;
   final Value<String?> additionalDataJson;
@@ -3902,6 +3948,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     this.siteManager = const Value.absent(),
     this.siteManagerId = const Value.absent(),
     this.siteNumber = const Value.absent(),
+    this.serverRevision = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.totalBoilersCount = const Value.absent(),
     this.additionalDataJson = const Value.absent(),
@@ -3915,6 +3962,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     this.siteManager = const Value.absent(),
     this.siteManagerId = const Value.absent(),
     this.siteNumber = const Value.absent(),
+    this.serverRevision = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.totalBoilersCount = const Value.absent(),
     this.additionalDataJson = const Value.absent(),
@@ -3928,6 +3976,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     Expression<String>? siteManager,
     Expression<int>? siteManagerId,
     Expression<String>? siteNumber,
+    Expression<String>? serverRevision,
     Expression<DateTime>? updatedAt,
     Expression<int>? totalBoilersCount,
     Expression<String>? additionalDataJson,
@@ -3941,6 +3990,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
       if (siteManager != null) 'site_manager': siteManager,
       if (siteManagerId != null) 'site_manager_id': siteManagerId,
       if (siteNumber != null) 'site_number': siteNumber,
+      if (serverRevision != null) 'server_revision': serverRevision,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (totalBoilersCount != null) 'total_boilers_count': totalBoilersCount,
       if (additionalDataJson != null)
@@ -3957,6 +4007,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     Value<String?>? siteManager,
     Value<int?>? siteManagerId,
     Value<String?>? siteNumber,
+    Value<String?>? serverRevision,
     Value<DateTime?>? updatedAt,
     Value<int?>? totalBoilersCount,
     Value<String?>? additionalDataJson,
@@ -3970,6 +4021,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
       siteManager: siteManager ?? this.siteManager,
       siteManagerId: siteManagerId ?? this.siteManagerId,
       siteNumber: siteNumber ?? this.siteNumber,
+      serverRevision: serverRevision ?? this.serverRevision,
       updatedAt: updatedAt ?? this.updatedAt,
       totalBoilersCount: totalBoilersCount ?? this.totalBoilersCount,
       additionalDataJson: additionalDataJson ?? this.additionalDataJson,
@@ -4003,6 +4055,9 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     if (siteNumber.present) {
       map['site_number'] = Variable<String>(siteNumber.value);
     }
+    if (serverRevision.present) {
+      map['server_revision'] = Variable<String>(serverRevision.value);
+    }
     if (updatedAt.present) {
       map['updated_at'] = Variable<DateTime>(updatedAt.value);
     }
@@ -4026,6 +4081,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
           ..write('siteManager: $siteManager, ')
           ..write('siteManagerId: $siteManagerId, ')
           ..write('siteNumber: $siteNumber, ')
+          ..write('serverRevision: $serverRevision, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('totalBoilersCount: $totalBoilersCount, ')
           ..write('additionalDataJson: $additionalDataJson')
@@ -5529,6 +5585,17 @@ class $SavedLocationsTable extends SavedLocations
     requiredDuringInsert: false,
     defaultValue: const Constant(0.0),
   );
+  static const VerificationMeta _serverRevisionMeta = const VerificationMeta(
+    'serverRevision',
+  );
+  @override
+  late final GeneratedColumn<String> serverRevision = GeneratedColumn<String>(
+    'server_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _updatedAtMeta = const VerificationMeta(
     'updatedAt',
   );
@@ -5913,6 +5980,7 @@ class $SavedLocationsTable extends SavedLocations
     residentsCount,
     rooms,
     totalArea,
+    serverRevision,
     updatedAt,
     yearBuilt,
     managementCompanyName,
@@ -6090,6 +6158,15 @@ class $SavedLocationsTable extends SavedLocations
       context.handle(
         _totalAreaMeta,
         totalArea.isAcceptableOrUnknown(data['total_area']!, _totalAreaMeta),
+      );
+    }
+    if (data.containsKey('server_revision')) {
+      context.handle(
+        _serverRevisionMeta,
+        serverRevision.isAcceptableOrUnknown(
+          data['server_revision']!,
+          _serverRevisionMeta,
+        ),
       );
     }
     if (data.containsKey('updated_at')) {
@@ -6425,6 +6502,10 @@ class $SavedLocationsTable extends SavedLocations
         DriftSqlType.double,
         data['${effectivePrefix}total_area'],
       ),
+      serverRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_revision'],
+      ),
       updatedAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}updated_at'],
@@ -6577,6 +6658,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
   final int? residentsCount;
   final int? rooms;
   final double? totalArea;
+  final String? serverRevision;
   final DateTime? updatedAt;
   final int? yearBuilt;
   final String? managementCompanyName;
@@ -6627,6 +6709,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     this.residentsCount,
     this.rooms,
     this.totalArea,
+    this.serverRevision,
     this.updatedAt,
     this.yearBuilt,
     this.managementCompanyName,
@@ -6713,6 +6796,9 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     }
     if (!nullToAbsent || totalArea != null) {
       map['total_area'] = Variable<double>(totalArea);
+    }
+    if (!nullToAbsent || serverRevision != null) {
+      map['server_revision'] = Variable<String>(serverRevision);
     }
     if (!nullToAbsent || updatedAt != null) {
       map['updated_at'] = Variable<DateTime>(updatedAt);
@@ -6858,6 +6944,9 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       totalArea: totalArea == null && nullToAbsent
           ? const Value.absent()
           : Value(totalArea),
+      serverRevision: serverRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverRevision),
       updatedAt: updatedAt == null && nullToAbsent
           ? const Value.absent()
           : Value(updatedAt),
@@ -6976,6 +7065,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       residentsCount: serializer.fromJson<int?>(json['residentsCount']),
       rooms: serializer.fromJson<int?>(json['rooms']),
       totalArea: serializer.fromJson<double?>(json['totalArea']),
+      serverRevision: serializer.fromJson<String?>(json['serverRevision']),
       updatedAt: serializer.fromJson<DateTime?>(json['updatedAt']),
       yearBuilt: serializer.fromJson<int?>(json['yearBuilt']),
       managementCompanyName: serializer.fromJson<String?>(
@@ -7047,6 +7137,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       'residentsCount': serializer.toJson<int?>(residentsCount),
       'rooms': serializer.toJson<int?>(rooms),
       'totalArea': serializer.toJson<double?>(totalArea),
+      'serverRevision': serializer.toJson<String?>(serverRevision),
       'updatedAt': serializer.toJson<DateTime?>(updatedAt),
       'yearBuilt': serializer.toJson<int?>(yearBuilt),
       'managementCompanyName': serializer.toJson<String?>(
@@ -7104,6 +7195,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     Value<int?> residentsCount = const Value.absent(),
     Value<int?> rooms = const Value.absent(),
     Value<double?> totalArea = const Value.absent(),
+    Value<String?> serverRevision = const Value.absent(),
     Value<DateTime?> updatedAt = const Value.absent(),
     Value<int?> yearBuilt = const Value.absent(),
     Value<String?> managementCompanyName = const Value.absent(),
@@ -7168,6 +7260,9 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
         : this.residentsCount,
     rooms: rooms.present ? rooms.value : this.rooms,
     totalArea: totalArea.present ? totalArea.value : this.totalArea,
+    serverRevision: serverRevision.present
+        ? serverRevision.value
+        : this.serverRevision,
     updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
     yearBuilt: yearBuilt.present ? yearBuilt.value : this.yearBuilt,
     managementCompanyName: managementCompanyName.present
@@ -7274,6 +7369,9 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           : this.residentsCount,
       rooms: data.rooms.present ? data.rooms.value : this.rooms,
       totalArea: data.totalArea.present ? data.totalArea.value : this.totalArea,
+      serverRevision: data.serverRevision.present
+          ? data.serverRevision.value
+          : this.serverRevision,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
       yearBuilt: data.yearBuilt.present ? data.yearBuilt.value : this.yearBuilt,
       managementCompanyName: data.managementCompanyName.present
@@ -7375,6 +7473,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           ..write('residentsCount: $residentsCount, ')
           ..write('rooms: $rooms, ')
           ..write('totalArea: $totalArea, ')
+          ..write('serverRevision: $serverRevision, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('yearBuilt: $yearBuilt, ')
           ..write('managementCompanyName: $managementCompanyName, ')
@@ -7430,6 +7529,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     residentsCount,
     rooms,
     totalArea,
+    serverRevision,
     updatedAt,
     yearBuilt,
     managementCompanyName,
@@ -7484,6 +7584,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           other.residentsCount == this.residentsCount &&
           other.rooms == this.rooms &&
           other.totalArea == this.totalArea &&
+          other.serverRevision == this.serverRevision &&
           other.updatedAt == this.updatedAt &&
           other.yearBuilt == this.yearBuilt &&
           other.managementCompanyName == this.managementCompanyName &&
@@ -7536,6 +7637,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
   final Value<int?> residentsCount;
   final Value<int?> rooms;
   final Value<double?> totalArea;
+  final Value<String?> serverRevision;
   final Value<DateTime?> updatedAt;
   final Value<int?> yearBuilt;
   final Value<String?> managementCompanyName;
@@ -7586,6 +7688,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     this.residentsCount = const Value.absent(),
     this.rooms = const Value.absent(),
     this.totalArea = const Value.absent(),
+    this.serverRevision = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.yearBuilt = const Value.absent(),
     this.managementCompanyName = const Value.absent(),
@@ -7637,6 +7740,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     this.residentsCount = const Value.absent(),
     this.rooms = const Value.absent(),
     this.totalArea = const Value.absent(),
+    this.serverRevision = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.yearBuilt = const Value.absent(),
     this.managementCompanyName = const Value.absent(),
@@ -7688,6 +7792,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     Expression<int>? residentsCount,
     Expression<int>? rooms,
     Expression<double>? totalArea,
+    Expression<String>? serverRevision,
     Expression<DateTime>? updatedAt,
     Expression<int>? yearBuilt,
     Expression<String>? managementCompanyName,
@@ -7740,6 +7845,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
       if (residentsCount != null) 'residents_count': residentsCount,
       if (rooms != null) 'rooms': rooms,
       if (totalArea != null) 'total_area': totalArea,
+      if (serverRevision != null) 'server_revision': serverRevision,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (yearBuilt != null) 'year_built': yearBuilt,
       if (managementCompanyName != null)
@@ -7799,6 +7905,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     Value<int?>? residentsCount,
     Value<int?>? rooms,
     Value<double?>? totalArea,
+    Value<String?>? serverRevision,
     Value<DateTime?>? updatedAt,
     Value<int?>? yearBuilt,
     Value<String?>? managementCompanyName,
@@ -7850,6 +7957,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
       residentsCount: residentsCount ?? this.residentsCount,
       rooms: rooms ?? this.rooms,
       totalArea: totalArea ?? this.totalArea,
+      serverRevision: serverRevision ?? this.serverRevision,
       updatedAt: updatedAt ?? this.updatedAt,
       yearBuilt: yearBuilt ?? this.yearBuilt,
       managementCompanyName:
@@ -7944,6 +8052,9 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     }
     if (totalArea.present) {
       map['total_area'] = Variable<double>(totalArea.value);
+    }
+    if (serverRevision.present) {
+      map['server_revision'] = Variable<String>(serverRevision.value);
     }
     if (updatedAt.present) {
       map['updated_at'] = Variable<DateTime>(updatedAt.value);
@@ -8068,6 +8179,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
           ..write('residentsCount: $residentsCount, ')
           ..write('rooms: $rooms, ')
           ..write('totalArea: $totalArea, ')
+          ..write('serverRevision: $serverRevision, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('yearBuilt: $yearBuilt, ')
           ..write('managementCompanyName: $managementCompanyName, ')
@@ -37937,6 +38049,7 @@ typedef $$BoilerHousesTableCreateCompanionBuilder =
       Value<String?> siteManager,
       Value<int?> siteManagerId,
       Value<String?> siteNumber,
+      Value<String?> serverRevision,
       Value<DateTime?> updatedAt,
       Value<int?> totalBoilersCount,
       Value<String?> additionalDataJson,
@@ -37951,6 +38064,7 @@ typedef $$BoilerHousesTableUpdateCompanionBuilder =
       Value<String?> siteManager,
       Value<int?> siteManagerId,
       Value<String?> siteNumber,
+      Value<String?> serverRevision,
       Value<DateTime?> updatedAt,
       Value<int?> totalBoilersCount,
       Value<String?> additionalDataJson,
@@ -38074,6 +38188,11 @@ class $$BoilerHousesTableFilterComposer
 
   ColumnFilters<String> get siteNumber => $composableBuilder(
     column: $table.siteNumber,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverRevision => $composableBuilder(
+    column: $table.serverRevision,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -38217,6 +38336,11 @@ class $$BoilerHousesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get serverRevision => $composableBuilder(
+    column: $table.serverRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
     column: $table.updatedAt,
     builder: (column) => ColumnOrderings(column),
@@ -38271,6 +38395,11 @@ class $$BoilerHousesTableAnnotationComposer
 
   GeneratedColumn<String> get siteNumber => $composableBuilder(
     column: $table.siteNumber,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get serverRevision => $composableBuilder(
+    column: $table.serverRevision,
     builder: (column) => column,
   );
 
@@ -38403,6 +38532,7 @@ class $$BoilerHousesTableTableManager
                 Value<String?> siteManager = const Value.absent(),
                 Value<int?> siteManagerId = const Value.absent(),
                 Value<String?> siteNumber = const Value.absent(),
+                Value<String?> serverRevision = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
                 Value<int?> totalBoilersCount = const Value.absent(),
                 Value<String?> additionalDataJson = const Value.absent(),
@@ -38415,6 +38545,7 @@ class $$BoilerHousesTableTableManager
                 siteManager: siteManager,
                 siteManagerId: siteManagerId,
                 siteNumber: siteNumber,
+                serverRevision: serverRevision,
                 updatedAt: updatedAt,
                 totalBoilersCount: totalBoilersCount,
                 additionalDataJson: additionalDataJson,
@@ -38429,6 +38560,7 @@ class $$BoilerHousesTableTableManager
                 Value<String?> siteManager = const Value.absent(),
                 Value<int?> siteManagerId = const Value.absent(),
                 Value<String?> siteNumber = const Value.absent(),
+                Value<String?> serverRevision = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
                 Value<int?> totalBoilersCount = const Value.absent(),
                 Value<String?> additionalDataJson = const Value.absent(),
@@ -38441,6 +38573,7 @@ class $$BoilerHousesTableTableManager
                 siteManager: siteManager,
                 siteManagerId: siteManagerId,
                 siteNumber: siteNumber,
+                serverRevision: serverRevision,
                 updatedAt: updatedAt,
                 totalBoilersCount: totalBoilersCount,
                 additionalDataJson: additionalDataJson,
@@ -39436,6 +39569,7 @@ typedef $$SavedLocationsTableCreateCompanionBuilder =
       Value<int?> residentsCount,
       Value<int?> rooms,
       Value<double?> totalArea,
+      Value<String?> serverRevision,
       Value<DateTime?> updatedAt,
       Value<int?> yearBuilt,
       Value<String?> managementCompanyName,
@@ -39488,6 +39622,7 @@ typedef $$SavedLocationsTableUpdateCompanionBuilder =
       Value<int?> residentsCount,
       Value<int?> rooms,
       Value<double?> totalArea,
+      Value<String?> serverRevision,
       Value<DateTime?> updatedAt,
       Value<int?> yearBuilt,
       Value<String?> managementCompanyName,
@@ -39718,6 +39853,11 @@ class $$SavedLocationsTableFilterComposer
 
   ColumnFilters<double> get totalArea => $composableBuilder(
     column: $table.totalArea,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverRevision => $composableBuilder(
+    column: $table.serverRevision,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -40062,6 +40202,11 @@ class $$SavedLocationsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get serverRevision => $composableBuilder(
+    column: $table.serverRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
     column: $table.updatedAt,
     builder: (column) => ColumnOrderings(column),
@@ -40335,6 +40480,11 @@ class $$SavedLocationsTableAnnotationComposer
 
   GeneratedColumn<double> get totalArea =>
       $composableBuilder(column: $table.totalArea, builder: (column) => column);
+
+  GeneratedColumn<String> get serverRevision => $composableBuilder(
+    column: $table.serverRevision,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<DateTime> get updatedAt =>
       $composableBuilder(column: $table.updatedAt, builder: (column) => column);
@@ -40616,6 +40766,7 @@ class $$SavedLocationsTableTableManager
                 Value<int?> residentsCount = const Value.absent(),
                 Value<int?> rooms = const Value.absent(),
                 Value<double?> totalArea = const Value.absent(),
+                Value<String?> serverRevision = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
                 Value<int?> yearBuilt = const Value.absent(),
                 Value<String?> managementCompanyName = const Value.absent(),
@@ -40666,6 +40817,7 @@ class $$SavedLocationsTableTableManager
                 residentsCount: residentsCount,
                 rooms: rooms,
                 totalArea: totalArea,
+                serverRevision: serverRevision,
                 updatedAt: updatedAt,
                 yearBuilt: yearBuilt,
                 managementCompanyName: managementCompanyName,
@@ -40718,6 +40870,7 @@ class $$SavedLocationsTableTableManager
                 Value<int?> residentsCount = const Value.absent(),
                 Value<int?> rooms = const Value.absent(),
                 Value<double?> totalArea = const Value.absent(),
+                Value<String?> serverRevision = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
                 Value<int?> yearBuilt = const Value.absent(),
                 Value<String?> managementCompanyName = const Value.absent(),
@@ -40768,6 +40921,7 @@ class $$SavedLocationsTableTableManager
                 residentsCount: residentsCount,
                 rooms: rooms,
                 totalArea: totalArea,
+                serverRevision: serverRevision,
                 updatedAt: updatedAt,
                 yearBuilt: yearBuilt,
                 managementCompanyName: managementCompanyName,

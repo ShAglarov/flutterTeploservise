@@ -97,6 +97,9 @@ class BoilerHouses extends Table {
   TextColumn get siteManager => text().nullable()();
   IntColumn get siteManagerId => integer().nullable().withDefault(const Constant(0))();
   TextColumn get siteNumber => text().nullable()();
+  // Drift хранит dateTime с точностью до секунды. Для удаления
+  // нужна исходная версия ответа, включая долю секунды и часовой пояс.
+  TextColumn get serverRevision => text().nullable()();
   DateTimeColumn get updatedAt => dateTime().nullable()();
   // Количество котлов у котельной (для секции котлов в форме инцидента)
   IntColumn get totalBoilersCount => integer().nullable().withDefault(const Constant(1))();
@@ -482,6 +485,9 @@ class SavedLocations extends Table {
   IntColumn get residentsCount => integer().nullable().withDefault(const Constant(0))();
   IntColumn get rooms => integer().nullable().withDefault(const Constant(0))();
   RealColumn get totalArea => real().nullable().withDefault(const Constant(0.0))();
+  // Drift хранит dateTime с точностью до секунды. Для удаления
+  // нужна исходная версия ответа, включая долю секунды и часовой пояс.
+  TextColumn get serverRevision => text().nullable()();
   DateTimeColumn get updatedAt => dateTime().nullable()();
   IntColumn get yearBuilt => integer().nullable().withDefault(const Constant(0))();
   TextColumn get managementCompanyName => text().nullable()();
@@ -1055,7 +1061,8 @@ class AppDatabase extends _$AppDatabase {
   // 38: отметка ГИС «Ответ не требуется». Остальные данные и очереди сохраняются.
   // 39: номер дома из реестра ГИС, отдельно от кода адреса ФИАС.
   // 40: тема и краткая суть обращения, полученные при загрузке.
-  int get schemaVersion => 40;
+  // 41: точная версия дома и котельной для проверки перед удалением.
+  int get schemaVersion => 41;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(

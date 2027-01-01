@@ -37,7 +37,9 @@ class _Locations extends Fake implements LocationService {
     int id, {
     bool force = false,
     String? idempotencyKey,
+    String? ifUnmodifiedSince,
   }) async {
+    expect(ifUnmodifiedSince, '2026-01-01T12:00:00.123456Z');
     single.add((id, force));
     if (failure != null && !force) {
       final request = RequestOptions(path: '/locations/$id');
@@ -76,7 +78,7 @@ class _Locations extends Fake implements LocationService {
             name: 'Мира, $id',
             latitude: 0,
             longitude: 0,
-            createdAt: '2026-01-01',
+            createdAt: '2026-01-01T12:00:00.123456Z',
             canDelete: id != 2,
             accountsCount: id == 2 ? 7 : 0,
           ),

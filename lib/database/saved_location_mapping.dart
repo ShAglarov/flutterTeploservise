@@ -41,7 +41,7 @@ SavedLocationResponse savedLocationResponse(
     heatLoadHeatingGcalH: loc.heatLoadHeatingGcalH,
     heatLoadDhwGcalH: loc.heatLoadDhwGcalH,
     createdAt: loc.updatedAt?.toIso8601String() ?? DateTime.now().toIso8601String(),
-    updatedAt: loc.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
+    updatedAt: loc.serverRevision ?? loc.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
     // Характеристики и поля ГИС — без них карточка дома открывалась
     // пустой, хотя на сервере значения были сохранены.
     cadastralNumber: loc.cadastralNumber,

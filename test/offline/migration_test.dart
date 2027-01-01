@@ -8,6 +8,31 @@ import 'package:teploservice_flutter/services/offline_cache_store.dart';
 
 /// До v24 кэш пересоздаётся. Обе очереди сохраняются по обе стороны этой границы.
 void main() {
+  test('Переход с v40 добавляет точные версии без потери объектов и очереди', () async {
+    final dir = await Directory.systemTemp.createTemp('pulse_revision');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/old.sqlite');
+    final old = AppDatabase.forTesting(NativeDatabase(file));
+    try {
+      await SyncRepository(old).enqueueChange(entityType: 'incident',
+          entityId: 22, actionType: 'delete', payload: {});
+      for (final table in ['boiler_houses', 'saved_locations']) {
+        await old.customStatement('ALTER TABLE $table DROP COLUMN server_revision');
+        await old.customStatement('INSERT INTO $table (backend_id) VALUES (9)');
+      }
+      await old.customStatement('PRAGMA user_version = 40');
+    } finally {
+      await old.close();
+    }
+    final db = AppDatabase.forTesting(NativeDatabase(file));
+    addTearDown(db.close);
+    expect((await db.select(db.pendingChanges).getSingle()).entityId, 22);
+    final boiler = await db.select(db.boilerHouses).getSingle();
+    final house = await db.select(db.savedLocations).getSingle();
+    expect((boiler.backendId, boiler.serverRevision), (9, null));
+    expect((house.backendId, house.serverRevision), (9, null));
+  });
+
   test('очередь переживает обновление схемы и получает новые колонки', () async {
     final dir = await Directory.systemTemp.createTemp('teplo_migration');
     final file = File('${dir.path}/db.sqlite');

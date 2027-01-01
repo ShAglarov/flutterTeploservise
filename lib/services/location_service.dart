@@ -756,6 +756,7 @@ class LocationService {
     int id, {
     bool force = false,
     String? idempotencyKey,
+    String? ifUnmodifiedSince,
   }) async {
     try {
       await sendHouseWrite(
@@ -765,7 +766,10 @@ class LocationService {
           'device_id': 'del-${DateTime.now().millisecondsSinceEpoch}',
           if (force) 'force': true,
         },
-        options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+        options: offlineWriteOptions(
+          idempotencyKey: idempotencyKey,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
       );
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {

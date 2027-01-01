@@ -81,6 +81,28 @@ void main() {
     expect(await pending(), isEmpty);
   });
 
+  for (final route in ['boiler-houses', 'locations', 'incidents']) {
+    for (final legacy in [true, false]) {
+      test('Квитанция DELETE $route после разрыва, старая очередь=$legacy', () async {
+        mayQueue = true;
+        server.on('DELETE', '/api/v1/$route/9', (_) => const FakeReply.offline());
+        await expectLater(dio.delete('/$route/9', options: Options(
+          headers: {if (!legacy) 'If-Unmodified-Since': version},
+        )), throwsA(isA<DioException>()));
+        final row = (await pending()).single;
+        server.on('GET', '/api/v1/sync/write-receipt', (_) => const FakeReply(200, {'state': 'unknown'}));
+        server.on('DELETE', '/api/v1/$route/9', (_) => const FakeReply(204));
+        expect(await worker.syncNow(), legacy ? 0 : 1);
+        final requests = server.requests.where((r) => r.method == 'DELETE');
+        expect(requests, hasLength(legacy ? 1 : 2));
+        if (!legacy) {
+          expect(requests.last.headers['If-Unmodified-Since'], version);
+          expect(requests.last.headers['Idempotency-Key'], row.idempotencyKey);
+        }
+      });
+    }
+  }
+
   test('Потерянный ответ DELETE ЛС сохраняет версию и ключ без второй очереди', () async {
     mayQueue = true;
     server.on('DELETE', '/api/v1/accounts/9', (_) => const FakeReply.offline());

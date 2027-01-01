@@ -59,7 +59,7 @@ final _house = SavedLocationResponse(
   latitude: 42.986,
   longitude: 47.507,
   boilerHouseId: 42,
-  createdAt: '2026-01-01',
+  createdAt: '2026-01-01T12:00:00Z',
 );
 
 class _Map extends MapData {
@@ -74,7 +74,7 @@ class _Map extends MapData {
         address: _address,
         latitude: 42.985,
         longitude: 47.505,
-        createdAt: '2026-01-01',
+        createdAt: '2026-01-01T12:00:00Z',
       ),
     ],
   );
@@ -115,7 +115,7 @@ class _Boilers extends Fake implements BoilerHouseService {
           address: 'Учебная 93417 а',
           latitude: 42.985,
           longitude: 47.505,
-          createdAt: '2026-01-01',
+          createdAt: '2026-01-01T12:00:00Z',
           boilerHouseUUID: id == 21 ? 'other' : createdIds.single,
         ),
     ];
@@ -137,7 +137,7 @@ class _Boilers extends Fake implements BoilerHouseService {
       address: 'Учебная 93417 а',
       latitude: 42.985,
       longitude: 47.505,
-      createdAt: '2026-01-01',
+      createdAt: '2026-01-01T12:00:00Z',
     );
   }
 
@@ -155,12 +155,13 @@ class _Boilers extends Fake implements BoilerHouseService {
       address: saved!,
       latitude: 42.985,
       longitude: 47.505,
-      createdAt: '2026-01-01',
+      createdAt: '2026-01-01T12:00:00Z',
     );
   }
 
   @override
-  Future<void> deleteBoilerHouse(int id, {String? idempotencyKey}) async {
+  Future<void> deleteBoilerHouse(int id, {String? idempotencyKey, String? ifUnmodifiedSince}) async {
+    expect(ifUnmodifiedSince, '2026-01-01T12:00:00.000000Z');
     await beforeWrite?.call();
     deleted.add(id);
   }
@@ -272,7 +273,7 @@ class _Directory extends _Repository {
     address: address,
     latitude: 42.985,
     longitude: 47.505,
-    createdAt: '2026-01-01',
+    createdAt: '2026-01-01T12:00:00Z',
   );
 
   @override

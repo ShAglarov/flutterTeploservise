@@ -348,11 +348,18 @@ class IncidentService {
     return incident;
   }
 
-  Future<void> deleteIncident(int id, {String? idempotencyKey}) async {
+  Future<void> deleteIncident(
+    int id, {
+    String? idempotencyKey,
+    String? ifUnmodifiedSince,
+  }) async {
     try {
       await _dio.delete(
         '/incidents/$id',
-        options: offlineWriteOptions(idempotencyKey: idempotencyKey),
+        options: offlineWriteOptions(
+          idempotencyKey: idempotencyKey,
+          ifUnmodifiedSince: ifUnmodifiedSince,
+        ),
       );
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {

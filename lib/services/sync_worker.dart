@@ -403,9 +403,19 @@ class SyncWorker {
       _idemKey = (payload.remove(SyncRepository.idempotencyField) as String?) ??
           'pc-${change.id}-${change.createdAt.millisecondsSinceEpoch}';
       final base = payload.remove(SyncRepository.baseVersionField);
-      _baseVersion = change.entityType == 'account' && change.actionType == 'delete'
+      final mapDelete = change.actionType == 'delete' &&
+          const {'incident', 'boiler_house', 'saved_location'}.contains(change.entityType);
+      _baseVersion = mapDelete || change.entityType == 'account' && change.actionType == 'delete'
           ? deletionVersion(base)
           : base as String?;
+      if (mapDelete && (change.entityId ?? 0) > 0 && _baseVersion == null) {
+        // У старой очереди нет снимка, удаление которого подтвердили.
+        // Можно перечитать текущую запись, но нельзя удалять её по новой версии.
+        await _repository.updatePendingStatus(change.id, 'conflict',
+            lastError: 'Неизвестна версия записи. Снимите удаление в очереди и проверьте карточку заново.');
+        await _refreshFromServer(change);
+        return _Outcome.rejected;
+      }
 
       switch (change.entityType) {
         case 'incident':
@@ -879,7 +889,8 @@ class SyncWorker {
         final id = change.entityId;
         if (id == null || id == 0) break;
         if (id < 0) break; // создание так и не ушло — удалять на сервере нечего
-        await _incidentService.deleteIncident(id, idempotencyKey: _idemKey);
+        await _incidentService.deleteIncident(id,
+            idempotencyKey: _idemKey, ifUnmodifiedSince: _baseVersion);
         break;
       case 'comment':
         // Старый формат очереди (до incident_comment).
@@ -1019,6 +1030,7 @@ class SyncWorker {
           await _boilerHouseService.deleteBoilerHouse(
             change.entityId!,
             idempotencyKey: _idemKey,
+            ifUnmodifiedSince: _baseVersion,
           );
         }
         break;
@@ -1043,6 +1055,7 @@ class SyncWorker {
           await _locationService.deleteSavedLocation(
             change.entityId!,
             idempotencyKey: _idemKey,
+            ifUnmodifiedSince: _baseVersion,
           );
         }
         break;

@@ -503,30 +503,38 @@ class OutboxSyncService {
     if ((state == 'unknown' || state == 'processing') && payload['replay'] == true &&
         age < automaticReplayWindow && _current(item) && (canReplay?.call() ?? true)) {
       final deletion = recordDeleteCollection(item.method, item.endpoint);
-      if (deletion != null &&
-          (deletion != 'accounts' || deletionVersion(payload['version']) == null)) {
+      final mapPermission = item.method == 'DELETE'
+          ? switch (item.endpoint.split('/').where((part) => part.isNotEmpty).toList()) {
+              ['boiler-houses', _] => PermissionKey.boilerHouseDelete,
+              ['incidents', _] => PermissionKey.incidentDelete,
+              ['locations', _] => PermissionKey.savedLocationDelete,
+              _ => null,
+            }
+          : null;
+      final versioned = deletion != null || mapPermission != null;
+      final version = versioned ? deletionVersion(payload['version']) : payload['version'];
+      if (versioned && (deletion == 'payment-documents' || version == null)) {
         await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
             lastErrorRu: 'Проверьте запись на сервере и подтвердите удаление заново.');
         return _OutboxOutcome.failedNeedsReview;
       }
       final permission = deletion == 'accounts'
           ? PermissionKey.accountDelete
-          : houseWritePermission(item.method, item.endpoint);
+          : mapPermission ?? houseWritePermission(item.method, item.endpoint);
       bool allowed() => _current(item) && (canReplay?.call() ?? true) &&
           (permission == null || _allowMutation == null || _allowMutation({'permission': permission}) == true);
       if (!allowed()) {
         await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
             lastErrorRu: deletion == 'accounts'
                 ? 'Нет права на удаление лицевого счёта. Повторный запрос не отправлен.'
-                : 'Права изменились. Сверьте состояние дома, запрос повторно не отправлен.');
+                : 'Права изменились. Сверьте состояние записи, запрос повторно не отправлен.');
         return _OutboxOutcome.failedNeedsReview;
       }
       await guardDelivery(_dio, null, () => _dio.request(item.endpoint, data: payload['body'], options: Options(
         method: item.method,
         headers: {
           'Idempotency-Key': item.idempotencyKey, 'X-Offline-Write': '1',
-          'If-Unmodified-Since': ?(deletion == 'accounts'
-              ? deletionVersion(payload['version']) : payload['version']),
+          'If-Unmodified-Since': ?version,
         },
         extra: const {offlineReplayExtraKey: true, retrySkipExtraKey: true},
       )), permission: permission == null ? null : allowed);

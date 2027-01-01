@@ -8363,7 +8363,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       }
       return;
     }
-    // Сервер снимает привязки домов и удаляет инциденты котельной.
+    // Сервер снимает привязки домов, но не удаляет связанные инциденты.
     if (ref.read(isOfflineProvider)) {
       _showOnlineOnly('Удаление котельной');
       return;
@@ -8372,7 +8372,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     final confirm = await showIosConfirmDialog(
       context,
       title: 'Удалить котельную?',
-      message: 'Котельная «${bh.address}» и её инциденты будут удалены.\n\n'
+      message: 'Котельная «${bh.address}» будет удалена. Если есть инциденты, сначала отвяжите их в карточках.\n\n'
           'Дома и лицевые счета сохранятся. '
           '${isRsoOnly ? 'Дома без ручного решения о возврате будут сняты с баланса и исключены из расчётов и отчётов.' : 'У домов больше не будет привязки к этой котельной.'}',
       confirmLabel: 'Удалить',
@@ -8380,17 +8380,34 @@ class MapScreenState extends ConsumerState<MapScreen>
       icon: Icons.delete_outline_rounded,
     );
     
-    if (confirm && _boilerActions.delete) {
+    if (confirm && mounted && _boilerActions.delete) {
       if (ref.read(isOfflineProvider)) {
         _showOnlineOnly('Удаление котельной');
         return;
       }
       try {
-        await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id);
+        final version = deletionVersion(bh.updatedAt ?? bh.createdAt);
+        if (version == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Обновите карточку котельной перед удалением.')),
+          );
+          return;
+        }
+        await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id, ifUnmodifiedSince: version);
         if (mounted && _sameHouseSession) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Котельная удалена')));
         }
       } catch (e) {
+        if (mapDeletionConflict(e) && _boilerActions.delete) {
+          // Не повторяем DELETE даже при успешной загрузке новой версии.
+          try {
+            await ref.read(boilerHouseServiceProvider).getBoilerHouse(
+              bh.id, requireServer: true, isCurrent: () => _boilerActions.delete,
+            );
+          } catch (_) {
+            // Сохраняем исходную ошибку конфликта.
+          }
+        }
         if (mounted && _sameHouseSession) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ErrorMessageMapper.map(e))));
         }
@@ -8541,6 +8558,15 @@ class MapScreenState extends ConsumerState<MapScreen>
       if (!mounted || !_sameHouseSession || !deleted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Дом удалён')));
     } catch (error) {
+      if (mapDeletionConflict(error) && _houseActions.delete) {
+        try {
+          await ref.read(locationServiceProvider).getSavedLocation(
+            loc.id, requireServer: true, isCurrent: () => _houseActions.delete,
+          );
+        } catch (_) {
+          // Не заменяем конфликт ошибкой перечитывания.
+        }
+      }
       if (mounted && _sameHouseSession) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(houseActionError(error))));
       }

@@ -3,6 +3,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/repositories/offline_accounts.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
@@ -58,6 +59,62 @@ void main() {
   });
 
   Future<List<PendingChangeDb>> all() => db.select(db.pendingChanges).get();
+
+  const stamp = '2027-01-01T10:11:12.123456+03:00';
+  const changed = '2027-01-01T10:11:12.123457+03:00';
+  for (final updated in [true, false]) {
+    test('Точность кэша карты сохраняется до микросекунды, правка=$updated', () async {
+      final revision = updated ? changed : stamp;
+      await repo.upsertBoilerHouses([
+        BoilerHouseResponse(id: 1, latitude: 42, longitude: 47, address: 'Учебная',
+            createdAt: stamp, updatedAt: updated ? changed : null),
+      ]);
+      await repo.upsertSavedLocations([
+        SavedLocationResponse(id: 2, name: 'Учебный', latitude: 42, longitude: 47,
+            createdAt: stamp, updatedAt: updated ? changed : null),
+      ]);
+      await repo.upsertIncidents([
+        IncidentResponse(id: 3, createdAt: stamp, updatedAt: updated ? changed : null),
+      ]);
+      expect((await repo.watchAllBoilerHouses().first).single.updatedAt, revision);
+      expect((await repo.watchAllLocations().first).single.updatedAt, revision);
+      expect((await repo.watchIncidentById(3).first)!.updatedAt, revision);
+    });
+  }
+
+  for (final legacy in [true, false]) {
+    test('Старая карточка инцидента не затирает чужую правку, старая очередь=$legacy', () async {
+      await repo.upsertIncidents([IncidentResponse(id: 39, title: 'До', updatedAt: stamp)]);
+      await repo.deleteIncidentOffline(39, baseVersion: legacy ? null : stamp);
+      await repo.rebasePending('incident', 39, changed);
+      server.on('DELETE', '/api/v1/incidents/39', (_) => const FakeReply(409, {'code': 'conflict'}));
+      server.on('GET', '/api/v1/incidents/39', (_) => const FakeReply(200, {
+        'id': 39, 'title': 'После', 'updated_at': changed,
+      }));
+      expect(await worker.syncPending(), 0);
+      expect(server.calls, [if (!legacy) 'DELETE /api/v1/incidents/39', 'GET /api/v1/incidents/39']);
+      if (!legacy) {
+        expect(server.requests.first.headers['If-Unmodified-Since'], stamp);
+        expect(server.requests.first.headers['Idempotency-Key'], isNotEmpty);
+      }
+      final row = (await all()).single;
+      expect(row.syncStatus, 'conflict');
+      expect(await repo.retryPendingChange(row.id, reviewedVersion: changed), isFalse);
+      expect((await repo.retryAllFailed()).retried, 0);
+      expect((await repo.watchIncidentById(39).first)!.title, 'После');
+    });
+  }
+
+  for (final (kind, path) in [('boiler_house', 'boiler-houses'), ('saved_location', 'locations')]) {
+    test('Удаление из очереди $kind сохраняет показанную версию', () async {
+      await repo.enqueueChange(entityType: kind, actionType: 'delete', entityId: 37,
+          payload: {}, baseVersion: stamp);
+      server.on('DELETE', '/api/v1/$path/37', (_) => const FakeReply(204));
+      expect(await worker.syncPending(), 1);
+      expect(server.requests.single.headers['If-Unmodified-Since'], stamp);
+      expect(server.requests.single.headers['Idempotency-Key'], isNotEmpty);
+    });
+  }
 
   test('Офлайн-правка сохраняет аудиторию и отправляет снятие исполнителя', () async {
     final selected = NotificationConfig(type: AudienceType.userBased, userIds: [7]);
