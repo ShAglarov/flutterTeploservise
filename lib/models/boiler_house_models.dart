@@ -110,11 +110,11 @@ class BoilerHouseUpdate {
   factory BoilerHouseUpdate.fromJson(Map<String, dynamic> json) => _$BoilerHouseUpdateFromJson(json);
   Map<String, dynamic> toJson() {
     final data = _$BoilerHouseUpdateToJson(this);
-    // Drift не хранит идентификатор УК у котельной. Не отвязываем УК при
-    // сохранении её контура и не обнуляем число котлов из старого кэша.
-    if (additionalData?['building_polygon'] != null) {
-      if (managementCompanyId == null) data.remove('management_company_id');
-      if (totalBoilersCount == null) data.remove('total_boilers_count');
+    // A normal edit never selects a management company. Sending null
+    // explicitly would detach the existing one, including on an offline retry.
+    if (managementCompanyId == null) data.remove('management_company_id');
+    if (additionalData?['building_polygon'] != null && totalBoilersCount == null) {
+      data.remove('total_boilers_count');
     }
     return data;
   }

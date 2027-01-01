@@ -151,6 +151,7 @@ void main() {
   void setupBaseHandlers(
     _CenterAdapter adapter, {
     int housesTotal = 0,
+    int? housesWithBoiler,
   }) {
     adapter.on('GET', '/boiler-houses/', (_) => [
           {'id': 1, 'address': 'Котельная №1 Север'},
@@ -158,7 +159,7 @@ void main() {
         ]);
     adapter.on('GET', '/import/status-overview', (_) => {
           'houses_total': housesTotal,
-          'houses_with_boiler': housesTotal,
+          'houses_with_boiler': housesWithBoiler ?? housesTotal,
           'houses_with_fias': housesTotal,
           'accounts_total': 10,
           'accounts_with_location': 10,
@@ -171,6 +172,29 @@ void main() {
           'presets': const <dynamic>[],
         });
   }
+
+  testWidgets('Сводка различает число домов с привязкой и число котельных',
+      (tester) async {
+    tester.view.physicalSize = const Size(350, 770);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter, housesTotal: 87866, housesWithBoiler: 87863);
+    await tester.pumpWidget(wrapApp(adapter, const ImportCenterScreen()));
+    await tester.pumpAndSettle();
+    final banner = find.byKey(const ValueKey('import_overview_banner'));
+    expect(banner, findsOneWidget);
+    expect(
+      find.descendant(
+        of: banner,
+        matching: find.text('Домов: 87866 · с котельной 87863'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('котельных: 87863'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   // Кнопки идут за предпросмотром, их ListView строит по мере прокрутки.
   Future<void> revealAction(WidgetTester tester, Finder button) =>

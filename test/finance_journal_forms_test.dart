@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -43,6 +44,17 @@ class _Permissions extends PermissionStateNotifier {
   );
 }
 
+class _OptionsSync extends JournalTestSync {
+  String stale = financeReadKey(
+    '/journal/options',
+    query: {'include_houses': false},
+  );
+
+  @override
+  DateTime? snapshotFor(Iterable<String> keys) =>
+      keys.contains(stale) ? DateTime(2026, 4, 12) : null;
+}
+
 class _Api extends FinanceApi {
   _Api({
     this.details = const {},
@@ -79,6 +91,11 @@ class _Api extends FinanceApi {
   }
 
   final gets = <String>[];
+  final optionQueries = <Map<String, dynamic>?>[];
+  bool oldCacheOnly = false;
+  bool missingHouses = false;
+  Completer<void>? houseDelay;
+  List<Map<String, dynamic>> houses = const [];
   final writes = <(String, Map<String, dynamic>)>[];
   bool timeout = false;
   bool bankConflict = false;
@@ -115,6 +132,18 @@ class _Api extends FinanceApi {
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     gets.add(path);
+    if (path == '/journal/options') {
+      optionQueries.add(query);
+      if (oldCacheOnly && query != null) {
+        throw const FinanceOfflineException('Нет свежей копии');
+      }
+      if (query == null) {
+        await houseDelay?.future;
+        if (missingHouses) {
+          throw const FinanceOfflineException('Справочник домов недоступен');
+        }
+      }
+    }
     if (path.startsWith('/journal/results/')) return {'entry_id': 9};
     return switch (path) {
       '/context' => {'today': today},
@@ -144,7 +173,7 @@ class _Api extends FinanceApi {
           account,
           {...bank, 'opening_date': today},
         ],
-        'houses': [],
+        if (query == null) 'houses': houses,
       },
       '/journal/accounts' => [
         {
@@ -320,6 +349,335 @@ Future<void> _fill(WidgetTester t, Map<String, String> values) async {
 }
 
 void main() {
+  testWidgets('Проведение перевода блокирует только снимок его запроса', (
+    t,
+  ) async {
+    final api = _Api();
+    final sync = _OptionsSync();
+    addTearDown(sync.dispose);
+    bindFinanceSync(api, sync);
+    await _open(
+      t,
+      const JournalForm(action: 'transfer', accountId: 42),
+      injected: api,
+    );
+    for (final choice in ['Банк', 'Кассир', 'Сотрудник']) {
+      await _tap(t, 'Выберите');
+      await _tap(t, choice);
+    }
+    await _fill(t, {
+      'amount': '123,45',
+      'document': 'Акт № 5',
+      'description': 'Учебный перевод',
+    });
+    await _tap(t, 'Проверить');
+    final button = find.widgetWithText(FilledButton, 'Провести операцию');
+    expect(t.widget<FilledButton>(button).onPressed, isNull);
+    expect(find.textContaining('Сохранённые данные'), findsOneWidget);
+    sync.stale = '/journal/options';
+    sync.update();
+    await t.pumpAndSettle();
+    expect(t.widget<FilledButton>(button).onPressed, isNotNull);
+    expect(find.textContaining('Сохранённые данные'), findsNothing);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Для перевода, поступления и расхода достаточно лёгкого справочника',
+    (t) async {
+      final api = _Api();
+      final sync = JournalTestSync();
+      final action = ValueNotifier('transfer');
+      addTearDown(action.dispose);
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      await _open(
+        t,
+        ValueListenableBuilder<String>(
+          valueListenable: action,
+          builder: (_, op, _) => JournalForm(action: op, accountId: 42),
+        ),
+        injected: api,
+      );
+      const light = {'include_houses': false};
+      String key() =>
+          t.widget<FinanceSyncBar>(find.byType(FinanceSyncBar)).keys.single;
+      expect(api.optionQueries, [light]);
+      expect(key(), financeReadKey('/journal/options', query: light));
+      expect(find.text('Связи с домом и договором'), findsNothing);
+      await _fill(t, {'amount': '999,10'});
+      sync.changed();
+      await t.pumpAndSettle();
+      expect(api.optionQueries, [light, light]);
+      expect(find.text('999,10'), findsOneWidget);
+      for (final op in ['expense', 'income']) {
+        action.value = op;
+        await t.pumpAndSettle();
+        expect(find.text('Связи с домом и договором'), findsOneWidget);
+        expect(find.text('999,10'), findsNothing);
+        expect(key(), financeReadKey('/journal/options', query: light));
+        expect(find.text('Выбрать дом'), findsOneWidget);
+      }
+      expect(api.optionQueries, [light, light, light, light]);
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  const manual = {
+    'amount': '123,45',
+    'counterparty': 'Сервис',
+    'document': 'Акт № 5',
+    'description': 'Учебная услуга',
+    'reason': 'По договору',
+  };
+  const light = {'include_houses': false};
+
+  for (final action in ['expense', 'income']) {
+    testWidgets(
+      'Операция $action без дома не читает полный список даже при обновлении',
+      (t) async {
+        final api = _Api()..missingHouses = true;
+        final sync = JournalTestSync();
+        bindFinanceSync(api, sync);
+        addTearDown(sync.dispose);
+        await _open(
+          t,
+          JournalForm(action: action, accountId: 42),
+          injected: api,
+        );
+        await _fill(t, manual);
+        sync.changed();
+        await t.pumpAndSettle();
+        await _tap(t, 'Проверить');
+        await _tap(t, 'Провести операцию');
+        expect(api.optionQueries, [light, light]);
+        expect(api.writes.single.$2['amount_cents'], 12345);
+        expect(api.writes.single.$2.containsKey('house_id'), isFalse);
+        expect(api.writes.single.$2.containsKey('house_rule'), isFalse);
+      },
+    );
+  }
+
+  testWidgets(
+    '87 тысяч домов загружаются по запросу, фильтр и выбор переживают проверку',
+    (t) async {
+      final api = _Api()
+        ..houses = List.generate(
+          87000,
+          (i) => {'id': i + 1, 'name': 'Адрес ${i + 1}'},
+        );
+      final sync = _OptionsSync()..stale = '/journal/options';
+      bindFinanceSync(api, sync);
+      addTearDown(sync.dispose);
+      await _open(
+        t,
+        const JournalForm(action: 'income', accountId: 42),
+        injected: api,
+      );
+      await _fill(t, manual);
+      expect(api.optionQueries, [light]);
+      expect(find.textContaining('Сохранённые данные'), findsNothing);
+      await _tap(t, 'Выбрать дом');
+      expect(api.optionQueries, [light, null]);
+      expect(find.textContaining('Сохранённые данные'), findsOneWidget);
+      expect(find.text('Адрес 87000'), findsNothing);
+      final search = find.byKey(const ValueKey('house_search'));
+      await t.ensureVisible(search);
+      await t.enterText(search, '87000');
+      await t.pumpAndSettle();
+      await _tap(t, 'Адрес 87000');
+      await _tap(t, 'Проверить');
+      final button = find.widgetWithText(FilledButton, 'Провести операцию');
+      expect(t.widget<FilledButton>(button).onPressed, isNull);
+      await _tap(t, 'Изменить');
+      expect(find.text('87000'), findsOneWidget);
+      expect(find.text('123,45'), findsOneWidget);
+      sync.stale = '';
+      sync.changed();
+      await t.pumpAndSettle();
+      expect(api.optionQueries, [light, null, null]);
+      expect(find.text('87000'), findsOneWidget);
+      await _tap(t, 'Проверить');
+      await _tap(t, 'Провести операцию');
+      expect(api.writes.single.$2['house_id'], 87000);
+    },
+  );
+
+  testWidgets('Распределение сохраняет выбор из разных результатов поиска', (
+    t,
+  ) async {
+    final api = _Api()
+      ..houses = [
+        for (int id = 1; id <= 100; id++) {'id': id, 'name': 'Адрес $id'},
+        {'id': 112, 'name': 'Речная'},
+        {'id': 222, 'name': 'Центральная'},
+      ];
+    await _open(
+      t,
+      const JournalForm(action: 'expense', accountId: 42),
+      injected: api,
+    );
+    await _fill(t, manual);
+    await _tap(t, 'Поровну между домами');
+    final search = find.byKey(const ValueKey('house_search'));
+    for (final name in ['Центральная', 'Речная']) {
+      await t.ensureVisible(search);
+      await t.enterText(search, name.toUpperCase());
+      await t.pumpAndSettle();
+      await _tap(t, name);
+    }
+    await _tap(t, 'Проверить');
+    expect(find.text('Речная (№ 112) · ${formatMoney(6173)}'), findsOneWidget);
+    expect(
+      find.text('Центральная (№ 222) · ${formatMoney(6172)}'),
+      findsOneWidget,
+    );
+    await _tap(t, 'Провести операцию');
+    expect(api.optionQueries, [light, null]);
+    expect(api.writes.single.$2['house_rule'], {
+      'method': 'equal',
+      'version': 1,
+      'house_ids': [112, 222],
+    });
+  });
+
+  testWidgets('Отзыв прав раньше ответа скрывает адреса и ввод', (t) async {
+    final api = _Api()
+      ..houses = [
+        {'id': 12, 'name': 'Скрытый адрес'},
+      ];
+    final delayed = api.houseDelay = Completer<void>();
+    final sync = JournalTestSync();
+    bindFinanceSync(api, sync);
+    addTearDown(sync.dispose);
+    await _open(
+      t,
+      const JournalForm(action: 'expense', accountId: 42),
+      injected: api,
+    );
+    await _fill(t, manual);
+    final open = find.text('Поровну между домами');
+    await t.ensureVisible(open);
+    await t.tap(open);
+    await t.pump();
+    expect(api.optionQueries, [light, null]);
+    sync.update(denied: true);
+    await t.pump();
+    delayed.complete();
+    await t.pumpAndSettle();
+    expect(find.text('Скрытый адрес'), findsNothing);
+    expect(find.text('123,45'), findsNothing);
+    expect(find.text('Проверить'), findsNothing);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Ошибка домов оставляет ввод, повтор и событие обновляют выбранные дома',
+    (t) async {
+      final api = _Api()
+        ..missingHouses = true
+        ..houses = [
+          {'id': 12, 'name': 'Первый'},
+          {'id': 23, 'name': 'Второй'},
+        ];
+      final sync = JournalTestSync();
+      bindFinanceSync(api, sync);
+      addTearDown(sync.dispose);
+      await _open(
+        t,
+        const JournalForm(action: 'expense', accountId: 42),
+        injected: api,
+      );
+      await _fill(t, manual);
+      await _tap(t, 'Поровну между домами');
+      expect(find.text('Справочник домов недоступен'), findsOneWidget);
+      await _tap(t, 'Проверить');
+      expect(find.text('Провести операцию'), findsNothing);
+      api.missingHouses = false;
+      final delayed = api.houseDelay = Completer<void>();
+      final retry = find.text('Повторить загрузку домов');
+      await t.ensureVisible(retry);
+      await t.tap(retry);
+      await t.pump();
+      sync.changed();
+      await t.pump();
+      expect(api.optionQueries, [light, null, null]);
+      delayed.complete();
+      await t.pumpAndSettle();
+      expect(api.optionQueries, [light, null, null, null]);
+      expect(find.text('123,45'), findsOneWidget);
+      await _tap(t, 'Второй');
+      await _tap(t, 'Первый');
+      await _tap(t, 'Проверить');
+      api.houses = [api.houses.first];
+      sync.changed();
+      await t.pumpAndSettle();
+      expect(find.text('Проверьте выбор дома.'), findsOneWidget);
+      expect(
+        t
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Провести операцию'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  testWidgets('Старая офлайн-копия доступна для поступления с домом', (
+    t,
+  ) async {
+    final api = _Api()
+      ..oldCacheOnly = true
+      ..houses = [
+        {'id': 25, 'name': 'Пятый дом'},
+      ];
+    final sync = JournalTestSync(offline: true);
+    bindFinanceSync(api, sync);
+    addTearDown(sync.dispose);
+    await _open(
+      t,
+      const JournalForm(action: 'income', accountId: 42),
+      injected: api,
+    );
+    expect(api.optionQueries, [light, null]);
+    expect(t.widget<FinanceSyncBar>(find.byType(FinanceSyncBar)).keys, [
+      '/journal/options',
+    ]);
+    await _fill(t, manual);
+    await _tap(t, 'Выбрать дом');
+    await _tap(t, 'Не выбрано');
+    await _tap(t, 'Пятый дом');
+    await _tap(t, 'Проверить');
+    expect(find.text('Пятый дом'), findsOneWidget);
+    expect(find.text('Сохранить на проверку'), findsOneWidget);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets('Без сети перевод может читать полную копию прежней версии', (
+    t,
+  ) async {
+    final api = _Api()..oldCacheOnly = true;
+    final sync = JournalTestSync(offline: true);
+    addTearDown(sync.dispose);
+    bindFinanceSync(api, sync);
+    await _open(
+      t,
+      const JournalForm(action: 'transfer', accountId: 42),
+      injected: api,
+    );
+    expect(api.optionQueries, [
+      {'include_houses': false},
+      null,
+    ]);
+    expect(find.text('Между своими счетами'), findsOneWidget);
+    expect(t.widget<FinanceSyncBar>(find.byType(FinanceSyncBar)).keys, [
+      '/journal/options',
+    ]);
+    expect(api.writes, isEmpty);
+  });
+
   testWidgets('Номер из выписки уже учтён. Повторное проведение недоступно', (
     t,
   ) async {

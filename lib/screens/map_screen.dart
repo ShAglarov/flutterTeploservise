@@ -3582,12 +3582,6 @@ class MapScreenState extends ConsumerState<MapScreen>
     final tileConfig = ref.watch(resolvedMapTileSourceProvider);
 
     final offlineTiles = ref.watch(isOfflineProvider);
-    ref.listen<bool>(isOfflineProvider, (wasOffline, offline) {
-      if (wasOffline == true && !offline &&
-          ref.read(advanceMenuProvider).asData?.value.isEmpty == true) {
-        ref.invalidate(advanceMenuProvider);
-      }
-    });
     _chooseInitialArea(rawMapData, offlineTiles);
 
     return Scaffold(
@@ -5108,7 +5102,10 @@ class MapScreenState extends ConsumerState<MapScreen>
           accentColor: Colors.teal,
           onTap: () => Navigator.push(
             context,
-            MaterialPageRoute<void>(builder: (_) => const FinanceHome()),
+            MaterialPageRoute<void>(
+              settings: FinanceHome.hostSettings,
+              builder: (_) => const FinanceHome(),
+            ),
           ),
         ),
       // Подменю отчётов: отчёты по инцидентам/сменам + реестры и конструктор из настроек.

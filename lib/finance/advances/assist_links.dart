@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/permission_key.dart';
+import '../../providers/connectivity_provider.dart';
 import '../../screens/settings/settings_catalog.dart';
 import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
 import 'api.dart';
+import 'tasks_push.dart' show advanceAudience;
 
 const advancePath = '/finance/advances';
 const advanceTitle = 'Подотчёт и закупки';
@@ -32,12 +34,23 @@ final advanceMenuProvider = FutureProvider.autoDispose<Set<String>>((
 ) async {
   final org = ref.watch(currentOrganizationProvider);
   ref.watch(tenantSessionProvider);
-  ref.watch(currentOrganizationFunctionProvider);
+  final mode = ref.watch(currentOrganizationFunctionProvider);
   final permissions = ref.watch(permissionStateProvider);
-  if (org == null || org <= 0 || !permissions.isLoaded) return const {};
+  if (org == null || org <= 0 ||
+      !advanceAudience(permissions, mode.apiValue)) {
+    return const {};
+  }
+  // The consumer owns recovery. Listening on MapScreen used to start a
+  // request even when nobody had opened advances or enabled Spotlight.
+  var retry = true;
+  ref.listen<bool>(isOfflineProvider, (previous, offline) {
+    if (previous == true && !offline && retry) ref.invalidateSelf();
+  });
+  if (ref.read(isOfflineProvider)) return const {};
   final api = ref.watch(advanceApiProvider);
   try {
     final result = await api.get('', query: {'context_only': true});
+    retry = false;
     final context = result is Map ? result['context'] : null;
     if (context is! Map ||
         context['organization_id'] != org ||
@@ -49,7 +62,8 @@ final advanceMenuProvider = FutureProvider.autoDispose<Set<String>>((
         (s) => s.startsWith('advance.'),
       ),
     );
-  } on AdvanceException {
+  } on AdvanceException catch (error) {
+    retry = error.statusCode == null || error.statusCode! >= 500;
     return const {};
   }
 });

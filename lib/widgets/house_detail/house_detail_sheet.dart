@@ -12,6 +12,7 @@ import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../models/permission_key.dart';
 import '../house_action_access.dart';
+import '../house_balance_notice.dart';
 import '../../providers/map_providers.dart';
 import '../../screens/accounts_list_screen.dart';
 import '../../screens/announcement_editor_screen.dart';
@@ -50,6 +51,7 @@ Future<void> showHouseDetailSheet(
   void Function(BoilerHouseResponse bh)? onEditBoilerHouse,
   Future<void> Function(SavedLocationResponse loc)? onCreateIncident,
 }) {
+  final noticePage = ModalRoute.of(context);
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -57,6 +59,7 @@ Future<void> showHouseDetailSheet(
     backgroundColor: Colors.transparent,
     constraints: const BoxConstraints(maxWidth: 1120),
     builder: (sheetCtx) => _HouseDetailSheet(
+      noticePage: noticePage,
       initialLocation: initialLocation,
       onEditLocation: onEditLocation,
       onDraw3DBuilding: onDraw3DBuilding,
@@ -70,6 +73,7 @@ Future<void> showHouseDetailSheet(
 }
 
 class _HouseDetailSheet extends ConsumerStatefulWidget {
+  final ModalRoute<dynamic>? noticePage;
   final SavedLocationResponse initialLocation;
   final bool sourceOnly;
   final ValueChanged<SavedLocationResponse>? onDraw3DBuilding;
@@ -81,6 +85,7 @@ class _HouseDetailSheet extends ConsumerStatefulWidget {
   final Future<void> Function(SavedLocationResponse loc)? onCreateIncident;
 
   const _HouseDetailSheet({
+    this.noticePage,
     required this.initialLocation,
     this.sourceOnly = false,
     this.onDraw3DBuilding,
@@ -122,7 +127,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
       }
       if (event.action == RealtimeAction.delete) {
         _closeDeletedHouse();
-      } else if (event.action == RealtimeAction.update &&
+      } else if (!_togglingOffBalance && event.action == RealtimeAction.update &&
           event.entityData?['is_off_balance'] == true &&
           widget.initialLocation.isOffBalance != true) {
         _closeMovedOffBalance();
@@ -152,9 +157,13 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
         !ref.read(houseActionsProvider).manage) {
       return;
     }
+    final owner = ref.read(houseSessionProvider);
+    bool canRead() => canUseRecord && owner == ref.read(houseSessionProvider) &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead);
+    if (!canRead()) return;
     final currentlyOff = loc.isOffBalance == true;
     final targetOff = !currentlyOff;
-    final reasonCtrl = TextEditingController();
+    var reason = '';
 
     final confirmed = await showDialog<bool>(
       context: sheetCtx,
@@ -210,7 +219,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
                 if (targetOff) ...[
                   const SizedBox(height: 14),
                   TextField(
-                    controller: reasonCtrl,
+                    onChanged: (value) => reason = value.trim(),
                     maxLength: 60,
                     decoration: const InputDecoration(
                       labelText: 'Причина (необязательно)',
@@ -252,57 +261,40 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
       },
     );
 
-    final reason = reasonCtrl.text.trim();
-    reasonCtrl.dispose();
 
-    if (!mounted || confirmed != true || !canUseRecord || loc.id != initialLocation.id ||
+    if (!mounted || confirmed != true || !canRead() || loc.id != initialLocation.id ||
         !ref.read(houseActionsProvider).manage) {
       return;
     }
 
     setState(() => _togglingOffBalance = true);
-    final session = TenantService.sessionGeneration;
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
-      await ref.read(locationServiceProvider).setOffBalance(
-            loc.id,
-            isOffBalance: targetOff,
-            reason: targetOff && reason.isNotEmpty ? reason : null,
-          );
-      if (!canUseRecord || loc.id != initialLocation.id) return;
-      final message = targetOff
-          ? 'Дом «${loc.name}» снят с баланса и исключён из отчётов и ГИС ЖКХ'
-          : 'Дом «${loc.name}» возвращён на баланс';
-      closeRecord(
-        message,
-        notice: SnackBar(
-          content: Text(message),
-          duration: const Duration(seconds: 5),
-          action: targetOff
-              ? SnackBarAction(
-                  label: 'Открыть',
-                  onPressed: () {
-                    if (!navigator.mounted || session != TenantService.sessionGeneration) return;
-                    navigator.push(
-                      MaterialPageRoute(
-                        builder: (_) => const OffBalanceScreen(),
-                      ),
-                    );
-                  },
-                )
-              : null,
-        ),
+      await changeHouseBalanceWithNotice(
+        context,
+        id: loc.id,
+        name: loc.name,
+        offBalance: targetOff,
+        noticePage: widget.noticePage,
+        reason: reason,
+        current: () => canRead() && loc.id == initialLocation.id,
+        present: (message, notice) => closeRecord(message, notice: notice),
+        openArchive: !targetOff ? null : () {
+          if (!navigator.mounted) return;
+          navigator.push(MaterialPageRoute(builder: (_) => const OffBalanceScreen()));
+        },
       );
     } catch (e) {
-      if (!mounted || !canUseRecord) return;
-      setState(() => _togglingOffBalance = false);
+      if (!mounted || !canRead()) return;
       messenger?.showSnackBar(
         SnackBar(
           content: Text('Не удалось изменить статус: ${ErrorMessageMapper.map(e)}'),
           backgroundColor: AppTheme.red(context),
         ),
       );
+    } finally {
+      if (mounted && !recordRemoved) setState(() => _togglingOffBalance = false);
     }
   }
 
@@ -374,6 +366,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet>
         backgroundColor: Colors.transparent,
         constraints: const BoxConstraints(maxWidth: 1120),
         builder: (_) => _HouseDetailSheet(
+          noticePage: widget.noticePage,
           initialLocation: source,
           sourceOnly: true,
           onEditLocation: onEditLocation,

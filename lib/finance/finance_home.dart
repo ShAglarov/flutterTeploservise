@@ -232,6 +232,12 @@ Widget _screen(MoneyPage page, PermissionSnapshot rights) => switch (page) {
 
 class FinanceHome extends StatelessWidget {
   const FinanceHome({super.key, this.initial});
+
+  // The host opens from the map or the settings catalog, both at "/".
+  // Flutter skips unnamed routes when reporting pops to the browser. Give
+  // the host its original address so a closed report or shift cannot linger.
+  static const hostSettings = RouteSettings(name: Navigator.defaultRouteName);
+
   final MoneyPage? initial;
   @override
   Widget build(BuildContext context) => _SessionBoundary(

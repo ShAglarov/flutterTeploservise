@@ -85,6 +85,62 @@ class _Boilers extends Fake implements BoilerHouseService {
   Future<void> Function()? beforeWrite;
   String? saved;
 
+  final createdIds = <String?>[];
+  bool includeCreated = false;
+  @override
+  Future<BoilerHouseResponse> createBoilerHouse(
+    BoilerHouseCreate boilerHouse, {
+    String? idempotencyKey,
+  }) async {
+    createdIds.add(boilerHouse.boilerHouseUUID);
+    throw DioException.connectionError(
+      requestOptions: RequestOptions(
+        method: 'POST',
+        baseUrl: 'https://test.invalid/api/v1',
+        path: '/boiler-houses/',
+        headers: {'Idempotency-Key': 'test-create-93417'},
+        extra: {'ws_command_sent': true},
+      ),
+      reason: '1012',
+    );
+  }
+
+  @override
+  Future<List<BoilerHouseResponse>> getAllBoilerHouses({bool forceRefresh = false}) async {
+    expect(forceRefresh, isTrue);
+    return [
+      for (final id in [21, if (includeCreated) 29])
+        BoilerHouseResponse(
+          id: id,
+          address: 'Учебная 93417 а',
+          latitude: 42.985,
+          longitude: 47.505,
+          createdAt: '2026-01-01',
+          boilerHouseUUID: id == 21 ? 'other' : createdIds.single,
+        ),
+    ];
+  }
+
+  int reads = 0;
+  @override
+  Future<BoilerHouseResponse> getBoilerHouse(
+    int id, {
+    bool requireServer = false,
+    bool Function()? isCurrent,
+  }) async {
+    expect(requireServer, isTrue);
+    expect(isCurrent?.call(), isTrue);
+    expect(id, 42);
+    reads++;
+    return BoilerHouseResponse(
+      id: id,
+      address: 'Учебная 93417 а',
+      latitude: 42.985,
+      longitude: 47.505,
+      createdAt: '2026-01-01',
+    );
+  }
+
   @override
   Future<BoilerHouseResponse> updateBoilerHouse(
     int id,
@@ -262,6 +318,7 @@ Future<_Boilers> _open(
   bool canEditOffline = false,
   int Function()? session,
   _Locations? locations,
+  Future<String> Function(RequestOptions)? onReceipt,
   _Repository? repo,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -279,6 +336,11 @@ Future<_Boilers> _open(
     ..interceptors.add(
       InterceptorsWrapper(
         onRequest: (req, handler) async {
+          if (req.path == '/sync/write-receipt' && onReceipt != null) {
+            final status = await onReceipt(req);
+            handler.resolve(Response(requestOptions: req, data: {'state': status}, statusCode: 200));
+            return;
+          }
           final data = repo is _Directory ? repo.response(req) : [];
           if (repo is _Directory && req.queryParameters['with_boiler_counts'] == true) {
             await repo.delayCount?.future;
@@ -872,6 +934,127 @@ void main() {
       expect(boilers.deleted, revoke ? isEmpty : [42]);
     }
   });
+
+  testWidgets('Котельная 1012. Сверяем создание по UUID, а не по похожему адресу', (tester) async {
+    final checks = <RequestOptions>[];
+    final api = await _open(
+      tester, ActionRights(_all),
+      onReceipt: (request) async {
+        checks.add(request);
+        return 'confirmed';
+      },
+    );
+    final result = showDialog<BoilerHouseResponse>(
+      context: tester.element(find.byType(MapScreen)),
+      builder: (_) => const BoilerHouseFormDialog(position: LatLng(42.985, 47.505)),
+    );
+    await tester.pumpAndSettle();
+    final form = find.byType(BoilerHouseFormDialog);
+    final field = find.descendant(of: form, matching: find.byType(EditableText)).first;
+    await tester.enterText(field, 'Учебная 93417 а');
+    await tester.pump();
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    expect(checks.single.headers['X-Command-Endpoint'], 'POST /api/v1/boiler-houses/');
+    expect(api.createdIds.single, isNotNull);
+    expect(form, findsOneWidget);
+    await tester.tap(find.descendant(of: form, matching: find.byTooltip('Закрыть')));
+    await tester.pumpAndSettle();
+    expect(find.text('Закрыть проверку?'), findsOneWidget);
+    await tester.tap(find.text('Остаться'));
+    await tester.pumpAndSettle();
+    api.includeCreated = true;
+    await tester.tap(find.text('Проверить'));
+    await tester.pumpAndSettle();
+    expect(form, findsNothing);
+    expect((await result)?.id, 29);
+    expect(api.createdIds, hasLength(1));
+    expect(checks, hasLength(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  test('Котельная 1012. Правка без выбора УК не должна отвязывать её', () {
+    final body = BoilerHouseUpdate(address: 'Учебная 93417 а', totalBoilersCount: 3).toJson();
+    expect(body.containsKey('management_company_id'), isFalse);
+    expect(BoilerHouseUpdate(managementCompanyId: '4').toJson()['management_company_id'], '4');
+  });
+
+  for (final scenario in ['confirmed', 'processing', 'rejected', 'revoked', 'changed']) {
+    testWidgets('Котельная 1012. Потеря ответа при сохранении, $scenario', (tester) async {
+      final rights = ActionRights(_edit);
+      final repo = _Repository();
+      final checks = <RequestOptions>[];
+      var writes = 0;
+      var status = scenario;
+      final delayed = Completer<void>();
+      final service = await _open(
+        tester,
+        rights,
+        repo: repo,
+        canEditOffline: true,
+        onReceipt: (request) async {
+          checks.add(request);
+          if (scenario == 'revoked' || scenario == 'changed') await delayed.future;
+          return status;
+        },
+      );
+      service.beforeWrite = () async {
+        writes++;
+        throw DioException.connectionError(
+          requestOptions: RequestOptions(
+            method: 'PUT',
+            baseUrl: 'https://test.invalid/api/v1',
+            path: '/boiler-houses/42',
+            headers: {'Idempotency-Key': 'test-command-93417'},
+            extra: {'ws_command_sent': true},
+          ),
+          reason: '1012',
+        );
+      };
+      await _menu(tester);
+      await tester.tap(find.text('Редактировать'));
+      await tester.pumpAndSettle();
+      final field = find.byWidgetPredicate((w) => w is EditableText && w.controller.text == _address);
+      await tester.enterText(field, 'Учебная 93417 а');
+      await tester.pump();
+      await tester.tap(find.text('Сохранить'));
+      await tester.pump();
+      if (scenario == 'revoked' || scenario == 'changed') {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (scenario == 'revoked') {
+          rights.change(_read);
+        } else {
+          await tester.enterText(find.byWidgetPredicate((w) => w is EditableText &&
+              w.controller.text == 'Учебная 93417 а'), 'Новый ввод');
+        }
+        status = 'confirmed';
+        delayed.complete();
+      }
+      await tester.pumpAndSettle();
+      expect(checks, isNotEmpty);
+      expect(checks.first.method, 'GET');
+      expect(checks.first.headers['X-Command-Key'], 'test-command-93417');
+      expect(checks.first.headers['X-Command-Endpoint'], 'PUT /api/v1/boiler-houses/42');
+      if (scenario == 'processing') {
+        expect(find.text('Проверить'), findsOneWidget);
+        status = 'confirmed';
+        await tester.tap(find.text('Проверить'));
+        await tester.pumpAndSettle();
+      }
+      if (scenario == 'revoked' || scenario == 'rejected' || scenario == 'changed') {
+        expect(find.byType(BoilerHouseFormDialog), findsOneWidget);
+        expect(find.text('Котельная успешно обновлена'), findsNothing);
+        if (scenario == 'changed') expect(find.text('Новый ввод'), findsOneWidget);
+        if (scenario == 'revoked') expect(service.reads, 0);
+      } else {
+        expect(find.byType(BoilerHouseFormDialog), findsNothing);
+        expect(service.reads, 1);
+      }
+      expect(repo.queued, isNull);
+      expect(writes, 1);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('Редактор с правом изменения может открыть форму котельной', (tester) async {
     await _open(tester, ActionRights(_edit));

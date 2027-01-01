@@ -375,7 +375,10 @@ void main() {
               overrides: [
                 currentOrganizationProvider.overrideWithBuild((_, _) => 7),
                 permissionStateProvider.overrideWithBuild(
-                  (_, _) => const PermissionSnapshot(isLoaded: true),
+                  (_, _) => const PermissionSnapshot(
+                    isLoaded: true,
+                    permissions: {'advance.buy': true},
+                  ),
                 ),
                 advanceApiProvider.overrideWithValue(server.api),
               ],
