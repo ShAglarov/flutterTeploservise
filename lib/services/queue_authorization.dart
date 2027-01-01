@@ -23,6 +23,7 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
   int? confirmedSession;
   Future<bool>? rightsCheck;
   bool Function()? waitingForProfile;
+  bool savingRights = false;
 
   Future<bool> awaitChecks(
     int generation,
@@ -81,16 +82,19 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
       final checking = ref
           .read(permissionStateProvider.notifier)
           .verifyFromServer();
+      savingRights = false;
       rightsCheck = checking;
       final profile = ref.refresh(currentUserProvider.future);
       waitingForProfile = () =>
           ref.mounted &&
           generation == session.generation &&
           gate.isGenerationCurrent(gateGeneration) &&
-          ref.read(permissionCheckProvider) == PermissionCheck.confirmed &&
           ref.read(permissionStateProvider).isLoaded &&
-          ref.read(currentUserProvider).isLoading &&
-          identical(profile, ref.read(currentUserProvider.future));
+          (savingRights ||
+              ref.read(permissionCheckProvider) == PermissionCheck.confirmed) &&
+          (savingRights && ref.read(currentProfileConfirmedProvider) ||
+              ref.read(currentUserProvider).isLoading &&
+                  identical(profile, ref.read(currentUserProvider.future)));
       final results = await Future.wait([checking, profile.then((_) => true)]);
       if (!results.first) return false;
 
@@ -113,7 +117,9 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
         logDebug(
           'Проверка очереди: права=${rights.name}, ожидание профиля=$profilePending',
         );
-        ref.read(permissionStateProvider.notifier).expireVerification(pending);
+        final permissions = ref.read(permissionStateProvider.notifier);
+        savingRights = permissions.savingAccepted(pending);
+        permissions.expireVerification(pending);
       }
     },
   );
@@ -123,7 +129,9 @@ enum QueueAccessPhase { idle, checking, deferred }
 
 /// Показывает и автоматическую проверку. Открытие центра не инициирует
 /// запросов профиля, изменения допуска или повтора операций.
-final queueAccessPhaseProvider = StreamProvider.autoDispose<QueueAccessPhase>((ref) {
+final queueAccessPhaseProvider = StreamProvider.autoDispose<QueueAccessPhase>((
+  ref,
+) {
   final access = ref.watch(queueAuthorizationProvider);
   return Stream.multi((events) {
     void publish() => events.add(access._phase.value);
@@ -197,7 +205,7 @@ class QueueAuthorization {
     return result.future;
   }
 
-  /// Если проверка профиля заняла дольше тайм-аута, оба фоновых
+  /// Если загрузка профиля или сохранение подтверждённых прав затянулись, оба фоновых
   /// обработчика могли уже пропустить свой тик. Только при восстановлении
   /// связи один раз проверяем заново обе части допуска. Старый ответ
   /// не разрешает отправку. Отказ и смена сеанса не вызывают повтор.

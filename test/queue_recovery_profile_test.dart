@@ -58,6 +58,17 @@ const _grants = {
   'heating_network.write': false,
 };
 
+class _HoldCache extends PermissionService {
+  _HoldCache(super.dio);
+  Completer<void>? active;
+  @override
+  Future<void> saveToCache(PermissionSnapshot snapshot) async {
+    final cache = active;
+    if (cache != null) await cache.future;
+    await super.saveToCache(snapshot);
+  }
+}
+
 class _Queues {
   final db = AppDatabase.forTesting(NativeDatabase.memory());
   final server = FakeAdapter();
@@ -137,11 +148,13 @@ class _Queues {
     );
   }
 
-  Future<void> openSession() async {
+  Future<void> openSession({PermissionService? permissions}) async {
     container = ProviderContainer(
       retry: (_, _) => null,
       overrides: [
         databaseProvider.overrideWithValue(db),
+        if (permissions != null)
+          permissionServiceProvider.overrideWithValue(permissions),
         offlineAuthVaultProvider.overrideWith(
           (_) => OfflineAuthVaultService(
             read: (key) async => storage[key],
@@ -605,6 +618,61 @@ void main() {
         expect(q.calls(_profile), count);
       },
     );
+  }
+
+  for (final mode in [
+    'разрешено',
+    'отказ',
+    'смена сети',
+    'отзыв',
+    'ожидание профиля',
+  ]) {
+    testWidgets('Сохранение прав при восстановлении · $mode', (t) async {
+      final cache = _HoldCache(q.dio);
+      await t.runAsync(() async {
+        q.container.dispose();
+        await q.openSession(permissions: cache);
+      });
+      q.network(false);
+      final hold = cache.active = Completer<void>();
+      final profile = mode == 'ожидание профиля' ? q.holdFirst(_profile) : null;
+      if (mode == 'отказ') {
+        q.server.on('GET', _permissions, (_) => const FakeReply(403));
+      }
+      q.network(true);
+      var done = false;
+      q.reconnect().then((_) => done = true);
+      await _tick(t);
+      expect(q.calls(_permissions), 1);
+      expect(
+        q.container.read(permissionCheckProvider),
+        PermissionCheck.checking,
+      );
+      if (mode == 'смена сети') {
+        q.network(false);
+        q.network(true);
+      }
+      if (mode == 'отзыв') {
+        q.server.on('GET', _permissions, (_) => const FakeReply(403));
+      }
+      await t.pump(const Duration(seconds: 45));
+      await _tick(t);
+      expect(q.calls(_house), 0);
+      expect(q.calls(_payment), 0);
+      hold.complete();
+      profile?.complete();
+      await _tick(t);
+      expect(done, isTrue);
+      if (mode == 'разрешено' || mode == 'ожидание профиля') {
+        q.expectOnce();
+      } else {
+        expect(q.calls(_house), 0);
+        expect(q.calls(_payment), 0);
+      }
+      final requests = mode == 'отказ' || mode == 'смена сети' ? 1 : 2;
+      expect(q.calls(_profile), requests);
+      expect(q.calls(_permissions), requests);
+    });
   }
 
   for (final delayed in [_profile, _permissions]) {

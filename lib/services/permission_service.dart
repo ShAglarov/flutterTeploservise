@@ -145,6 +145,12 @@ typedef _CheckAttempt = ({_Session session, int gate, Object? denial});
 
 class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   Future<bool>? _inFlightLoad;
+  bool Function()? _savingAccepted;
+
+  /// Положительный ответ уже принят. При смене владельца, отказе или
+  /// изменении прав он не может быть основанием даже для новой проверки.
+  bool savingAccepted(Future<bool> check) =>
+      identical(_inFlightLoad, check) && _savingAccepted?.call() == true;
   Completer<bool>? _expiry;
   _CheckAttempt? _loadingFor;
   Object? _denial;
@@ -272,7 +278,9 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   Future<bool> verifyFromServer() {
     final gate = ref.read(backgroundProcessGateProvider);
     final attempt = (session: _session, gate: gate.generation, denial: _denial);
-    if (_loadingFor == attempt && _inFlightLoad != null) return _inFlightLoad!;
+    if (_loadingFor == attempt && _inFlightLoad != null && _expiry?.isCompleted != true) {
+      return _inFlightLoad!;
+    }
     _loadingFor = attempt;
     final expiry = _expiry = Completer<bool>();
     final request = Future.any<bool>([
@@ -340,7 +348,13 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
           (updates == _updates || snapshot.version > state.version)) {
         _publish(snapshot);
         final accepted = state;
-        await _persist(accepted);
+        bool saving() => current() && updates == _updates && identical(state, accepted);
+        _savingAccepted = saving;
+        try {
+          await _persist(accepted);
+        } finally {
+          if (identical(_savingAccepted, saving)) _savingAccepted = null;
+        }
         confirmed = accepted.isLoaded && _current(session) && identical(state, accepted);
       } else {
         await _writes;
