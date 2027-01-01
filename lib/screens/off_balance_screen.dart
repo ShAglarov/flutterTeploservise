@@ -10,7 +10,9 @@ import '../widgets/house_selection_dialog.dart';
 import '../widgets/house_kind_filter.dart';
 import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
+import '../services/offline_cache_interceptor.dart' show offlineBypassExtraKey;
 import '../services/permission_service.dart';
+import '../services/realtime_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
@@ -92,6 +94,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
   final TextEditingController _searchCtrl = TextEditingController();
   Timer? _searchDebounce;
+  Timer? _recovery;
+  StreamSubscription<void>? _reconnect;
 
   @override
   void initState() {
@@ -100,33 +104,60 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         ? widget.initialTab
         : 'houses';
     _loadAll();
+    ref.listenManual(isOfflineProvider, (previous, offline) {
+      if (previous == true && !offline) _scheduleRecovery();
+    });
+    _reconnect = ref.read(realtimeServiceProvider).onReconnect.listen((_) => _scheduleRecovery());
     subscribeRealtime(
       const {'saved_location', 'account', 'payment_document', 'cashier_operation'},
       readsFromServer: true,
-      onEvents: (_) => _loadAll(silent: true),
+      onEvents: (_) {
+        if (_recovery?.isActive != true) _loadAll(silent: true);
+      },
     );
   }
 
+  // A return to balance may have happened while no domain events could
+  // arrive. Coalesce connectivity and WS notifications into one fresh read.
+  void _scheduleRecovery() {
+    if (!mounted || _recovery?.isActive == true) return;
+    _recovery = Timer(const Duration(milliseconds: 150), () {
+      if (!_canReadArchive || ref.read(isOfflineProvider)) return;
+      _loadAll(silent: true, fresh: true);
+    });
+  }
+
+  bool get _canReadArchive => mounted && _entryScope == ref.read(houseSessionProvider) &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead);
+
+  bool get _canReadLists => _canReadArchive &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
+
+  Options? _readOptions(bool fresh) => fresh ? Options(extra: {offlineBypassExtraKey: true}) : null;
+
   @override
   void dispose() {
+    _recovery?.cancel();
+    _reconnect?.cancel();
     _searchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadAll({bool silent = false}) async {
-    await _loadSummary(silent: silent);
-    if (!mounted) return;
+  Future<void> _loadAll({bool silent = false, bool fresh = false}) async {
+    await _loadSummary(silent: silent, fresh: fresh);
+    bool canContinue() => mounted && (!fresh || (_canReadLists && !ref.read(isOfflineProvider)));
+    if (!canContinue()) return;
     if (_activeTab == 'accounts' || _accountsLoaded) {
-      await _loadAccounts(silent: silent);
+      await _loadAccounts(silent: silent, fresh: fresh);
     }
-    if (!mounted) return;
+    if (!canContinue()) return;
     if (_activeTab == 'documents' || _docsLoaded) {
-      await _loadDocuments(silent: silent);
+      await _loadDocuments(silent: silent, fresh: fresh);
     }
   }
 
-  Future<void> _loadSummary({bool silent = false}) async {
+  Future<void> _loadSummary({bool silent = false, bool fresh = false}) async {
     final request = ++_summaryRequest;
     if (!silent) {
       setState(() {
@@ -136,7 +167,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/locations/off-balance/summary');
+      final resp = await dio.get('/locations/off-balance/summary', options: _readOptions(fresh));
+      if (fresh && !_canReadArchive) return;
       final data = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
       final rawHouses = (data['houses'] as List?) ?? const [];
       final parsedHouses = rawHouses
@@ -190,7 +222,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     _accounts = [];
   }
 
-  Future<void> _loadAccounts({bool silent = false, bool append = false}) async {
+  Future<void> _loadAccounts({bool silent = false, bool append = false, bool fresh = false}) async {
     if (append && (!_moreAccounts || _loadingAccounts || _loadingMoreAccounts)) return;
     final reqId = ++_accountsRequestId;
     if (append) {
@@ -210,7 +242,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         if (_searchCtrl.text.trim().isNotEmpty) 'search': _searchCtrl.text.trim(),
         if (_selectedLocationId != null) 'location_id': _selectedLocationId,
       };
-      final resp = await dio.get('/accounts/', queryParameters: params);
+      final resp = await dio.get('/accounts/', queryParameters: params, options: _readOptions(fresh));
+      if (fresh && !_canReadLists) return;
       final rawList = resp.data is List ? resp.data as List : const [];
       final parsed = rawList
           .whereType<Map>()
@@ -240,7 +273,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
   }
 
-  Future<void> _loadDocuments({bool silent = false, bool append = false}) async {
+  Future<void> _loadDocuments({bool silent = false, bool append = false, bool fresh = false}) async {
     if (append && (_loadingMoreDocs || _loadingDocs || _docs.length >= _docsTotal)) {
       return;
     }
@@ -268,7 +301,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         if (_onlyDebtors) 'has_debt': true,
         if (q.isNotEmpty) 'search': q,
       };
-      final resp = await dio.get('/payment-documents/', queryParameters: params);
+      final resp = await dio.get('/payment-documents/', queryParameters: params, options: _readOptions(fresh));
+      if (fresh && !_canReadLists) return;
       final body = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
       final rawItems = (body['items'] as List?) ?? const [];
       final parsed = rawItems
