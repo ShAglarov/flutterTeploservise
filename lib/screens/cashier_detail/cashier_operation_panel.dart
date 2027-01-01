@@ -150,6 +150,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   Timer? _debounce;
   CancelToken? _previewCancel;
   int _confirmationRevision = 0;
+  final _periodBox = GlobalKey();
+  final _previewBox = GlobalKey();
+  ({double period, double preview})? _debtPresetSpace;
 
   // Старое нажатие с клавиатуры или из дерева доступности не подтверждает
   // новый расчёт, другую смену или переход в автономный режим.
@@ -404,7 +407,13 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     _schedulePreview(immediate: true);
   }
 
-  void _schedulePreview({bool immediate = false, bool togglingRounding = false}) {
+  void _schedulePreview({bool immediate = false, bool togglingRounding = false, bool debtPreset = false}) {
+    // При выборе остатка чип месяца исчезает до ответа. Оставляем его место
+    // и высоту расчёта, чтобы под курсор не попала дата вместо примечания.
+    _debtPresetSpace = debtPreset ? (
+      period: _periodBox.currentContext?.size?.height ?? 0,
+      preview: _previewBox.currentContext?.size?.height ?? 0,
+    ) : null;
     if (_mode == CashierPanelMode.pay) _confirmationRevision++;
     _debounce?.cancel();
     _previewCancel?.cancel();
@@ -1427,10 +1436,14 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
 
           // Живой предпросмотр «Было → Стало»
           const SizedBox(height: 12),
-          CashierPreviewDiffBox(
-            preview: _preview,
-            loading: _previewLoading,
-            error: _previewError,
+          ConstrainedBox(
+            key: _previewBox,
+            constraints: BoxConstraints(minHeight: _previewLoading ? _debtPresetSpace?.preview ?? 0 : 0),
+            child: CashierPreviewDiffBox(
+              preview: _preview,
+              loading: _previewLoading,
+              error: _previewError,
+            ),
           ),
 
           // Inline-ошибка валидации
@@ -1718,8 +1731,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                     : () {
                         _serviceAmountCtrl.text =
                             _currentServiceRow!.debtEnd.toStringAsFixed(2);
-                          _amountFieldError = null;
-                        _schedulePreview(immediate: true);
+                        _amountFieldError = null;
+                        _schedulePreview(immediate: true, debtPreset: true);
                       },
               ),
             ),
@@ -1774,19 +1787,23 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             ),
         ],
         const SizedBox(height: 6),
-        CashierPaymentPeriod(
-          key: ValueKey(widget.details.id),
-          details: widget.details,
-          preview: _preview,
-          smart: _paySubMode == CashierPaySubMode.smart,
-          enabled: !_busy && !widget.isDocumentDeleted,
-          selection: _paymentPeriod,
-          onSelect: _selectPeriod,
-          writeoff: _autoWriteoffRounding,
-          onWriteoff: (value) {
-            setState(() => _autoWriteoffRounding = value);
-            _schedulePreview(immediate: true, togglingRounding: true);
-          },
+        ConstrainedBox(
+          key: _periodBox,
+          constraints: BoxConstraints(minHeight: _previewLoading ? _debtPresetSpace?.period ?? 0 : 0),
+          child: CashierPaymentPeriod(
+            key: ValueKey(widget.details.id),
+            details: widget.details,
+            preview: _preview,
+            smart: _paySubMode == CashierPaySubMode.smart,
+            enabled: !_busy && !widget.isDocumentDeleted,
+            selection: _paymentPeriod,
+            onSelect: _selectPeriod,
+            writeoff: _autoWriteoffRounding,
+            onWriteoff: (value) {
+              setState(() => _autoWriteoffRounding = value);
+              _schedulePreview(immediate: true, togglingRounding: true);
+            },
+          ),
         ),
       ],
     );

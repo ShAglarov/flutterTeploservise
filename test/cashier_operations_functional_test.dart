@@ -72,6 +72,7 @@ class _Fixture {
   bool pending = false;
   Completer<void>? detailsGate;
   bool canApply = true;
+  bool periodChip = false;
   bool waitForPreview = false;
   late final previewReady = Completer<void>();
   bool timeout = false;
@@ -121,6 +122,10 @@ class _Fixture {
               'doc_id': 77,
               'operation': options.data['operation'],
               'can_apply': canApply,
+              if (periodChip)
+                'covered_periods': [
+                  {'kind': 'period', 'period_date': '2026-09-01', 'debt_before': 50.35},
+                ],
               'totals_diff': {'new_debt_end': 0},
             },
             '/payment-documents/77/pay' => paymentReply ?? {},
@@ -224,6 +229,45 @@ Future<void> _amount(WidgetTester tester, String value, {int field = 0}) async {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  for (final bottom in [false, true]) {
+    testWidgets('ПД. Выбор остатка не сдвигает примечание во время расчёта, низ=$bottom', (t) async {
+      f.periodChip = true;
+      await f.open(t, full: true, width: 951);
+      t.view.physicalSize = const Size(951, 839);
+      await t.pumpAndSettle();
+      await _tap(t, _key('cashier_service_row_heating'));
+      final amount = _key('cashier_service_amount_field');
+      final button = _key('cashier_sheet_submit_btn');
+      final note = _key('cashier_note_field');
+      await t.ensureVisible(amount);
+      await t.enterText(amount, '50,74');
+      await t.pump(const Duration(milliseconds: 310));
+      await t.pumpAndSettle();
+      if (bottom) await t.ensureVisible(button);
+      await t.pumpAndSettle();
+      final target = t.getCenter(note);
+      f.waitForPreview = true;
+      await t.tap(find.textContaining('Закрыть долг по услуге'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 80));
+      expect(t.widget<FilledButton>(button).onPressed, isNull);
+      expect(t.getRect(note).contains(target), isTrue);
+      await t.tapAt(target);
+      await t.pump();
+      expect(find.byType(DatePickerDialog), findsNothing);
+      final input = find.descendant(of: note, matching: find.byType(EditableText));
+      expect(t.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+      f.previewReady.complete();
+      await t.pumpAndSettle();
+      expect(f.writes, isEmpty);
+      expect(t.widget<FilledButton>(button).onPressed, isNotNull);
+      await t.enterText(note, 'За отопление');
+      await _tap(t, button);
+      expect(f.writes.single.data['paid_heating'], 50.35);
+      expect(f.writes.single.data['note'], 'За отопление');
+    });
+  }
 
   for (final allowed in [true, false]) {
     testWidgets('ПД. Старое подтверждение после сверки, оплата разрешена=$allowed', (t) async {
