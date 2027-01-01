@@ -16,7 +16,7 @@ const _filterLabels = {
   'house_id': 'Дом №',
   'actor_id': 'Автор №',
   'cashier_id': 'Кассир №',
-  'shift_id': 'Смена №',
+  'shift_id': 'Связанная смена №',
   'min_cents': 'От, ₽',
   'max_cents': 'До, ₽',
 };
@@ -361,6 +361,10 @@ class _FiltersState extends ConsumerState<_Filters>
                             'shift_id',
                           ])
                             field(key),
+                          const JournalNote(
+                            'Фильтр находит возвраты и исправления по смене приёма платежа. '
+                            'Чтобы сверить все движения за смену, откройте «Ещё» → «Смены и выдачи» и выберите смену.',
+                          ),
                         ],
                       ),
                     ),
