@@ -512,6 +512,8 @@ class PaymentDocumentsScreen extends ConsumerStatefulWidget {
   ConsumerState<PaymentDocumentsScreen> createState() => _PaymentDocumentsScreenState();
 }
 
+enum _TotalsDisplay { ready, checking, interim }
+
 class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     with RealtimeScreenMixin<PaymentDocumentsScreen>, ServerRecovery<PaymentDocumentsScreen>,
         CashierDeskUpdates<PaymentDocumentsScreen> {
@@ -540,6 +542,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   bool _waitingForStats = false;
   Timer? _statsGrace;
   bool? _queuedWindow;
+  bool _coalescedChanges = false;
   bool _queuedPeriods = false;
   bool _queuedLocations = false;
   bool _queuedDocumentPoint = false;
@@ -567,6 +570,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   // к выбранному кассиру и поиску, даже пока новая страница загружается.
   void _clearDocumentResults() {
     _stats = {};
+    _totalsDisplay = _TotalsDisplay.ready;
     _documents = [];
     _loadedDocIds.clear();
     _totalCount = 0;
@@ -602,7 +606,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _stopWaitingForStats();
     setState(() {
       _clearDocumentResults();
-      _isLoading = _isLoadingMore = _windowLoading = _updatingStats = false;
+      _isLoading = _isLoadingMore = _windowLoading = false;
       _loadMoreError = null;
       _isNetworkError = false;
       _error = cause is CashierFilterMismatch ? cause.message : ErrorMessageMapper.map(error);
@@ -631,7 +635,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   // Статистика
   Map<String, dynamic> _stats = {};
-  bool _updatingStats = false;
+  _TotalsDisplay _totalsDisplay = _TotalsDisplay.ready;
+  bool get _updatingStats => _totalsDisplay == _TotalsDisplay.checking;
 
   // Экспорт
   bool _isExporting = false;
@@ -986,15 +991,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         _stopWaitingForStats();
         _searchDebounce?.cancel();
         _queuedWindow = null;
+        _coalescedChanges = false;
         _queuedPeriods = _queuedLocations = false;
         _queuedDocumentPoint = _skippedEmptyStats = false;
         setState(() {
           _readRevoked = true;
           _cashier = const CashierAttribution();
-          _documents = [];
-          _loadedDocIds.clear();
-          _stats = {};
-          _totalCount = 0;
+          _clearDocumentResults();
         });
       } else if (_readRevoked) {
         _readRevoked = false;
@@ -1086,6 +1089,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   // окно сразу получает свой requestId, старый ответ больше его не заменит.
   void _refreshAfterReconnect() {
     if (!_readerActive) return;
+    _coalescedChanges = false;
     _queuedWindow = _queuedPeriods = _queuedLocations = true;
     if (_searchDebounce?.isActive != true) _loadDocuments(preserveScroll: true);
   }
@@ -1094,6 +1098,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   // Храним только потребность в одном повторе, без строк и старых фильтров.
   void _queueWindow({bool committed = false, bool periods = false, bool locations = false}) {
     if (!_readerActive) return;
+    _coalescedChanges |= _queuedWindow != null;
     _queuedWindow = committed || _queuedWindow == true;
     _queuedPeriods |= periods;
     _queuedLocations |= locations;
@@ -1191,13 +1196,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
   }
 
-  Future<void> _loadStatistics({bool committed = false}) async {
+  Future<void> _loadStatistics({bool committed = false, Future<void>? pageReady}) async {
     if (!_readerActive) return;
     final request = ++_statisticsRequest;
+    final catchingUp = _totalsDisplay != _TotalsDisplay.ready;
     _waitingForStats = true;
-    // Новая страница уже видна. Не показываем вместе с ней прежний долг,
-    // даже если сводка ещё в пути или загрузить её не удалось.
-    if (_stats.isNotEmpty && !_updatingStats) setState(() => _updatingStats = true);
+    // У последовательного запроса новая страница уже видна. При парном
+    // чтении прежний долг скрываем в момент приёма новых строк.
+    if (pageReady == null && _stats.isNotEmpty && !_updatingStats) {
+      setState(() => _totalsDisplay = _TotalsDisplay.checking);
+    }
     _drainWindow();
     // Сигнал во время GET списка уже запустил повтор для пустой страницы.
     if (request != _statisticsRequest) return;
@@ -1217,13 +1225,21 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       if (!_readerActive || request != _statisticsRequest || _rejectDocumentWindow(e)) return;
       debugPrint('Error loading stats: ${e.runtimeType}');
     }
+    // Отказ в доступе обрабатываем сразу, успешный ответ относится только
+    // к своей странице. Смена запроса во время ожидания отменяет оба ответа.
+    if (pageReady != null) await pageReady;
     if (!_readerActive || request != _statisticsRequest) return;
     _skippedEmptyStats = false;
+    // По одному сигналу во время каждой сверки — тоже непрерывный поток.
+    final pending = _queuedWindow != null;
+    _coalescedChanges |= catchingUp && pending;
     setState(() {
-      // Пока этот GET выполнялся, пришло следующее изменение. Не показываем
-      // промежуточный долг как окончательный до ответа по новой выборке.
-      _updatingStats = _queuedWindow != null;
-      _stats = next;
+      // Одиночное изменение во время сверки скрывает старый итог. При потоке
+      // показываем завершённую пару чтений с пометкой до последнего ответа.
+      _totalsDisplay = !pending
+          ? _TotalsDisplay.ready
+          : pageReady != null ? _TotalsDisplay.interim : _TotalsDisplay.checking;
+      _stats = _error == null ? next : {};
     });
     _stopWaitingForStats();
     _drainWindow();
@@ -1237,6 +1253,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     if (!preserveScroll) _skippedEmptyStats = false;
     _queuedDocumentPoint = false;
     final committed = _queuedWindow == true && !ref.read(isOfflineProvider);
+    // Если за одно чтение накопилось несколько изменений, два последовательных
+    // GET постоянно отстают друг от друга. На повторе начинаем их вместе.
+    // Список не ждёт итоги. Пустая страница сохраняет ускоренный первый повтор.
+    final pair = preserveScroll && _coalescedChanges && _documents.isNotEmpty &&
+        _error == null && !ref.read(isOfflineProvider);
+    _coalescedChanges = false;
+    final pageReady = pair ? Completer<void>() : null;
     if (_queuedWindow != null) {
       _queuedWindow = null;
       if (_queuedPeriods) _loadPeriods(committed: committed);
@@ -1256,6 +1279,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     // (например, удалении последнего ЛС) не заменяем её индикатором.
     if (!preserveScroll || _isLoading || _error != null) {
       setState(() {
+        // При смене периода, дома или фильтра итоги прежней выборки не подходят.
+        _stats = {};
+        _totalsDisplay = _TotalsDisplay.ready;
         _isLoading = true;
         _isLoadingMore = false;
         _loadMoreError = null;
@@ -1275,11 +1301,15 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       params['skip'] = 0;
       params['limit'] = fetchLimit;
 
-      final response = await dio.get(
+      final pageRequest = dio.get(
         '/payment-documents/',
         queryParameters: params,
         options: _readOptions(committed, window: true, timeout: const Duration(minutes: 5)),
       );
+      if (pageReady != null) {
+        unawaited(_loadStatistics(committed: committed, pageReady: pageReady.future));
+      }
+      final response = await pageRequest;
 
       if (!_readerActive || requestId != _loadRequestId) return;
 
@@ -1348,11 +1378,19 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         _isNetworkError = isNetworkError(e);
         _isLoading = false;
       });
+    } finally {
+      pageReady?.complete();
     }
 
-    if (mounted && requestId == _loadRequestId) {
+    if (_readerActive && requestId == _loadRequestId) {
       _windowLoading = false;
-      _loadStatistics(committed: committed && !ref.read(isOfflineProvider));
+      if (pageReady == null) {
+        _loadStatistics(committed: committed && !ref.read(isOfflineProvider));
+      } else {
+        // Если сводка медленнее списка, не оставляем рядом прежние цифры.
+        if (_stats.isNotEmpty) setState(() => _totalsDisplay = _TotalsDisplay.checking);
+        _drainWindow();
+      }
     }
   }
 
@@ -3472,6 +3510,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             _buildFilterChips(horizontalPad),
 
             // ═══ Статистика ═══
+            if (_stats.isNotEmpty && _totalsDisplay == _TotalsDisplay.interim)
+              const Text('Промежуточные итоги · список обновляется', textAlign: TextAlign.center),
             if (_stats.isNotEmpty)
               Stack(
                 alignment: Alignment.center,

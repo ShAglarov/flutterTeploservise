@@ -19,6 +19,29 @@ import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/utils/money_format.dart';
+import 'package:teploservice_flutter/widgets/ios_ui.dart';
+
+const _interim = 'Промежуточные итоги · список обновляется';
+
+void _expectStats(int generation) {
+  void check(String label, double value) {
+    final card = find.ancestor(
+      of: find.text(label),
+      matching: find.byType(IosGlassCard),
+    );
+    expect(
+      find.descendant(of: card, matching: find.text(formatRubForUi(value))),
+      findsOneWidget,
+    );
+  }
+
+  expect(find.text('Обновляем итоги…'), findsNothing);
+  check('Начислено', 1000.27);
+  check('Оплачено', generation + 0.01);
+  check('Общий долг', 1000.26 - generation);
+}
 
 class _Permissions extends PermissionStateNotifier {
   @override
@@ -45,6 +68,9 @@ class _Screen {
   final permissions = _Permissions();
   final link = _Link();
   Completer<void>? holdStats;
+  Completer<void>? holdPage;
+  int session = 1;
+  int? denyStats;
   final db = AppDatabase.forTesting(NativeDatabase.memory());
   final requests = <RequestOptions>[];
   Iterable<RequestOptions> get lists =>
@@ -72,15 +98,19 @@ class _Screen {
             'fio': 'Редакция $issued',
             'period_date': '2026-01-01',
             'location_id': 2,
-            'total_paid': issued,
+            'total_paid': issued + 0.01,
+            'total_charged': 1000.27,
+            'total_debt_end': 1000.26 - issued,
           };
           Object data = [];
           if (request.path == endpoint) {
+            final wait = holdPage;
             active++;
             if (active > peak) peak = active;
             if (issued > 0) {
               await Future<void>.delayed(const Duration(seconds: 1));
             }
+            await wait?.future;
             active--;
             data = documents
                 ? {
@@ -94,7 +124,21 @@ class _Screen {
             }
             await holdStats?.future;
             aggregate++;
-            data = {'total_paid': issued};
+            if (denyStats == issued) {
+              handler.reject(
+                DioException(
+                  requestOptions: request,
+                  response: Response(requestOptions: request, statusCode: 403),
+                  type: DioExceptionType.badResponse,
+                ),
+              );
+              return;
+            }
+            data = {
+              'total_paid': issued + 0.01,
+              'total_charged': 1000.27,
+              'total_debt': 1000.26 - issued,
+            };
           }
           handler.resolve(
             Response(requestOptions: request, data: data, statusCode: 200),
@@ -106,6 +150,7 @@ class _Screen {
       ProviderScope(
         overrides: [
           databaseProvider.overrideWithValue(db),
+          tenantSessionProvider.overrideWith((_) => session),
           dioProvider.overrideWithValue(dio),
           realtimeEventBusProvider.overrideWithValue(bus),
           permissionStateProvider.overrideWith(() => permissions),
@@ -150,6 +195,13 @@ class _Screen {
     await t.pump();
   }
 
+  Future<void> burst(WidgetTester t, int count) async {
+    for (var i = 0; i < count; i++) {
+      await signal(t);
+      await tick(t);
+    }
+  }
+
   Future<void> tick(WidgetTester t) async {
     await t.pump(const Duration(milliseconds: 500));
     await t.pump();
@@ -172,6 +224,7 @@ void main() {
         await f.open(t);
         final seen = <int>[];
         var totalsVisible = 0;
+        final interimVersions = <int>{};
         for (var event = 1; event <= 24; event++) {
           await f.signal(t);
           await f.tick(t);
@@ -181,6 +234,9 @@ void main() {
               find.text('Обновляем итоги…').evaluate().isEmpty &&
               find.text('Начислено').evaluate().isNotEmpty) {
             totalsVisible++;
+            _expectStats(seen.last);
+            expect(find.text(_interim), findsOneWidget);
+            interimVersions.add(seen.last);
           }
         }
         for (var i = 0; i < 10; i++) {
@@ -208,6 +264,9 @@ void main() {
             isTrue,
           );
           expect(totalsVisible, greaterThan(0));
+          expect(interimVersions.length, greaterThan(2));
+          expect(find.text(_interim), findsNothing);
+          _expectStats(24);
           expect(f.aggregate, f.lists.length);
           expect(find.text('Обновляем итоги…'), findsNothing);
         }
@@ -295,4 +354,172 @@ void main() {
     expect(find.text('Обновляем итоги…'), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('ПД — по одному сигналу во время каждой сверки, без пачек', (
+    t,
+  ) async {
+    final f = _Screen(true);
+    await f.open(t);
+    await f.signal(t);
+    final versions = <int>{};
+    // Каждый следующий сигнал приходит строго один раз за окно. Первый GET
+    // статистики идёт после списка, парный может стартовать вместе с ним.
+    var notified = 0;
+    for (var i = 0; i < 32; i++) {
+      final count = f.requests
+          .where((r) => r.path.endsWith('/statistics'))
+          .length;
+      if (count > 1 && count > notified && f.generation < 9) {
+        notified = count;
+        await f.signal(t);
+      }
+      await f.tick(t);
+      if (find.text(_interim).evaluate().isNotEmpty) {
+        _expectStats(f.visible(t));
+        versions.add(f.visible(t));
+      }
+    }
+    expect(f.generation, 9);
+    expect(
+      versions.length,
+      greaterThan(2),
+      reason: 'Промежуточные редакции $versions',
+    );
+    expect(f.peak, 1);
+    expect(f.lists, hasLength(10));
+    expect(f.aggregate, f.lists.length);
+    expect(find.text(_interim), findsNothing);
+    _expectStats(9);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('ПД — фильтр долга сразу скрывает итоги других документов', (
+    t,
+  ) async {
+    final f = _Screen(true);
+    await f.open(t);
+    _expectStats(0);
+    f.generation = 1;
+    await t.tap(find.text('Должники'));
+    await t.pump();
+    expect(find.text('Общий долг'), findsNothing);
+    expect(find.text('Редакция 0'), findsNothing);
+    await t.pumpAndSettle();
+    await f.tick(t);
+    await f.tick(t);
+    expect(f.visible(t), 1);
+    _expectStats(1);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final leave in ['поиск', 'права', 'сессия']) {
+    testWidgets(
+      'ПД — ранняя парная сводка не раскрывается после смены, $leave',
+      (t) async {
+        final f = _Screen(true);
+        await f.open(t);
+        await f.burst(t, 3);
+        final page = f.holdPage = Completer<void>();
+        await f.signal(t);
+        for (var i = 0; i < 4; i++) {
+          await f.tick(t);
+        }
+        expect(f.aggregate, 3);
+        expect(f.visible(t), 1);
+        expect(find.text('Обновляем итоги…'), findsOneWidget);
+        expect(find.text(formatRubForUi(996.26)), findsNothing);
+        f.holdPage = null;
+        f.generation = 5;
+        if (leave == 'поиск') {
+          await t.enterText(find.byType(TextField).first, 'TEST-7');
+        } else if (leave == 'права') {
+          f.permissions.revoke();
+        } else {
+          final scope = ProviderScope.containerOf(
+            t.element(find.byType(PaymentDocumentsScreen)),
+          );
+          f.session++;
+          scope.invalidate(tenantSessionProvider);
+        }
+        await t.pump();
+        page.complete();
+        await t.pumpAndSettle();
+        await f.tick(t);
+        await f.tick(t);
+        expect(find.text('Редакция 4'), findsNothing);
+        expect(find.text(formatRubForUi(996.26)), findsNothing);
+        expect(find.text(_interim), findsNothing);
+        if (leave == 'поиск') {
+          expect(f.visible(t), 5);
+          _expectStats(5);
+        } else {
+          expect(find.textContaining('Нет доступа'), findsOneWidget);
+          expect(find.text('Общий долг'), findsNothing);
+          expect(f.lists, hasLength(3));
+        }
+        await t.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  testWidgets(
+    'ПД — отказ сводки сразу закрывает строки, пока второй ответ в пути',
+    (t) async {
+      final f = _Screen(true)..denyStats = 4;
+      await f.open(t);
+      await f.burst(t, 3);
+      final page = f.holdPage = Completer<void>();
+      await f.burst(t, 1);
+      await f.tick(t);
+      await f.tick(t);
+      expect(f.aggregate, 3);
+      expect(find.text('Общий долг'), findsNothing);
+      expect(find.text('Не удалось загрузить документы'), findsOneWidget);
+      expect(find.textContaining('Редакция '), findsNothing);
+      page.complete();
+      await t.pumpAndSettle();
+      expect(find.textContaining('Редакция '), findsNothing);
+      expect(find.text('Общий долг'), findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'ПД — промежуточный долг скрыт после приёма более новой страницы',
+    (t) async {
+      final f = _Screen(true);
+      await f.open(t);
+      await f.burst(t, 6);
+      expect(find.text(_interim), findsOneWidget);
+      _expectStats(4);
+      final stats = f.holdStats = Completer<void>();
+      await f.tick(t);
+      await f.tick(t);
+      expect(f.visible(t), 6);
+      expect(find.text(_interim), findsNothing);
+      expect(find.text('Обновляем итоги…'), findsOneWidget);
+      stats.complete();
+      await t.pumpAndSettle();
+      _expectStats(6);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
+    'ПД — на узком экране промежуточный итог помечается до окончания потока',
+    (t) async {
+      final f = _Screen(true);
+      await f.open(t);
+      t.view.physicalSize = const Size(390, 844);
+      await t.pumpAndSettle();
+      await f.burst(t, 6);
+      expect(find.text(_interim), findsOneWidget);
+      expect(find.text(formatRubForUi(996.26)), findsWidgets);
+      await f.tick(t);
+      await f.tick(t);
+      expect(find.text(_interim), findsNothing);
+      expect(find.text(formatRubForUi(994.26)), findsWidgets);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
