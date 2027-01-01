@@ -42,7 +42,6 @@ import '../../widgets/meters/meter_settings_dialog.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
 import 'meter_bulk_readings_screen.dart';
 import 'meter_detail_screen.dart';
-import '../../utils/directory_search.dart';
 
 class MetersScreen extends ConsumerStatefulWidget {
   final int initialTab;
@@ -138,13 +137,23 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         if (!recoveryAccess) return;
         final onlyMeterEvents = !_refreshing && events.isNotEmpty &&
             events.every((e) => e.entityType == 'meter' && !e.isBulkReload);
-        if (onlyMeterEvents && _tabController.index < 2) {
-          final search = AddressSearchQuery(_searchQuery);
+        // Поиск по ЛС и жильцу выполняется на сервере. Событие может
+        // содержать только номер прибора и привязки без полного адреса.
+        if (onlyMeterEvents && _tabController.index < 2 && _searchQuery.isEmpty) {
           var current = _items;
           var patchedOk = true;
           final ids = current.map((m) => m.id).toSet();
           for (final ev in events) {
             // В первых двух вкладках сортировка фиксирована по id по убыванию.
+            final data = ev.entityData;
+            final location = data?['location_id'] ?? ev.locationId;
+            final name = data?['location_name'];
+            if (ev.action != RealtimeAction.delete &&
+                location != null && (name is! String || name.trim().isEmpty)) {
+              // Не заменяем полноценную строку неполной версией из WS.
+              patchedOk = false;
+              break;
+            }
             final newId = ev.entityIdInt;
             final insert = ev.action == RealtimeAction.create &&
                 ev.entityData?['resources'] is List && newId != null &&
@@ -159,7 +168,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
               ev,
               idOf: (m) => m.id,
               fromJson: (json) => MeterModel.fromJson(json),
-              matchesFilter: (m) => _matchesCurrentTabFilter(m, search),
+              matchesFilter: _matchesCurrentTabFilter,
               sortBy: (a, b) => b.id.compareTo(a.id),
             );
             if (next == null) {
@@ -194,7 +203,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     super.dispose();
   }
 
-  bool _matchesCurrentTabFilter(MeterModel m, AddressSearchQuery search) {
+  bool _matchesCurrentTabFilter(MeterModel m) {
     if (!_includeArchived && !m.isActive) return false;
     if (_filterLocationId != null && m.locationId != _filterLocationId) {
       return false;
@@ -205,13 +214,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     }
     if (_tabController.index == 0 && m.isOdpu) return false;
     if (_tabController.index == 1 && !m.isOdpu) return false;
-    if (_searchQuery.isNotEmpty) {
-      final needle = _searchQuery.toLowerCase();
-      final hay =
-          '${m.serialNumber} ${m.brand} ${m.model} ${m.gisMeterNumber ?? ''} ${m.locationName ?? ''}'
-              .toLowerCase();
-      if (!hay.contains(needle) && !search.matches(m.locationName ?? '')) return false;
-    }
     return true;
   }
 
