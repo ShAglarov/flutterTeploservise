@@ -146,7 +146,33 @@ class HeatingNetworkService {
     return (nodes: nodes, segments: segments);
   }
 
+  // Если узлы не менялись, в ответе пакета есть их ID, но нет UUID.
+  // Восстанавливаем только подтверждённые сервером связи этого участка.
+  static NetworkBatchSyncResult _batchResult(
+    Map<String, dynamic> data,
+    List<PipeSegmentModel> sent,
+  ) {
+    final byUuid = {for (final segment in sent) segment.localUuid: segment};
+    if (data['segments'] case final List rows) {
+      data['segments'] = rows.whereType<Map>().map((row) {
+        final source = byUuid[row['local_uuid']];
+        if (source == null) return row;
+        return {
+          ...row,
+          if (row['start_node_local_uuid'] == null && source.startNodeId != null &&
+              row['start_node_id'] == source.startNodeId)
+            'start_node_local_uuid': source.startNodeLocalUuid,
+          if (row['end_node_local_uuid'] == null && source.endNodeId != null &&
+              row['end_node_id'] == source.endNodeId)
+            'end_node_local_uuid': source.endNodeLocalUuid,
+        };
+      }).toList();
+    }
+    return NetworkBatchSyncResult.fromJson(data);
+  }
+
   /// Атомарная пакетная синхронизация узлов и сегментов (`Nodes -> Segments -> Soft-delete`).
+  /// Возвращается подтверждение операции, актуальный граф читается из Drift.
   Future<NetworkBatchSyncResult> batchSync({
     List<NetworkNodeModel> nodes = const [],
     List<PipeSegmentModel> segments = const [],
@@ -157,6 +183,7 @@ class HeatingNetworkService {
     final devId = await _getDeviceId();
     final opts = _buildWriteOptions(idempotencyKey: idempotencyKey, deviceId: devId);
 
+    final snapshotVersion = _syncRepository.snapshotVersion('heating_network');
     final versions = await _syncRepository.networkBatchVersions(idempotencyKey);
     final resp = await _dio.post(
       '/heating-network/batch-sync',
@@ -177,17 +204,49 @@ class HeatingNetworkService {
       },
       options: opts,
     );
-    final result = NetworkBatchSyncResult.fromJson(
-      Map<String, dynamic>.from(resp.data as Map),
+    final result = _batchResult(Map<String, dynamic>.from(resp.data as Map), segments);
+    final replayed = const ['x-idempotent-replayed', 'idempotent-replayed'].any(
+      (key) => resp.headers[key]?.any((value) => value.trim().toLowerCase() == 'true') == true,
     );
+    final changed = _syncRepository.snapshotVersion('heating_network') != snapshotVersion;
     _invalidateSnapshotAndCache();
-    await _syncRepository.reconcileBatchSyncResult(
+
+    Future<void> acknowledge() => _syncRepository.reconcileBatchSyncResult(
       result,
       sentNodes: {for (final node in nodes) node.localUuid: node.updatedAt},
       sentSegments: {for (final seg in segments) seg.localUuid: seg.updatedAt},
       deletedNodeUuids: deletedNodeUuids,
       deletedSegmentUuids: deletedSegmentUuids,
     );
+
+    if (replayed || changed) {
+      // Повтор возвращает исходный ответ. За время отправки другая сессия
+      // могла изменить или удалить объект, пока Drift защищал его как pending.
+      // Применяем подтверждение и свежий граф одной транзакцией. Для следующей
+      // локальной правки базой остаётся версия нашей записи из подтверждения.
+      await SnapshotLoader<_NetworkSnapshot>(_syncRepository, 'heating_network').run(
+        fetch: (checkCurrent) async {
+          try {
+            return await _fetchFullNetworkImpl(checkCurrent);
+          } on DioException catch (error) {
+            // Отказ GET не означает удаление объекта (404) или конфликт POST.
+            // Очередь должна повторить сверку с тем же ключом.
+            if (error.type != DioExceptionType.badResponse) rethrow;
+            throw StateError('Изменения приняты. Повторим сверку тепловой сети с сервером.');
+          }
+        },
+        install: (snapshot) async {
+          await acknowledge();
+          await _syncRepository.upsertServerNetworkGraph(
+            snapshot.nodes,
+            snapshot.segments,
+            reconcileMissing: true,
+          );
+        },
+      );
+    } else {
+      await acknowledge();
+    }
     return result;
   }
 
