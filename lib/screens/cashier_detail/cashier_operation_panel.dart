@@ -662,9 +662,10 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       String successMsg = 'Операция выполнена';
       String? receiptTxGroupId;
       int? receiptOperationId;
-      bool review = false;
+      bool recheckPayment = false;
 
       if (_mode == CashierPanelMode.pay) {
+        late final Map<String, dynamic>? res;
         final source = <String, int>{};
         final hasFinance = ref.read(cashierFinanceEnabledProvider);
         final allocation = _allocation;
@@ -726,7 +727,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             'client_tx_id': txId,
             'client_created_at': createdAtUtc.toIso8601String(),
           };
-          final res = await _executeOrEnqueue(
+          res = await _executeOrEnqueue(
             endpoint: '/payment-documents/$docId/pay-auto',
             opType: OutboxOperationType.cashierPayAuto,
             title: 'Оплата ($methodLabel) · ${formatMoney(accepted)} · л/с ${widget.details.accountNumber ?? docId}',
@@ -740,9 +741,6 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             ),
           );
           if (!stillCurrent()) return;
-          receiptTxGroupId = res?['tx_group_id']?.toString();
-          receiptOperationId = res?['operation_id'] as int?;
-          review = res?['needs_review'] == true;
           final paid = (res?['total_paid'] as num?)?.toDouble() ?? amt;
           final excess = (res?['capped_excess'] as num?)?.toDouble() ?? 0;
           successMsg = res == null
@@ -773,7 +771,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             'client_tx_id': txId,
             'client_created_at': createdAtUtc.toIso8601String(),
           };
-          final res = await _executeOrEnqueue(
+          res = await _executeOrEnqueue(
             endpoint: '/payment-documents/$docId/pay',
             opType: OutboxOperationType.cashierPayment,
             title: 'Оплата ($svcLabel · $methodLabel) · ${formatLegacyCompactRub(amt)} · л/с ${widget.details.accountNumber ?? docId}',
@@ -787,9 +785,6 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             ),
           );
           if (!stillCurrent()) return;
-          receiptTxGroupId = res?['tx_group_id']?.toString();
-          receiptOperationId = res?['operation_id'] as int?;
-          review = res?['needs_review'] == true;
           successMsg = res == null
               ? 'Оплата ${formatRubForUi(amt)} ($methodLabel). Ожидает синхронизации'
               : 'Оплата по услуге «$svcLabel» ($methodLabel) принята';
@@ -816,7 +811,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             kopecks += entry.value;
           }
           final total = kopecks / 100;
-          final res = await _executeOrEnqueue(
+          res = await _executeOrEnqueue(
             endpoint: '/payment-documents/$docId/pay',
             opType: OutboxOperationType.cashierPayment,
             title: 'Оплата (вручную · $methodLabel) · ${formatLegacyCompactRub(total)} · л/с ${widget.details.accountNumber ?? docId}',
@@ -830,9 +825,6 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             ),
           );
           if (!stillCurrent()) return;
-          receiptTxGroupId = res?['tx_group_id']?.toString();
-          receiptOperationId = res?['operation_id'] as int?;
-          review = res?['needs_review'] == true;
           successMsg = res == null
               ? 'Оплата ${formatRubForUi(total)} ($methodLabel). Ожидает синхронизации'
               : 'Оплата ${formatRubForUi(total)} ($methodLabel) принята';
@@ -840,19 +832,41 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             c.clear();
           }
         }
-        if (allocation != null) {
+        // При повторной доставке сервер возвращает текущее состояние чека.
+        // Кэш Idempotency-Key может вернуть его и без признака replayed.
+        final status = res?['finance_status'];
+        final replayed = res?['replayed'] == true;
+        final reversed = status == 'cancelled' || status == 'refunded';
+        final review = res?['needs_review'] == true;
+        recheckPayment = reversed || review;
+        if (recheckPayment) {
+          successMsg = switch (status) {
+            'cancelled' => 'Оплата отменена. Нового зачисления нет.',
+            'refunded' => 'Деньги уже возвращены. Нового зачисления нет.',
+            _ => 'Нужна ручная сверка. Проверьте оплату и остаток в журнале.',
+          };
+          if (reversed && review) successMsg += ' Нужна ручная сверка.';
+        } else if (allocation != null) {
           successMsg = 'Распределение изменено, касса без изменений';
-          _allocation = null;
-          ref.invalidate(paymentSourcesProvider);
-        } else if (review) {
-          successMsg += '. Нужна ручная сверка. Остаток не изменён.';
-        } else if (hasFinance && receiptTxGroupId != null && _paymentMethod == 'bank') {
+        } else if (replayed) {
+          successMsg = status == 'bank'
+              ? 'Банковская оплата уже записана. Проверьте статус сверки.'
+              : 'Оплата уже учтена. Повторного зачисления нет.';
+        } else if (hasFinance && res?['tx_group_id'] != null && _paymentMethod == 'bank') {
           successMsg += '. Зачисление ожидает сверки банка.';
         }
-        if (hasFinance && receiptTxGroupId != null &&
-            ref.read(paymentSourcesProvider).asData?.value.firstPayment == true) {
+        // Сохраняем доступ к исходному чеку первичного приёма без смены.
+        // Возврат, отмена и повтор после технической отмены не дают новый чек.
+        if (!reversed && !(review && (replayed || status == 'posted'))) {
+          receiptTxGroupId = res?['tx_group_id']?.toString();
+          receiptOperationId = res?['operation_id'] as int?;
+        }
+        final firstPayment = hasFinance && receiptTxGroupId != null &&
+            ref.read(paymentSourcesProvider).asData?.value.firstPayment == true;
+        if (allocation != null || firstPayment || (hasFinance && recheckPayment)) {
           ref.invalidate(paymentSourcesProvider);
         }
+        _allocation = null;
         _bankAccountId = null;
       } else if (_mode == CashierPanelMode.recalc) {
         final raw = _cashierAmount(_recalcAmountCtrl.text);
@@ -998,7 +1012,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         _preview = null;
         _previewError = null;
       });
-      widget.onOperationSuccess();
+      if (recheckPayment) {
+        (widget.onConflictReload ?? widget.onOperationSuccess)();
+      } else {
+        widget.onOperationSuccess();
+      }
       if (widget.inBottomSheet && Navigator.of(context).canPop()) {
         Navigator.of(context).pop();
       }
@@ -1007,7 +1025,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       SnackBar notice(VoidCallback? onVisible) => SnackBar(
         onVisible: onVisible,
         content: Text(successMsg),
-        backgroundColor: AppTheme.green(context),
+        backgroundColor: recheckPayment ? AppTheme.orange(context) : AppTheme.green(context),
         action: (receiptTxGroupId != null && openReceipt != null)
             ? SnackBarAction(
                 label: 'Чек',
