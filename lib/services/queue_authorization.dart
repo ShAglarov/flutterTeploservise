@@ -48,6 +48,16 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
         ref.refresh(currentUserProvider.future).then((_) => true),
       ]);
       if (!results.first || generation != session.generation) return false;
+      // Пока загружался профиль, открытый экран мог начать ещё одну
+      // проверку. Не теряем запуск очереди до очередного тика таймера.
+      // Дожидаемся только уже начатой проверки в рамках общего тайм-аута.
+      if (!ref.mounted || !identical(rightsCheck, checking)) return false;
+      if (ref.read(permissionCheckProvider) == PermissionCheck.checking) {
+        final pending = ref.read(permissionStateProvider.notifier).pendingVerification();
+        if (pending == null || !await pending || generation != session.generation) {
+          return false;
+        }
+      }
       confirmedSession = generation;
       return true;
     },
