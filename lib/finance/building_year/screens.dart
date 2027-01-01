@@ -16,6 +16,7 @@ import '../finance_sync.dart';
 
 part 'drafts.dart';
 part 'guidance.dart';
+part 'house_search.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -1489,20 +1490,38 @@ class _PageState extends ConsumerState<_Page>
                     ),
                   ],
                   if (_houses.isNotEmpty) ...[
-                    _selector(
-                      'Дом',
-                      _house,
-                      {
-                        for (final h in _houses)
-                          h['id']: h['archived'] == true
-                              ? 'Архив · ${h['name']}'
-                              : h['name'],
-                      },
-                      (id) {
-                        _house = id;
-                        _load();
-                      },
-                    ),
+                    if (_houses.length > 16)
+                      _HouseSearch(
+                        rows: _houses,
+                        value: _house,
+                        select: _busy
+                            ? null
+                            : (id) async {
+                                if (!_allowed() || !await _discard()) return;
+                                if (!_allowed() ||
+                                    _busy ||
+                                    !_houses.any((row) => row['id'] == id)) {
+                                  return;
+                                }
+                                _house = id;
+                                await _load();
+                              },
+                      )
+                    else
+                      _selector(
+                        'Дом',
+                        _house,
+                        {
+                          for (final h in _houses)
+                            h['id']: h['archived'] == true
+                                ? 'Архив · ${h['name']}'
+                                : h['name'],
+                        },
+                        (id) {
+                          _house = id;
+                          _load();
+                        },
+                      ),
                     _selector(
                       'Отчётный год',
                       _year,
