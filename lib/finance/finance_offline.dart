@@ -65,6 +65,8 @@ class _LocalFinance extends FinanceSync {
   ) {
     _live = FinanceLive(
       fetch: _poll,
+      // Never cancel writes or replay the offline queue on lifecycle changes.
+      cancelWait: () => _pollToken?.cancel(),
       onChanged: () => unawaited(_refresh()),
       onConnection: (ok) {
         _liveDisconnected = !ok;
@@ -112,6 +114,8 @@ class _LocalFinance extends FinanceSync {
 
   @override
   bool get offline => _noNetwork || _unreachable;
+  @override
+  int get resumeEpoch => _live.resumeEpoch;
   @override
   int get pending => queue.count;
   @override

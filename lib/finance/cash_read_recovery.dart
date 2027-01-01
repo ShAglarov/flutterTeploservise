@@ -9,6 +9,7 @@ mixin CashReadRecovery<T extends StatefulWidget>
     on State<T>, FinanceLiveState<T> {
   FinanceSync? _sync;
   bool _missed = false;
+  int _resumeEpoch = 0;
 
   void _rememberDisconnect() {
     if (_sync?.offline == true) _missed = true;
@@ -20,13 +21,17 @@ mixin CashReadRecovery<T extends StatefulWidget>
       _sync?.removeListener(_rememberDisconnect);
       _sync = sync;
       _missed = sync?.offline ?? false;
+      _resumeEpoch = sync?.resumeEpoch ?? 0;
       sync?.addListener(_rememberDisconnect);
     }
     // Одно лишь появление сетевого интерфейса не подтверждает связь
     // с сервером. Ждём обычный сигнал /changes после проверки доступа.
     watchFinance(api, () {
       if (sync == null) return;
-      final recovered = _missed && !sync.offline;
+      // ОС могла приостановить чтение без сигнала потери сети.
+      final resumed = _resumeEpoch != sync.resumeEpoch;
+      _resumeEpoch = sync.resumeEpoch;
+      final recovered = (_missed || resumed) && !sync.offline;
       _missed = sync.offline;
       reload(recovered);
     });

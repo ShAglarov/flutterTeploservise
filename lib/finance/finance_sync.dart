@@ -10,6 +10,8 @@ abstract class FinanceSync extends ChangeNotifier {
     if (!_events.isClosed) _events.add(null);
   }
 
+  /// Reading this does not initiate a request or acknowledge a write.
+  int get resumeEpoch => 0;
   bool get offline;
   DateTime? get snapshotTime;
 
