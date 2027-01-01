@@ -314,6 +314,85 @@ void main() {
     );
   }
 
+  for (final scenario in [
+    'профиль',
+    'блокировка',
+    'права',
+    'отказ',
+    'нет сети',
+    'тайм-аут',
+  ]) {
+    testWidgets(
+      'Проверка очереди во время повторной загрузки профиля · $scenario',
+      (t) async {
+        q.network(false);
+        final firstRights = q.holdFirst(_permissions);
+        q.network(true);
+        var finished = false;
+        q.reconnect().then((_) => finished = true);
+        await _tick(t);
+        expect(q.container.read(currentProfileConfirmedProvider), isTrue);
+        expect(q.calls(_profile), 1);
+
+        // Запрос профиля от другого экрана начался, пока очередь ждала права.
+        final profile = q.holdFirst(_profile);
+        if (scenario == 'блокировка') {
+          q.server.on(
+            'GET',
+            _profile,
+            (_) => FakeReply(200, {...q.profile.toJson(), 'is_blocked': true}),
+          );
+        }
+        final loading = q.container.refresh(currentUserProvider.future);
+        await _tick(t);
+        firstRights.complete();
+        await _tick(t);
+        expect(q.calls(_house), 0);
+        expect(q.calls(_payment), 0);
+        final laterRights = scenario == 'права' || scenario == 'отказ';
+        if (laterRights) {
+          if (scenario == 'отказ') {
+            q.server.on('GET', _permissions, (_) => const FakeReply(403));
+          }
+          final next = q.holdFirst(_permissions);
+          final checking = q.container
+              .read(permissionStateProvider.notifier)
+              .verifyFromServer();
+          await _tick(t);
+          profile.complete();
+          await _tick(t);
+          expect(q.calls(_house), 0);
+          expect(q.calls(_payment), 0);
+          next.complete();
+          await _tick(t);
+          expect(await checking, scenario == 'права');
+        } else {
+          if (scenario == 'нет сети') {
+            q.network(false);
+          }
+          if (scenario == 'тайм-аут') {
+            await t.pump(const Duration(seconds: 46));
+            expect(finished, isTrue);
+          }
+          profile.complete();
+          await _tick(t);
+        }
+        await loading;
+        final allowed = scenario == 'профиль' || scenario == 'права';
+        expect(finished, isTrue);
+        expect(q.access.canSend, allowed);
+        expect(q.calls(_profile), 2);
+        expect(q.calls(_permissions), laterRights ? 2 : 1);
+        if (allowed) {
+          q.expectOnce();
+        } else {
+          expect(q.calls(_house), 0);
+          expect(q.calls(_payment), 0);
+        }
+      },
+    );
+  }
+
   for (final delayed in [_profile, _permissions]) {
     testWidgets(
       'Сеть вернулась до обработки $delayed: дом и платёж уходят один раз',
