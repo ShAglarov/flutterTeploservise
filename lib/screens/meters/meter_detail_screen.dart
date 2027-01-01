@@ -17,6 +17,7 @@ import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../utils/server_recovery.dart';
 import '../../widgets/field_label_fit.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_form_sheet.dart';
@@ -34,7 +35,7 @@ class MeterDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
-    with RealtimeScreenMixin<MeterDetailScreen> {
+    with RealtimeScreenMixin<MeterDetailScreen>, ServerRecovery<MeterDetailScreen> {
   MeterModel? _meter;
   List<MeterValueModel> _values = const [];
   List<ActionLogEntry> _logs = const [];
@@ -48,6 +49,10 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
   void initState() {
     super.initState();
     _load();
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.meterRead),
+      refresh: () => _load(silent: true, recovery: true),
+    );
     subscribeRealtime(
       const {'meter', 'meter_value'},
       readsFromServer: true,
@@ -94,8 +99,9 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     }
   }
 
-  Future<void> _load({bool silent = false}) async {
+  Future<void> _load({bool silent = false, bool recovery = false}) async {
     final generation = ++_loadGeneration;
+    bool current() => mounted && generation == _loadGeneration && (!recovery || recoveryAllowed);
     if (!silent) {
       setState(() {
         _loading = true;
@@ -112,7 +118,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
           limit: 200,
         ),
       ], eagerError: true);
-      if (!mounted || generation != _loadGeneration) return;
+      if (!current()) return;
       final meter = results[0] as MeterModel;
       final vals = results[1] as List<MeterValueModel>;
       setState(() {
@@ -124,9 +130,13 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
         _loading = false;
         _error = null;
       });
-      unawaited(_loadAudit(svc, generation));
+      if (!recovery || ref.read(permissionStateProvider).hasPermission(PermissionKey.actionLogRead)) {
+        unawaited(_loadAudit(svc, generation, recovery: recovery));
+      } else if (_logs.isNotEmpty) {
+        setState(() => _logs = const []);
+      }
     } catch (e) {
-      if (!mounted || generation != _loadGeneration) return;
+      if (!current()) return;
       if (e is DioException && e.response?.statusCode == 404 && _meter != null) {
         _markDeleted();
         return;
@@ -141,7 +151,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   // Журнал может быть недоступен по правам. Паспорт и показания
   // отображаются независимо от времени ответа журнала.
-  Future<void> _loadAudit(MeterService service, int generation) async {
+  Future<void> _loadAudit(MeterService service, int generation, {bool recovery = false}) async {
     List<ActionLogEntry> logs;
     try {
       logs = await service.listMeterAuditLogs(widget.meterId, limit: 20);
@@ -149,6 +159,10 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       logs = const [];
     }
     if (!mounted || generation != _loadGeneration) return;
+    if (recovery && (!recoveryAllowed ||
+        !ref.read(permissionStateProvider).hasPermission(PermissionKey.actionLogRead))) {
+      return;
+    }
     if (_logs.isEmpty && logs.isEmpty) return;
     setState(() => _logs = logs);
   }
