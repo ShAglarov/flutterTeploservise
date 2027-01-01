@@ -13,9 +13,11 @@ import '../utils/global_snack.dart' show scaffoldMessengerKey;
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import '../models/management_company_models.dart';
 import 'base_api_service.dart';
 import 'queue_authorization.dart';
+import 'permission_service.dart';
 import 'boiler_house_service.dart';
 import 'comment_service.dart';
 import 'comment_replay_access.dart';
@@ -48,6 +50,8 @@ final syncWorkerProvider = Provider<SyncWorker>((ref) {
     cacheStore: ref.watch(offlineCacheStoreProvider),
     dio: ref.watch(dioProvider),
     authorization: ref.watch(queueAuthorizationProvider),
+    canReadHouse: () => ref.mounted &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead),
     isServerUnreachable: () => ref.read(isOfflineProvider),
     probeServer: () => ref.read(serverReachabilityProvider.notifier).probeNow(),
   );
@@ -102,6 +106,7 @@ class SyncWorker {
   final Dio _dio;
   final bool Function() _isServerUnreachable;
   final QueueAuthorization? _authorization;
+  final bool Function()? _canReadHouse;
   bool get _canSend => !_disposed && (_authorization?.canSend ?? true);
   final Future<bool> Function()? _probeServer;
   StreamSubscription<void>? _inserts;
@@ -145,6 +150,7 @@ class SyncWorker {
     required Dio dio,
     required bool Function() isServerUnreachable,
     QueueAuthorization? authorization,
+    bool Function()? canReadHouse,
     Future<bool> Function()? probeServer,
     DateTime Function() now = DateTime.now,
   })  : _repository = repository,
@@ -159,6 +165,7 @@ class SyncWorker {
         _dio = dio,
         _probeServer = probeServer,
         _authorization = authorization,
+        _canReadHouse = canReadHouse,
         _isServerUnreachable = isServerUnreachable,
         _now = now;
 
@@ -558,7 +565,11 @@ class SyncWorker {
         newRetryCount >= maxServerErrorRetries) {
       await _repository.updatePendingStatus(change.id, 'failed',
           retryCount: newRetryCount, lastError: humanizeError(e), attemptedAt: attemptAt);
-      if (change.entityType == 'incident' ||
+      // Правка дома уже видна на карте. После окончательного отказа
+      // возвращаем серверную карточку, сохраняя отклонённую правку в очереди.
+      final rejectedHouse = change.entityType == 'saved_location' &&
+          change.actionType == 'update' && const {400, 403, 422}.contains(status);
+      if (rejectedHouse || change.entityType == 'incident' ||
           change.entityType == 'account' && change.actionType == 'delete' ||
           SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
         await _refreshFromServer(change);
@@ -638,7 +649,16 @@ class SyncWorker {
           await _boilerHouseService.getBoilerHouse(id, requireServer: true);
           break;
         case 'saved_location':
-          await _locationService.getSavedLocation(id, requireServer: true);
+          // Ответ 403 мог запустить проверку прав. Дожидаемся только
+          // начатой проверки в том же сеансе. readMapPoint повторно
+          // проверяет допуск и защищает более свежую правку в Drift.
+          if (!_canSend) {
+            final access = _authorization;
+            if (_disposed || access == null || !await access.waitForRecheck()) return;
+          }
+          bool current() => _canSend && (_canReadHouse?.call() ?? true);
+          if (!current()) return;
+          await _locationService.getSavedLocation(id, requireServer: true, isCurrent: current);
           break;
         case 'account':
           // Конфликт не снимается загрузкой. База для отмены и поля,

@@ -25,6 +25,7 @@ import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/queue_authorization.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/reconnect_sync.dart';
 import 'package:teploservice_flutter/services/request_priority.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
@@ -276,6 +277,239 @@ void main() {
     await q.start();
   });
   tearDown(() => q.dispose());
+
+  // В памяти лежит локальная правка дома и платёж в другой очереди.
+  // Сервер отказал только в правке. Карта должна показать принятую
+  // версию, а исходная команда должна остаться доступной для проверки.
+  void refuseHouse(int code) {
+    q.server.on(
+      'PUT',
+      _house,
+      (_) => FakeReply(code, {'detail': 'Нет доступа к правке'}),
+    );
+    q.server.on('GET', _house, (_) => FakeReply(200, q.original.toJson()));
+  }
+
+  Future<String?> localHouse() async =>
+      (await q.db.select(q.db.savedLocations).getSingle()).name;
+
+  int houseReads() => q.server.requests
+      .where((r) => r.method == 'GET' && r.uri.path == _house)
+      .length;
+
+  for (final code in [400, 403, 422]) {
+    testWidgets(
+      'Отказ в правке дома $code возвращает адрес, оплата проходит один раз',
+      (t) async {
+        refuseHouse(code);
+        q.network(false);
+        q.network(true);
+        var done = false;
+        q.reconnect().then((_) => done = true);
+        await _tick(t);
+        expect(done, isTrue);
+        expect(q.calls(_payment), 1);
+        expect(houseReads(), 1);
+        await t.runAsync(() async {
+          final failed = await q.db.select(q.db.pendingChanges).getSingle();
+          expect(failed.syncStatus, 'failed');
+          expect(
+            SyncRepository.decodePayload(failed)['name'],
+            'Правка дома 17',
+          );
+          expect(await localHouse(), q.original.name);
+          expect(await q.repo.cancelPendingChange(failed), isTrue);
+          expect(await localHouse(), q.original.name);
+          expect(await q.db.select(q.db.pendingChanges).get(), isEmpty);
+        });
+        q.reconnect().ignore();
+        await _tick(t);
+        expect(q.calls(_house), 2);
+        expect(q.calls(_payment), 1);
+      },
+    );
+  }
+
+  for (final read in [true, false]) {
+    testWidgets(
+      'После 403 очередь ждёт свежих прав перед чтением дома · чтение=$read',
+      (t) async {
+        refuseHouse(403);
+        q.network(false);
+        q.network(true);
+        final permissions = q.container.read(permissionStateProvider.notifier);
+        final hold = Completer<void>();
+        // Как в AuthNotifier, проверку запускает подписчик шины, вне
+        // контекста доставки PUT. На время проверки доставка закрыта.
+        final bus = q.container.read(realtimeEventBusProvider);
+        final events = bus.appEvents.listen((event) {
+          if (event == AppEvent.permissionsStale) {
+            permissions.verifyAfterDenial(bus.permissionNotice).ignore();
+          }
+        });
+        addTearDown(events.cancel);
+        var fired = false;
+        q.dio.interceptors.add(
+          InterceptorsWrapper(
+            onError: (error, h) {
+              if (error.requestOptions.uri.path == _house &&
+                  error.requestOptions.method == 'PUT') {
+                fired = true;
+                q.server.on(
+                  'GET',
+                  _permissions,
+                  (_) => FakeReply(200, {
+                    'version': 4,
+                    'permissions': {
+                      ..._grants,
+                      PermissionKey.savedLocationRead: read,
+                      PermissionKey.savedLocationUpdate: false,
+                    },
+                  }),
+                );
+                bus.fireAppEvent(AppEvent.permissionsStale);
+              }
+              h.next(error);
+            },
+            onResponse: (r, h) async {
+              if (fired && r.requestOptions.uri.path == _permissions) {
+                await hold.future;
+              }
+              h.next(r);
+            },
+          ),
+        );
+        var done = false;
+        q.reconnect().then((_) => done = true);
+        await _tick(t);
+        expect(fired, isTrue);
+        expect(done, isFalse);
+        expect(houseReads(), 0);
+        expect(q.calls(_payment), 0);
+        hold.complete();
+        await _tick(t);
+        expect(done, isTrue);
+        expect(houseReads(), read ? 1 : 0);
+        expect(q.calls(_payment), 1);
+        await t.runAsync(() async {
+          expect(await localHouse(), read ? q.original.name : 'Правка дома 17');
+        });
+      },
+    );
+  }
+
+  for (final mode in [
+    'новая правка',
+    'другой пользователь',
+    'другая организация',
+    'отзыв чтения',
+  ]) {
+    testWidgets('Ответ после 403 не заменяет свежие данные · $mode', (t) async {
+      refuseHouse(403);
+      q.network(false);
+      q.network(true);
+      // PUT отклонён, ждём только успешный GET исходной карточки.
+      final response = q.holdFirst(_house);
+      var done = false;
+      q.worker.syncPending().then((_) => done = true);
+      await _tick(t);
+      expect(houseReads(), 1);
+      expect(done, isFalse);
+      const nextName = 'Уточнение дома 17';
+      await t.runAsync(() async {
+        switch (mode) {
+          case 'новая правка':
+            await q.repo.saveLocationEditOffline(
+              local: SavedLocationResponse.fromJson({
+                ...q.original.toJson(),
+                'name': nextName,
+              }),
+              payload: {'name': nextName, 'latitude': 42, 'longitude': 47},
+              baseVersion: q.original.updatedAt,
+            );
+          case 'другой пользователь':
+            await q.container
+                .read(offlineIdentityProvider.notifier)
+                .activate(8);
+          case 'другая организация':
+            await TenantService.setOrganization(11);
+          case 'отзыв чтения':
+            q.server.on(
+              'GET',
+              _permissions,
+              (_) => FakeReply(200, {
+                'version': 4,
+                'permissions': {
+                  ..._grants,
+                  PermissionKey.savedLocationRead: false,
+                  PermissionKey.savedLocationUpdate: false,
+                },
+              }),
+            );
+        }
+      });
+      if (mode == 'отзыв чтения') {
+        final revoked = q.container
+            .read(permissionStateProvider.notifier)
+            .verifyAfterChange();
+        await _tick(t);
+        expect(await revoked, isTrue);
+      }
+      await _tick(t);
+      response.complete();
+      await _tick(t);
+      expect(done, isTrue);
+      expect(q.calls(_payment), 0);
+      final next = mode == 'новая правка';
+      await t.runAsync(() async {
+        expect(await localHouse(), next ? nextName : 'Правка дома 17');
+        final rows = await q.db.select(q.db.pendingChanges).get();
+        expect(rows.where((r) => r.syncStatus == 'failed'), hasLength(1));
+        if (next) {
+          final pending = rows.singleWhere((r) => r.syncStatus == 'pending');
+          expect(SyncRepository.decodePayload(pending)['name'], nextName);
+          expect(
+            await q.repo.cancelPendingChange(
+              rows.singleWhere((r) => r.syncStatus == 'failed'),
+            ),
+            isTrue,
+          );
+        }
+      });
+      if (next) {
+        q.server.on(
+          'PUT',
+          _house,
+          (r) => FakeReply(200, {
+            ...q.original.toJson(),
+            'name': r.data['name'],
+            'updated_at': '2027-01-02T00:00:00Z',
+          }),
+        );
+        var sent = false;
+        q.reconnect().then((_) => sent = true);
+        await _tick(t);
+        // После успешного PUT карта обновляет счётчик с задержкой 350 мс.
+        await _tick(t);
+        expect(sent, isTrue);
+        final puts = q.server.requests
+            .where((r) => r.method == 'PUT' && r.uri.path == _house)
+            .toList();
+        expect(puts, hasLength(2));
+        expect(puts.last.data['name'], nextName);
+        expect(puts.last.headers['If-Unmodified-Since'], q.original.updatedAt);
+        expect(
+          puts.last.headers['Idempotency-Key'],
+          isNot(puts.first.headers['Idempotency-Key']),
+        );
+        expect(q.calls(_payment), 1);
+        await t.runAsync(() async {
+          expect(await localHouse(), nextName);
+          expect(await q.db.select(q.db.pendingChanges).get(), isEmpty);
+        });
+      }
+    });
+  }
 
   for (final blocked in [false, true]) {
     testWidgets(
