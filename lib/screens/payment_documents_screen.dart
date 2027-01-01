@@ -542,6 +542,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   bool? _queuedWindow;
   bool _queuedPeriods = false;
   bool _queuedLocations = false;
+  bool _queuedDocumentPoint = false;
+  bool _skippedEmptyStats = false;
   late final int _session;
   bool _readRevoked = false;
   bool get _readerActive => mounted && !_readRevoked && _session == ref.read(tenantSessionProvider);
@@ -955,6 +957,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         _searchDebounce?.cancel();
         _queuedWindow = null;
         _queuedPeriods = _queuedLocations = false;
+        _queuedDocumentPoint = _skippedEmptyStats = false;
         setState(() {
           _readRevoked = true;
           _cashier = const CashierAttribution();
@@ -1040,6 +1043,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           _loadStatistics();
           return;
         }
+        _queuedDocumentPoint |= events.any((e) =>
+            e.entityType == 'payment_document' &&
+            e.changes?['point_reload'] == true &&
+            e.affectedIds?.length == 1);
         _queueWindow(committed: committed, periods: periods, locations: locations);
       },
     );
@@ -1066,6 +1073,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   void _drainWindow() {
     if (!_readerActive || _queuedWindow == null || _windowLoading || _isLoadingMore) return;
     if (_waitingForStats) {
+      // Первый ПД может появиться в пустой выдаче до получения её итогов.
+      // Пропускаем ожидание один раз. До ответа новой сводки даже поток
+      // сигналов по другим ЛС объединяется в один повтор по обычным правилам.
+      if (_queuedDocumentPoint && _documents.isEmpty && _error == null && !_skippedEmptyStats) {
+        _skippedEmptyStats = true;
+        _loadDocuments(preserveScroll: true);
+        return;
+      }
       // Даём сводке той же страницы завершиться. Если запрос итогов завис,
       // он не должен блокировать кассу на весь сетевой таймаут.
       _statsGrace ??= Timer(const Duration(milliseconds: 2200), () {
@@ -1150,10 +1165,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     if (!_readerActive) return;
     final request = ++_statisticsRequest;
     _waitingForStats = true;
-    _drainWindow();
     // Новая страница уже видна. Не показываем вместе с ней прежний долг,
     // даже если сводка ещё в пути или загрузить её не удалось.
     if (_stats.isNotEmpty && !_updatingStats) setState(() => _updatingStats = true);
+    _drainWindow();
+    // Сигнал во время GET списка уже запустил повтор для пустой страницы.
+    if (request != _statisticsRequest) return;
     Map<String, dynamic> next = {};
     try {
       final dio = ref.read(dioProvider);
@@ -1168,6 +1185,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       debugPrint('Error loading stats: ${e.runtimeType}');
     }
     if (!_readerActive || request != _statisticsRequest) return;
+    _skippedEmptyStats = false;
     setState(() {
       _updatingStats = false;
       _stats = next;
@@ -1181,6 +1199,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     clearDeskChanges();
     _searchDebounce?.cancel();
     _stopWaitingForStats();
+    if (!preserveScroll) _skippedEmptyStats = false;
+    _queuedDocumentPoint = false;
     final committed = _queuedWindow == true && !ref.read(isOfflineProvider);
     if (_queuedWindow != null) {
       _queuedWindow = null;

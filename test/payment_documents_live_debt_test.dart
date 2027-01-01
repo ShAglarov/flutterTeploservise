@@ -44,6 +44,8 @@ class _Client {
   bool failure = false;
   bool matched = true;
   bool waitingForBalance = false;
+  bool empty = false;
+  bool failStats = false;
 
   Completer<void> hold(String path) => gates[path] = Completer<void>();
   int count(String path) => requests.where((r) => r.path == path).length;
@@ -61,6 +63,8 @@ class _Client {
     final debt = 1000 - 100 * version;
     final fields = {'charged': 1000, 'paid': 100 * version, 'debt_end': debt};
     final month = '2027-01-01';
+    if (empty && req.path == _pd) return {'items': [], 'total': 0};
+    if (empty && req.path == _stats) return {'total_paid': 0, 'total_debt': 0};
     return switch (req.path) {
       _details => {
         'id': returnedDoc,
@@ -133,10 +137,11 @@ class _Client {
           final reply = response(request);
           final fromCache = cached;
           final fail = failure;
+          final statsError = failStats && request.path == _stats;
           final confirmed = matched;
           final wait = gates.remove(request.path);
           if (wait != null) await wait.future;
-          if (fail && request.path == _details) {
+          if (statsError || (fail && request.path == _details)) {
             handler.reject(
               DioException(
                 requestOptions: request,
@@ -254,6 +259,103 @@ Future<void> _turn(WidgetTester t) async {
 }
 
 void main() {
+  for (final failNewStats in [false, true]) {
+    testWidgets(
+      'ПД. Первая строка поиска не ждёт старые итоги, ошибка новой сводки=$failNewStats',
+      (t) async {
+        final c = _Client()..empty = true;
+        await c.start(t, list: true);
+        final old = c.hold(_stats);
+        await c.search(t, '77');
+        await _turn(t);
+        expect(c.gates, isEmpty);
+        final lists = c.count(_pd);
+        final stats = c.count(_stats);
+        c.empty = false;
+        c.failStats = failNewStats;
+        c.event();
+        await _turn(t);
+        expect(c.count(_pd), lists + 1);
+        final page = c.requests.lastWhere((r) => r.path == _pd);
+        expect(page.queryParameters['search'], '77');
+        expect(page.extra[offlineBypassExtraKey], isTrue);
+        expect(find.text('Абонент 77'), findsOneWidget);
+        expect(c.count(_stats), stats + 1);
+        old.complete();
+        await t.pump(const Duration(seconds: 3));
+        await t.pumpAndSettle();
+        expect(c.count(_pd), lists + 1);
+        expect(
+          find.text('Начислено'),
+          failNewStats ? findsNothing : findsOneWidget,
+        );
+        if (!failNewStats) {
+          expect(
+            find.descendant(
+              of: find.ancestor(
+                of: find.text('Общий долг'),
+                matching: find.byType(IosGlassCard),
+              ),
+              matching: find.text('900,00\u00a0₽'),
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(find.text('Обновляем итоги…'), findsNothing);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('ПД. Поток чужих изменений не множит отложенные сводки', (
+    t,
+  ) async {
+    final c = _Client()..empty = true;
+    await c.start(t, list: true);
+    final old = c.hold(_stats);
+    await c.search(t, '77');
+    await _turn(t);
+    final lists = c.count(_pd);
+    final next = c.hold(_stats);
+    c.event(id: 88);
+    await _turn(t);
+    expect(c.count(_pd), lists + 1);
+    for (var i = 0; i < 10; i++) {
+      c.event(id: 100 + i);
+      await _turn(t);
+    }
+    expect(c.count(_pd), lists + 1);
+    old.complete();
+    await _turn(t);
+    expect(c.count(_pd), lists + 1);
+    c.empty = false;
+    next.complete();
+    await t.pumpAndSettle();
+    expect(c.count(_pd), lists + 2);
+    expect(find.text('Абонент 77'), findsOneWidget);
+  });
+
+  testWidgets('ПД. Сигнал во время поиска опережает сводку пустой страницы', (
+    t,
+  ) async {
+    final c = _Client()..empty = true;
+    await c.start(t, list: true);
+    final old = c.hold(_pd);
+    await c.search(t, '77');
+    await _turn(t);
+    final lists = c.count(_pd);
+    final stats = c.count(_stats);
+    c.empty = false;
+    c.event();
+    await _turn(t);
+    expect(c.count(_pd), lists);
+    old.complete();
+    await _turn(t);
+    expect(c.count(_pd), lists + 1);
+    expect(c.count(_stats), stats + 1);
+    expect(find.text('Абонент 77'), findsOneWidget);
+  });
+
   testWidgets(
     'ПД. До ответа карточка показывает проверку, после ответа виден новый долг',
     (t) async {
