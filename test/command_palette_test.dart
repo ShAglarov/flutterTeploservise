@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/finance/advances/api.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
@@ -83,6 +85,23 @@ class _Theme extends ThemeController {
   ThemePreference build() => ThemePreference.dark;
 }
 
+class _AdvanceSearch extends Fake implements AdvanceApi {
+  int calls = 0;
+
+  @override
+  Future<dynamic> post(String path, Map<String, dynamic> data) async {
+    expect(path, '/assist/query');
+    expect(data['mode'], 'search');
+    if (++calls > 1) throw const AdvanceException('Нет доступа', statusCode: 403);
+    return {
+      'organization_id': 17,
+      'items': [
+        {'purchase_id': 23, 'title': 'Учебная покупка 23', 'hint': 'На проверке'},
+      ],
+    };
+  }
+}
+
 class _Fixture {
   final opened = <String>[];
   bool showNetworkAction = false;
@@ -98,6 +117,8 @@ class _Fixture {
     WidgetTester tester,
     Set<String> keys, {
     OrganizationFunction function = OrganizationFunction.both,
+    _AdvanceSearch? advances,
+    RealtimeEventBus? events,
   }) async {
     permissions = _Permissions(keys);
     final dio = Dio();
@@ -132,6 +153,11 @@ class _Fixture {
       ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(dio),
+          if (events != null) realtimeEventBusProvider.overrideWithValue(events),
+          if (advances != null) ...[
+            advanceApiProvider.overrideWithValue(advances),
+            currentOrganizationProvider.overrideWithBuild((_, _) => 17),
+          ],
           if (premises != null) isOfflineProvider.overrideWithValue(false),
           permissionStateProvider.overrideWith(() => permissions),
           currentOrganizationFunctionProvider.overrideWithBuild((_, _) => function),
@@ -266,6 +292,30 @@ void main() {
     await f.enter(tester, 'годовой баланс');
     expect(find.text('Годовая бухгалтерская отчётность'), findsNothing);
     expect(f.requests, isEmpty);
+  });
+
+  testWidgets('При отказе сервера быстрый поиск убирает покупку ещё до обновления прав', (tester) async {
+    final api = _AdvanceSearch();
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+    await f.start(tester, {PermissionKey.advanceRead}, advances: api, events: bus);
+    await f.keyboard(tester);
+    await f.enter(tester, 'Учебная покупка');
+    expect(find.text('Учебная покупка 23'), findsOneWidget);
+    bus.publish(RealtimeDomainEvent.fromActionMap({
+      'entity_type': 'system',
+      'action_type': 'reload',
+    }));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(api.calls, 2);
+    expect(find.text('Учебная покупка 23'), findsNothing);
+    expect(find.text('Учебная покупка'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(f.search, findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Палитра не меняет скрытую карту и сохраняет форму', (
