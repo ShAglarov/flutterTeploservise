@@ -23,6 +23,8 @@ class _Api extends FinanceApi {
   int revision = 0;
   int? desk;
   int income = 3020;
+  int reversed = 0;
+  _Row? movements;
   bool useSeparateBank = false;
   final gets = <_Row?>[];
   final puts = <_Row>[];
@@ -61,6 +63,9 @@ class _Api extends FinanceApi {
     if (path == '/cash-desks/routing') return options;
     expect(path, '/cash-desks/summary');
     final snapshot = income;
+    final reversedSnapshot = reversed;
+    final breakdown = movements;
+    final net = snapshot - reversedSnapshot;
     const empty = {'bank_income_cents': 0, 'bank_refund_cents': 0};
     final wait = paused;
     paused = null;
@@ -77,16 +82,17 @@ class _Api extends FinanceApi {
           'register': 'ККТ-123',
           'since': '2026-02-01',
           'opening_cents': 10,
-          'closing_cents': snapshot + 5,
+          'closing_cents': net + 5,
           'income_cents': snapshot,
           'expense_cents': 5,
-          'refund_income_cents': 0,
+          'refund_income_cents': reversedSnapshot,
+          'cash_movements': ?breakdown,
           'refund_expense_cents': 0,
           'transfer_in_cents': 0,
           'transfer_out_cents': 0,
           ...(useSeparateBank ? empty : _bank),
           'cashiers': [
-            {'id': 1, 'name': 'Первый кассир', 'amount_cents': snapshot},
+            {'id': 1, 'name': 'Первый кассир', 'amount_cents': net},
           ],
         },
       ],
@@ -173,6 +179,82 @@ Future<void> tap(WidgetTester t, String label) async {
 }
 
 void main() {
+  testWidgets('Отмена и восстановление чека не создают выдачу и новый приход', (
+    t,
+  ) async {
+    final api = await _mount(t, manage: false);
+    void line(String label, int cents) {
+      final row = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(Wrap),
+      );
+      expect(
+        find.descendant(of: row, matching: find.text(formatMoney(cents))),
+        findsOneWidget,
+      );
+    }
+
+    Future<void> refresh(
+      int gross,
+      int reversed,
+      int correction,
+      int refund,
+    ) async {
+      api.income = gross;
+      api.reversed = reversed;
+      api.movements = {
+        'income_cents': 21453,
+        'correction_cents': correction,
+        'refund_income_cents': refund,
+      };
+      api.sync.changed();
+      await t.pumpAndSettle();
+      line('Наличные поступления', 21453);
+      line('Первый кассир', gross - reversed);
+      line('Наличные на конец', gross - reversed + 5);
+      line(
+        'Все поступления кассы за вычетом возвратов',
+        gross - reversed + 5101,
+      );
+    }
+
+    await refresh(21453, 21453, -21453, 0);
+    line('Исправления без выдачи', -21453);
+    expect(find.text('Возврат поступлений'), findsNothing);
+    await refresh(42906, 21453, 0, 0);
+    expect(find.text('Исправления без выдачи'), findsNothing);
+    expect(find.text('Возврат поступлений'), findsNothing);
+    await refresh(42906, 42906, 0, 21453);
+    line('Возврат поступлений', 21453);
+    expect(find.text('Исправления без выдачи'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Старый снимок и восстановление за другой день на узком экране', (
+    t,
+  ) async {
+    final api = await _mount(t, narrow: true);
+    api.reversed = 100;
+    api.sync.changed();
+    await t.pumpAndSettle();
+    await reveal(t, 'Поступления и восстановления');
+    await reveal(t, 'Возвраты и отмены');
+    expect(find.text(formatMoney(100)), findsOneWidget);
+    api.reversed = 0;
+    api.movements = {
+      'income_cents': 0,
+      'correction_cents': 3020,
+      'refund_income_cents': 0,
+    };
+    api.sync.changed();
+    await t.pumpAndSettle();
+    await reveal(t, 'Исправления без выдачи');
+    expect(find.text('Возвраты и отмены'), findsNothing);
+    await reveal(t, 'Все поступления кассы за вычетом возвратов');
+    expect(find.text(formatMoney(8121)), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'День, кассир и банк разделены. Обновление догоняет запрос и сохраняет день',
     (t) async {
