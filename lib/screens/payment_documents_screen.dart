@@ -560,15 +560,20 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   // Фильтры долгов
   CashierAttribution _cashier = const CashierAttribution();
 
+  // При смене запроса строки и итог предыдущего ЛС больше не относятся
+  // к выбранному кассиру и поиску, даже пока новая страница загружается.
+  void _clearDocumentResults() {
+    _stats = {};
+    _documents = [];
+    _loadedDocIds.clear();
+    _totalCount = 0;
+    _hasMore = false;
+  }
+
   void _selectCashier(CashierAttribution next) {
     setState(() {
       _cashier = next;
-      // Do not display totals or rows from a different selection on failure.
-      _stats = {};
-      _documents = [];
-      _loadedDocIds.clear();
-      _totalCount = 0;
-      _hasMore = false;
+      _clearDocumentResults();
     });
     _loadDocuments();
   }
@@ -1379,6 +1384,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   void _onSearchChanged() {
     _stopWaitingForStats();
+    setState(() {
+      _clearDocumentResults();
+      _isLoading = true;
+    });
     ++_loadRequestId;
     ++_statisticsRequest;
     _windowLoading = true;
@@ -3383,10 +3392,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       controller: _searchController,
                       hintText: 'ФИО, ЛС или адрес',
                       height: isWide ? 42 : 40,
-                      onChanged: (_) {
-                        setState(() {});
-                        _onSearchChanged();
-                      },
+                      onChanged: (_) => _onSearchChanged(),
                       onClear: _loadDocuments,
                     ),
                   ),
@@ -4440,13 +4446,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   void _clearFilters() {
     setState(() {
-      if (_cashier.active) {
-        _cashier = const CashierAttribution();
-        _stats = {};
-        _documents = [];
-        _loadedDocIds.clear();
-        _totalCount = 0;
-      }
+      _cashier = const CashierAttribution();
+      _clearDocumentResults();
       _searchController.clear();
       _selectedPeriod = null;
       _selectedLocationId = null;
