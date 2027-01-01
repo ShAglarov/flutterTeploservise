@@ -23,6 +23,8 @@ import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/queue_authorization.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
@@ -1559,4 +1561,211 @@ void main() {
     expect(synced.id, house.id);
     expect(synced.name, house.name);
   });
+
+  Future<void> failedPointRead(int status) async {
+    const version = {
+      'revision': 'v1',
+      'count': 1,
+      'ids': 17,
+      'supports_delta': true,
+    };
+    await OfflineCacheStore(q.db).putRecords('offline_location_snapshots', [
+      const OfflineRecord('directory-v1', version),
+    ]);
+    q.server.on(
+      'GET',
+      '/api/v1/locations/count',
+      (_) => const FakeReply(200, version),
+    );
+    refuseHouse(status);
+    q.server.on('GET', _house, (_) => const FakeReply.offline());
+    await q.reconnect();
+    expect(houseReads(), 1);
+    expect(q.calls(_payment), 1);
+    final rejected = await q.db.select(q.db.pendingChanges).getSingle();
+    expect(rejected.syncStatus, 'failed');
+    final put = q.server.requests.singleWhere(
+      (r) => r.method == 'PUT' && r.uri.path == _house,
+    );
+    expect(
+      (put.data as Map).keys.where((key) => key.toString().startsWith('_')),
+      isEmpty,
+    );
+    expect(await q.repo.cancelPendingChange(rejected), isTrue);
+    q.server.on('GET', _house, (_) => FakeReply(200, q.original.toJson()));
+  }
+
+  for (final status in [400, 403, 422]) {
+    test(
+      'После отказа $status и потери GET проверка адреса переживает снятие команды и перезапуск',
+      () async {
+        await failedPointRead(status);
+        q.container.dispose();
+        await q.openSession();
+        await q.reconnect();
+        final cache = q.container.read(offlineCacheServiceProvider);
+        expect(await cache.tryRefreshLocationDelta(), isTrue);
+        await cache.warmLocations();
+        expect(await localHouse(), q.original.name);
+        expect(q.server.calls.where((k) => k == 'GET $_house'), hasLength(2));
+        expect(q.server.calls.where((k) => k == 'PUT $_house'), hasLength(1));
+        expect(
+          q.server.calls.where((k) => k == 'POST $_payment'),
+          hasLength(1),
+        );
+        expect(q.calls('/api/v1/locations/'), 0);
+        expect(await q.db.select(q.db.pendingChanges).get(), isEmpty);
+      },
+    );
+  }
+
+  test(
+    'Отмена неотправленной правки сразу возвращает адрес без сети',
+    () async {
+      q.network(false);
+      final edit = (await q.repo.getPendingChanges()).single;
+      expect(await q.repo.cancelPendingChange(edit), isTrue);
+      expect(await localHouse(), q.original.name);
+      expect(await q.repo.cancelPendingChange(edit), isFalse);
+      q.network(true);
+      await q.reconnect();
+      expect(q.calls(_house), 0);
+      expect(q.calls(_payment), 1);
+    },
+  );
+
+  test(
+    'Не устанавливаем более старую карточку и сохраняем необходимость сверки',
+    () async {
+      await failedPointRead(422);
+      final cache = q.container.read(offlineCacheServiceProvider);
+      q.server.on(
+        'GET',
+        _house,
+        (_) => FakeReply(200, {
+          ...q.original.toJson(),
+          'name': 'Старое название',
+          'updated_at': '2026-03-01T00:00:00Z',
+        }),
+      );
+      await expectLater(
+        cache.tryRefreshLocationDelta(),
+        throwsA(isA<SnapshotSuperseded>()),
+      );
+      expect(await localHouse(), 'Правка дома 17');
+      q.server.on('GET', _house, (_) => FakeReply(200, q.original.toJson()));
+      expect(await cache.tryRefreshLocationDelta(), isTrue);
+      expect(await localHouse(), q.original.name);
+      expect(q.calls(_payment), 1);
+    },
+  );
+
+  test('Ошибка одной карточки не блокирует проверку справочника', () async {
+    await failedPointRead(403);
+    final cache = q.container.read(offlineCacheServiceProvider);
+    q.server.on('GET', _house, (_) => const FakeReply(503));
+    expect(await cache.tryRefreshLocationDelta(), isTrue);
+    expect(q.calls('/api/v1/locations/count'), 1);
+    q.server.on('GET', _house, (_) => FakeReply(200, q.original.toJson()));
+    await cache.warmLocations();
+    expect(await localHouse(), q.original.name);
+    expect(houseReads(), 3);
+    expect(q.calls(_payment), 1);
+  });
+
+  test('Отмена старой правки не откатывает новый ввод', () async {
+    final old = (await q.repo.getPendingChanges()).single;
+    await q.repo.saveLocationEditOffline(
+      local: SavedLocationResponse.fromJson({
+        ...q.original.toJson(),
+        'name': 'Свежий ввод',
+      }),
+      payload: {'name': 'Свежий ввод', 'latitude': 42, 'longitude': 47},
+      baseVersion: q.original.updatedAt,
+    );
+    expect(await q.repo.cancelPendingChange(old), isTrue);
+    expect(await localHouse(), 'Свежий ввод');
+    await q.reconnect();
+    expect(await localHouse(), 'Свежий ввод');
+    expect(q.calls(_house), 1);
+    expect(q.calls(_payment), 1);
+  });
+
+  for (final mode in [
+    'новый ввод',
+    'новая версия',
+    'смена сотрудника',
+    'смена организации',
+    'отзыв чтения',
+  ]) {
+    test('Запоздалый повторный GET не меняет дом · $mode', () async {
+      await failedPointRead(403);
+      final received = Completer<void>();
+      final release = Completer<void>();
+      q.dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, h) async {
+            if (response.requestOptions.uri.path == _house) {
+              received.complete();
+              await release.future;
+            }
+            h.next(response);
+          },
+        ),
+      );
+      final cache = q.container.read(offlineCacheServiceProvider);
+      final result = cache.tryRefreshLocationDelta();
+      await received.future.timeout(const Duration(seconds: 3));
+      const newer = 'Новое название';
+      final row = SavedLocationResponse.fromJson({
+        ...q.original.toJson(),
+        'name': newer,
+        'updated_at': '2027-01-02T00:00:00Z',
+      });
+      try {
+        switch (mode) {
+          case 'новый ввод':
+            await q.repo.saveLocationEditOffline(
+              local: row,
+              payload: {'name': newer},
+              baseVersion: q.original.updatedAt,
+            );
+          case 'новая версия':
+            await q.repo.upsertSavedLocations([row]);
+          case 'смена сотрудника':
+            await q.container
+                .read(offlineIdentityProvider.notifier)
+                .activate(8);
+          case 'смена организации':
+            await TenantService.setOrganization(11);
+          case 'отзыв чтения':
+            q.server.on(
+              'GET',
+              _permissions,
+              (_) => FakeReply(200, {
+                'version': 4,
+                'permissions': {
+                  ..._grants,
+                  PermissionKey.savedLocationRead: false,
+                },
+              }),
+            );
+            expect(
+              await q.container
+                  .read(permissionStateProvider.notifier)
+                  .verifyAfterChange(),
+              isTrue,
+            );
+        }
+      } finally {
+        release.complete();
+      }
+      await expectLater(result, throwsA(isA<SnapshotSuperseded>()));
+      expect(
+        await localHouse(),
+        mode.startsWith('нов') ? newer : 'Правка дома 17',
+      );
+      expect(q.calls(_payment), 1);
+    });
+  }
 }
