@@ -3575,12 +3575,6 @@ class MapScreenState extends ConsumerState<MapScreen>
     final tileConfig = ref.watch(resolvedMapTileSourceProvider);
 
     final offlineTiles = ref.watch(isOfflineProvider);
-    ref.listen<bool>(isOfflineProvider, (wasOffline, offline) {
-      if (wasOffline == true && !offline &&
-          ref.read(advanceMenuProvider).asData?.value.isEmpty == true) {
-        ref.invalidate(advanceMenuProvider);
-      }
-    });
     _chooseInitialArea(rawMapData, offlineTiles);
 
     return Scaffold(
