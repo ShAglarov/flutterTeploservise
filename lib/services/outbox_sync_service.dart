@@ -105,6 +105,14 @@ class OutboxSyncService {
   Future<void> get whenIdle => _idle?.future ?? Future<void>.value();
   bool get interruptedByNetwork => _interrupted;
   bool _rerunRequested = false;
+  Completer<void>? _previewWait;
+
+  void _wakePreviewWait() {
+    final waiting = _previewWait;
+    _previewWait = null;
+    waiting?.complete();
+  }
+
   bool _disposed = false;
   Timer? _timer;
   final _activityController = StreamController<OutboxSyncActivity>.broadcast();
@@ -177,7 +185,43 @@ class OutboxSyncService {
   /// Немедленная отправка (кнопка «Отправить сейчас» или возврат связи).
   Future<int> syncNow() => syncPending(ignoreSchedule: true, bypassOfflineCheck: true);
 
-  /// Обрабатывает все готовые к отправке записи в порядке FIFO.
+  // Только штатный предварительный просмотр одного XLS. Для применения,
+  // второго файла, неоднозначных флагов и других маршрутов сохраняем FIFO.
+  static bool _xlsPreview(OfflineOutboxDb item) {
+    if (item.operationType != OutboxOperationType.fileImport ||
+        item.method != 'POST' || item.endpoint != '/import/xls') {
+      return false;
+    }
+    final data = OfflineOutboxRepository.decodePayload(item);
+    final query = data['query'];
+    if (data['permission'] != PermissionKey.accountImport ||
+        query is! Map || query.isNotEmpty || data.containsKey('body')) {
+      return false;
+    }
+    final form = data['multipart'];
+    if (form is! Map) return false;
+    final files = form['files'];
+    if (files is! List || files.length != 1 || files.single is! Map ||
+        files.single['field'] != 'file' || files.single['blob_key'] is! String) {
+      return false;
+    }
+    final fields = form['fields'];
+    if (fields is! List) return false;
+    final values = <String, String>{};
+    for (final pair in fields) {
+      if (pair is! List || pair.length != 2 || pair.last is! String ||
+          !const {'dry_run', 'period_date', 'registry_name', 'update_mode',
+            'boiler_house_id', 'update_policy', 'create_missing_houses', 'preview_limit',
+          }.contains(pair.first) || values.containsKey(pair.first)) {
+        return false;
+      }
+      values[pair.first as String] = pair.last as String;
+    }
+    return values['dry_run'] == 'true' && values['period_date']?.isNotEmpty == true;
+  }
+
+  /// Изменения идут последовательно. Только одна проверка XLS может
+  /// ожидать ответа независимо от очереди изменений.
   /// Возвращает число успешно синхронизированных за этот проход записей.
   Future<int> syncPending({
     bool ignoreSchedule = false,
@@ -186,6 +230,7 @@ class OutboxSyncService {
     if (_disposed) return 0;
     if (_isSyncing) {
       _rerunRequested = true;
+      _wakePreviewWait();
       return 0;
     }
     if (!bypassOfflineCheck && _isServerUnreachable()) {
@@ -196,6 +241,41 @@ class OutboxSyncService {
     _idle = Completer<void>();
     _interrupted = false;
     var syncedCount = 0;
+    var stopped = false;
+    Future<void>? checking;
+
+    // Ожидаем либо результат проверки, либо новую работу. Проверка не
+    // теряет захват строки и входит в общий whenIdle, даже при смене сессии.
+    Future<void> waitForPreview() async {
+      if (checking == null || _rerunRequested) return;
+      final wake = _previewWait = Completer<void>();
+      await wake.future;
+    }
+
+    Future<void> send(OfflineOutboxDb item, {required bool preview}) async {
+      try {
+        bool? Function()? checkPermission;
+        if (item.operationType == OutboxOperationType.incidentChatMessage) {
+          checkPermission = () => commentAccess?.call(item.userId, item.organizationId);
+        } else if (_allowMutation != null &&
+            (preview || isBillingCreationMutation(item.operationType, item.method))) {
+          checkPermission = () => _current(item) &&
+              _allowMutation(OfflineOutboxRepository.decodePayload(item)) == true;
+        }
+        final outcome = await guardDelivery(
+          _dio, _authorization, () => _sendOne(item, bypassOffline: bypassOfflineCheck),
+          permission: checkPermission,
+        );
+        if (outcome == _OutboxOutcome.synced) {
+          syncedCount++;
+        } else if (outcome == _OutboxOutcome.networkDown) {
+          stopped = true;
+        }
+      } catch (e) {
+        stopped = true;
+        logDebug('❌ [OutboxSync] Delivery error: ${e.runtimeType}');
+      }
+    }
 
     try {
       // Восстановить зависшие операции до чтения очереди даже при ручной
@@ -214,48 +294,47 @@ class OutboxSyncService {
           userId: scope.userId,
           ignoreSchedule: ignoreSchedule,
         );
-        if (items.isEmpty) break;
-
-        logDebug('🔄 [OutboxSync] Processing ${items.length} outbox items');
-        _emitActivity(
-          OutboxSyncActivity(isSyncing: true, lastSyncedCount: syncedCount),
-        );
-
-        for (final listed in items) {
-          if (!_canSend) break;
-          final item = await _repository.getById(listed.id);
-          if (!_canSend) break;
-          if (item == null || item.status != OutboxStatus.pending) continue;
-
-          if (await _repository.isBlocked(item)) continue;
-          if (!_current(item)) break;
-          bool? Function()? checkPermission;
-          if (item.operationType == OutboxOperationType.incidentChatMessage) {
-            checkPermission = () => commentAccess?.call(item.userId, item.organizationId);
-          } else if (_allowMutation != null &&
-              isBillingCreationMutation(item.operationType, item.method)) {
-            // Между проверкой в _sendOne и POST есть асинхронный захват команды.
-            checkPermission = () => _current(item) &&
-                _allowMutation(OfflineOutboxRepository.decodePayload(item)) == true;
-          }
-          final outcome = await guardDelivery(
-            _dio, _authorization, () => _sendOne(item, bypassOffline: bypassOfflineCheck),
-            permission: checkPermission,
+        if (items.isNotEmpty) {
+          logDebug('🔄 [OutboxSync] Processing ${items.length} outbox items');
+          _emitActivity(
+            OutboxSyncActivity(isSyncing: true, lastSyncedCount: syncedCount),
           );
-          if (outcome == _OutboxOutcome.synced) {
-            syncedCount++;
-          } else if (outcome == _OutboxOutcome.networkDown) {
-            // Связь пропала — останавливаем текущий проход, не сжигая попытки.
-            _rerunRequested = false;
-            break;
-          }
-          // При Poison Pill (_OutboxOutcome.failedNeedsReview) или
-          // временной задержке (deferred) — ПРОДОЛЖАЕМ остальные записи!
         }
-      } while (_canSend && _rerunRequested);
+
+        // Не менять порядок зависимых записей. Новая команда может
+        // разбудить цикл даже во время длинной проверки файла.
+        final previews = <OfflineOutboxDb>[];
+        final writes = <OfflineOutboxDb>[];
+        for (final item in items) {
+          (_xlsPreview(item) ? previews : writes).add(item);
+        }
+        for (final listed in writes.followedBy(previews)) {
+          if (!_canSend || stopped) break;
+          final preview = _xlsPreview(listed);
+          if (preview) {
+            await waitForPreview();
+            if (_rerunRequested || !_canSend || stopped) break;
+          }
+          final item = await _repository.getById(listed.id);
+          if (!_canSend || stopped) break;
+          if (item == null || item.status != OutboxStatus.pending) continue;
+          if (await _repository.isBlocked(item)) continue;
+          if (!_current(item) || stopped) break;
+          if (preview && _xlsPreview(item)) {
+            checking = send(item, preview: true).whenComplete(() {
+              checking = null;
+              _wakePreviewWait();
+            });
+          } else {
+            await send(item, preview: false);
+          }
+        }
+        if (_canSend && !stopped) await waitForPreview();
+      } while (_canSend && !stopped && _rerunRequested);
     } catch (e) {
       logDebug('❌ [OutboxSync] Loop error: $e');
     } finally {
+      if (checking != null) await checking;
       _isSyncing = false;
       _idle?.complete();
       _idle = null;
