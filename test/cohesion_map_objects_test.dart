@@ -73,6 +73,26 @@ final _boiler = BoilerHouseResponse(
 class _Map extends MapData {
   _Map(this.withNetwork);
   final bool withNetwork;
+  void replaceHits({required int? diameter, String name = 'ТК-10'}) {
+    state = state.copyWith(
+      networkNodes: [
+        if (state.networkNodes.isNotEmpty) state.networkNodes.first.copyWith(name: name),
+      ],
+      pipeSegments: [
+        if (diameter != null)
+          PipeSegmentModel(
+            localUuid: 'supply',
+            startNodeLocalUuid: 'chamber',
+            endNodeLocalUuid: 'entry',
+            name: 'Ввод',
+            coordinates: const [_center, _plant],
+            calculatedLengthM: 25,
+            dnSupplyMm: diameter,
+          ),
+      ],
+    );
+  }
+
   @override
   MapDataState build() => MapDataState(
     locations: [_house],
@@ -103,6 +123,7 @@ class _Permissions extends PermissionStateNotifier {
       PermissionKey.heatingNetworkWrite: false,
     },
   );
+  void revokeAll() => state = const PermissionSnapshot(isLoaded: true, permissions: {});
   void revoke() => state = const PermissionSnapshot(
     isLoaded: true,
     permissions: {PermissionKey.savedLocationRead: true, PermissionKey.boilerHouseRead: true},
@@ -325,6 +346,53 @@ void main() {
     await tester.pumpAndSettle();
     expect(_houseCard, findsOneWidget);
   });
+
+  testWidgets('Открытый выбор на карте · при потере доступа не остаются имена и переходы', (tester) async {
+    final scope = await _open(tester, _Footprints(), withNetwork: true);
+    final camera = MapCamera.of(tester.element(_layer));
+    await _tap(tester, computeHouse3DScreenGeometry(location: _house, camera: camera).baseCenter);
+    expect(find.text('Выберите объект на карте'), findsOneWidget);
+    (scope.read(permissionStateProvider.notifier) as _Permissions).revokeAll();
+    await tester.pumpAndSettle();
+    expect(find.text('Карточка дома'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'ТК-10'), findsNothing);
+    await tester.tap(find.text('Выбранные объекты больше недоступны'));
+    await tester.pumpAndSettle();
+    expect(_houseCard, findsNothing);
+  });
+
+  for (final change in ['диаметр и название', 'удаление', 'отзыв прав']) {
+    testWidgets('Открытый выбор на карте · $change', (tester) async {
+      final scope = await _open(tester, _Footprints(), withNetwork: true);
+      final source = scope.read(mapDataProvider.notifier) as _Map;
+      source.replaceHits(diameter: 150);
+      await tester.pumpAndSettle();
+      final camera = MapCamera.of(tester.element(_layer));
+      await _tap(tester, computeHouse3DScreenGeometry(location: _house, camera: camera).baseCenter);
+      expect(find.text('Выберите объект на карте'), findsOneWidget);
+      expect(find.textContaining('Ду150'), findsOneWidget);
+      if (change == 'отзыв прав') {
+        (scope.read(permissionStateProvider.notifier) as _Permissions).revoke();
+      } else {
+        source.replaceHits(diameter: change == 'удаление' ? null : 100, name: 'ТК-11');
+      }
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Ду150'), findsNothing);
+      expect(find.widgetWithText(ListTile, 'ТК-10'), findsNothing);
+      expect(find.widgetWithText(ListTile, 'ТК-11'), change == 'отзыв прав' ? findsNothing : findsOneWidget);
+      if (change == 'диаметр и название') {
+        expect(find.textContaining('Ду100'), findsOneWidget);
+        await tester.tap(find.textContaining('Ду100'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Ду 100'), findsOneWidget);
+      } else {
+        expect(find.widgetWithText(ListTile, 'Ввод'), findsNothing);
+        await tester.tap(find.text('Карточка дома'));
+        await tester.pumpAndSettle();
+        expect(_houseCard, findsOneWidget);
+      }
+    });
+  }
 
   testWidgets('После потери сети на крыше остаётся только офлайн-подпись', (tester) async {
     final scope = await _open(tester, _Footprints());

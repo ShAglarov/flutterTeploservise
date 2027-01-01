@@ -2792,10 +2792,57 @@ class MapScreenState extends ConsumerState<MapScreen>
     SavedLocationResponse? priorityHouse,
   }) async {
     HapticFeedback.selectionClick();
-    final chosen = await showModalBottomSheet<Object>(
+    // Keep the tap candidates stable, but resolve their data and access again
+    // both while the sheet is open and before acting on the selected row.
+    Object? resolve(Object? candidate) {
+      if (candidate == null || !_sameHouseSession) return null;
+      final rights = ref.read(permissionStateProvider);
+      final data = ref.read(mapDataProvider);
+      if (candidate is SavedLocationResponse) {
+        if (!rights.hasPermission(PermissionKey.savedLocationRead)) return null;
+        return _markerSource(data).locations.where((h) => h.id == candidate.id).firstOrNull;
+      }
+      if (!ref.read(currentOrganizationFunctionProvider).hasRso) return null;
+      if (candidate is BoilerHouseResponse) {
+        if (!rights.hasPermission(PermissionKey.boilerHouseRead)) return null;
+        return _resolveBoilerHouseById(candidate.id, data.boilerHouses);
+      }
+      if (candidate is! NetworkHitCandidate ||
+          !rights.hasPermission(PermissionKey.heatingNetworkRead)) {
+        return null;
+      }
+      final filter = _selectedBoilerHouse?.id;
+      bool visible(int? id) => filter == null || id == null || id == filter;
+      final node = candidate.node;
+      if (node != null) {
+        final live = data.networkNodes.where((n) => n.localUuid == node.localUuid &&
+            !n.isDeleted && visible(n.boilerHouseId)).firstOrNull;
+        return live == null ? null : NetworkHitCandidate.node(distancePx: candidate.distancePx, node: live);
+      }
+      final segment = data.pipeSegments.where((s) => s.localUuid == candidate.segment?.localUuid &&
+          !s.isDeleted && visible(s.boilerHouseId) && s.contour.matchesFilter(_networkContourFilter)).firstOrNull;
+      return segment == null ? null : NetworkHitCandidate.segment(distancePx: candidate.distancePx, segment: segment);
+    }
+
+    final selection = await showModalBottomSheet<Object>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) {
+      builder: (ctx) => Consumer(builder: (ctx, menuRef, _) {
+        final sameSession = menuRef.watch(houseSessionProvider) == _houseScope;
+        if (sameSession && mounted) {
+          final rights = menuRef.watch(permissionStateProvider);
+          menuRef.watch(currentOrganizationFunctionProvider);
+          final data = menuRef.watch(mapDataProvider);
+          final id = _selectedBoilerHouse?.id;
+          if (priorityHouse != null && id != null && data.directory != null &&
+              rights.hasPermission(PermissionKey.savedLocationRead) &&
+              rights.hasPermission(PermissionKey.boilerHouseRead)) {
+            menuRef.watch(boilerMarkerPageProvider(id));
+          }
+        }
+        final boiler = resolve(priorityBoilerHouse) as BoilerHouseResponse?;
+        final house = resolve(priorityHouse) as SavedLocationResponse?;
+        final currentHits = hits.map(resolve).whereType<NetworkHitCandidate>().toList();
         final theme = Theme.of(ctx);
         return Container(
           decoration: BoxDecoration(
@@ -2808,47 +2855,57 @@ class MapScreenState extends ConsumerState<MapScreen>
             child: ListView(
               shrinkWrap: true,
               children: [
-                Text(
-                  priorityBoilerHouse != null || priorityHouse != null
-                      ? 'Выберите объект на карте'
-                      : 'Выберите объект теплосети',
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                if (priorityBoilerHouse != null)
+                if (boiler == null && house == null && currentHits.isEmpty)
                   ListTile(
+                    title: const Text('Выбранные объекты больше недоступны'),
+                    trailing: const Icon(Icons.close),
+                    onTap: () => Navigator.pop(ctx),
+                  )
+                else
+                  Text(
+                    boiler != null || house != null
+                        ? 'Выберите объект на карте'
+                        : 'Выберите объект теплосети',
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                const SizedBox(height: 8),
+                if (boiler != null)
+                  ListTile(
+                    key: ValueKey(('boiler', boiler.id)),
                     dense: true,
                     leading: Icon(
                       Icons.factory_rounded,
                       color: AppTheme.orange(ctx),
                     ),
                     title: Text(
-                      boilerHouseDisplayTitle(priorityBoilerHouse),
+                      boilerHouseDisplayTitle(boiler),
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     subtitle: Text(
-                      '${priorityBoilerHouse.address} • мини-карточка котельной',
+                      '${boiler.address} • мини-карточка котельной',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    onTap: () => Navigator.pop(ctx, priorityBoilerHouse),
+                    onTap: () => Navigator.pop(ctx, boiler),
                   ),
-                if (priorityHouse != null)
+                if (house != null)
                   ListTile(
+                    key: ValueKey(('house', house.id)),
                     dense: true,
                     leading: const Icon(Icons.apartment_rounded),
                     title: Text(
-                      compactHouseAddress(priorityHouse.name).label,
-                      semanticsLabel: priorityHouse.name,
+                      compactHouseAddress(house.name).label,
+                      semanticsLabel: house.name,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     subtitle: const Text('Карточка дома'),
-                    onTap: () => Navigator.pop(ctx, priorityHouse),
+                    onTap: () => Navigator.pop(ctx, house),
                   ),
-                ...hits.map((h) {
+                ...currentHits.map((h) {
                   if (h.kind == NetworkHitKind.node && h.node != null) {
                     final n = h.node!;
                     return ListTile(
+                      key: ValueKey(('node', n.localUuid)),
                       dense: true,
                       leading: const Icon(Icons.crop_square_rounded),
                       title: Text(n.displayName),
@@ -2859,6 +2916,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                   final s = h.segment!;
                   final swatchColor = resolveNormalPipeColor(s, _networkColorMode);
                   return ListTile(
+                    key: ValueKey(('segment', s.localUuid)),
                     dense: true,
                     leading: Container(
                       width: 24,
@@ -2879,9 +2937,10 @@ class MapScreenState extends ConsumerState<MapScreen>
             ),
           ),
         );
-      },
+      }),
     );
-    if (chosen == null || !mounted) return;
+    final chosen = resolve(selection);
+    if (chosen == null) return;
     if (chosen is BoilerHouseResponse) {
       _onBoilerHouseMarkerTap(chosen);
     } else if (chosen is SavedLocationResponse) {
