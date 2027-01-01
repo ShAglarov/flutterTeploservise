@@ -83,6 +83,28 @@ class CashierAttribution {
     if (desk != null) 'Касса · $desk',
   ].join('   •   ');
 
+  /// A receipt can contain several service lines. Historical records may
+  /// only carry one of the two identifiers. Keep their namespaces separate
+  /// and require the same payment document, operator, desk and channel.
+  static Object receiptKey(Map row, {required bool grouped}) {
+    final xls = row['channel'] == 'xls_registry';
+    final tx = row['tx_group_id']?.toString() ?? '';
+    final client = row['client_tx_id']?.toString() ?? '';
+    if (!grouped || xls || (tx.isEmpty && client.isEmpty)) {
+      return (xls, row['id'] ?? row);
+    }
+    return (
+      tx,
+      client,
+      row['payment_document_id'] ?? row['doc_id'],
+      row['account_id'],
+      bank(row),
+      row['created_by'],
+      row['cashier_id'],
+      row['cash_account_id'],
+    );
+  }
+
   static String registerLabel(Map row) {
     final info = fromPayment(row);
     if (info == null) return '';

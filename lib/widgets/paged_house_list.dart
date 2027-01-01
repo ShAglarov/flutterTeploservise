@@ -9,6 +9,7 @@ import '../models/location_models.dart';
 import '../providers/house_directory_providers.dart';
 import '../services/location_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/request_priority.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'map_house_rows.dart';
 
@@ -20,6 +21,9 @@ class PagedHouseList extends ConsumerStatefulWidget {
   final HouseBuildingKind? houseKind;
   final bool assignedOnly;
   final bool keepRowsDuringRefresh;
+  // Only for the unfiltered first page of the selected boiler. No count
+  // is inferred from a search, a partial page or the merged GIS rows.
+  final void Function(int boilerId, int? previewCount, Future<void> done)? onBoilerRefresh;
   final Widget Function(BuildContext, SavedLocationResponse) itemBuilder;
   final RegistryMapSnapshot? registry;
   final bool Function(int id)? hasIncident;
@@ -32,6 +36,7 @@ class PagedHouseList extends ConsumerStatefulWidget {
     this.houseKind,
     this.assignedOnly = false,
     this.keepRowsDuringRefresh = false,
+    this.onBoilerRefresh,
     this.registry,
     this.hasIncident,
   });
@@ -49,6 +54,7 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
   List<SavedLocationResponse>? _preview;
   Timer? _previewTimer;
   CancelToken? _active;
+  CancelToken? _liveToken;
   Timer? _slowTimer;
   bool _slow = false;
   bool _hasMore = true;
@@ -63,16 +69,21 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     subscribeRealtime(
       const {'saved_location', 'boiler_house', 'management_company'},
       readsFromServer: true,
-      window: const Duration(milliseconds: 90),
+      // Same-turn commits are batched by the bus. Cancel the superseded
+      // request before its response can briefly enable a removed house.
+      window: Duration.zero,
       onEvents: (events) {
-        // A pending search already reads the newest page. A committed
-        // change to an open result does not need the typing delay again.
-        if (_timer?.isActive == true) return;
         final keep = widget.keepRowsDuringRefresh && ref.read(canFetchHousesProvider) &&
             events.every((e) => e.entityType == 'saved_location' &&
                 (e.action == RealtimeAction.create || e.action == RealtimeAction.update ||
                     (e.action == RealtimeAction.reload && e.changes?['point_reload'] == true &&
                         e.affectedIds?.isNotEmpty == true)));
+        // The scheduled GET already reads the newest page. A deletion
+        // must still withdraw any preview retained from a previous edit.
+        if (_timer?.isActive == true) {
+          if (!keep && _preview != null) setState(_clearPreview);
+          return;
+        }
         setState(() => _reset(live: true, keep: keep));
       },
     );
@@ -99,6 +110,7 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
   void _reset({bool live = false, bool keep = false}) {
     // Только визуальная подложка. Для повторного GET с нуля не используем
     // прежние курсоры. Серия событий не продлевает показ устаревших строк.
+    final previewCount = keep && !_hasMore ? _houses.length : null;
     if (!keep) {
       _clearPreview();
     } else if (_houses.isNotEmpty) {
@@ -107,6 +119,9 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
         if (mounted) setState(_clearPreview);
       });
     }
+    // Start the first change immediately. Only group the tail of a burst
+    // when it already overtook a live read, cancelling that read now.
+    final trailing = live && _active != null && identical(_active, _liveToken);
     _timer?.cancel();
     _cancelPage();
     _request++;
@@ -116,14 +131,34 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     _error = false;
     _loading = false;
     _timer = Timer(
-      live || widget.query.isEmpty ? Duration.zero : const Duration(milliseconds: 300),
-      _nextPage,
+      trailing
+          ? const Duration(milliseconds: 90)
+          : !live && widget.query.isNotEmpty
+              ? const Duration(milliseconds: 300)
+              : Duration.zero,
+      live
+          ? () => unawaited(ref.read(requestPriorityProvider).runLive(() => _livePage(previewCount)))
+          : _nextPage,
     );
+  }
+
+  Future<void> _livePage(int? previewCount) {
+    final result = _nextPage();
+    final token = _liveToken = _active;
+    if (token == null) return result;
+    // A cancelled transport may not complete immediately. Release the live
+    // slot and the header on cancellation, not after the 24-second timeout.
+    final done = Future.any<void>([result, token.whenCancel.then<void>((_) {})]);
+    final id = widget.boilerHouseId;
+    if (id != null && widget.query.isEmpty && widget.houseKind == null && !widget.assignedOnly) {
+      widget.onBoilerRefresh?.call(id, previewCount, done);
+    }
+    return done;
   }
 
   void _cancelPage() {
     _active?.cancel();
-    _active = null;
+    _active = _liveToken = null;
     _slowTimer?.cancel();
     _slow = false;
   }
@@ -179,7 +214,7 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     } finally {
       if (_request == request) {
         _slowTimer?.cancel();
-        _active = null;
+        _active = _liveToken = null;
         _loading = false;
         _slow = false;
       }

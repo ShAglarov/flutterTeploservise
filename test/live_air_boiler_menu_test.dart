@@ -374,6 +374,64 @@ void main() {
         .load();
   });
 
+  for (final broadAccess in [true, false]) {
+    testWidgets('Сводка и страница одной котельной при задержке WS, все объекты=$broadAccess', (tester) async {
+      final directory = _Directory();
+      addTearDown(directory.updates.close);
+      addTearDown(directory.boilers.close);
+      addTearDown(directory.points.close);
+      final rights = ActionRights({
+        ..._read, PermissionKey.savedLocationRead,
+        if (broadAccess) PermissionKey.scopeAllObjects,
+      });
+      await _open(tester, rights, wide: !broadAccess, repo: directory);
+      final scope = ProviderScope.containerOf(tester.element(find.byType(MapScreen)), listen: false);
+      final bus = scope.read(realtimeEventBusProvider);
+      final sheet = tester.widget<DraggableScrollableSheet>(find.byKey(const ValueKey('map_objects_sheet')));
+      sheet.controller!.jumpTo(sheet.maxChildSize);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(_address));
+      await tester.pumpAndSettle();
+      expect(find.text('Карточек: 0'), findsOneWidget);
+      for (final present in [true, false]) {
+        final delay = directory.delayPage = Completer<void>();
+        directory.serverName = present ? _house.name : null;
+        bus.publishForRemoteReaders(RealtimeDomainEvent(
+          entityType: 'saved_location',
+          action: RealtimeAction.reload,
+          rawAction: 'reload',
+          changes: const {'point_reload': true},
+          affectedIds: [_house.id],
+          receivedAt: DateTime.now(),
+        ));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        await tester.pump(Duration.zero);
+        await tester.pump(const Duration(milliseconds: 500));
+        for (var i = 0; i < 4; i++) {
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+        final count = present ? 1 : 0;
+        // The global summary is already authoritative for other consumers.
+        // The open page, by contrast, has not yet received its rows.
+        expect(directory.cached.countForBoiler(42), count);
+        expect(find.text('Карточек: $count'), findsNothing);
+        expect(find.text('Карточек: …'), findsOneWidget);
+        final title = find.byKey(const ValueKey('map_boiler_houses_filter_banner'));
+        expect(find.descendant(of: title, matching: find.textContaining('(…)')), findsOneWidget);
+        final row = find.textContaining(_house.name, findRichText: true);
+        expect(row, !present && broadAccess ? findsOneWidget : findsNothing);
+        expect(row.hitTestable(), findsNothing);
+        delay.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('Карточек: $count'), findsOneWidget);
+        expect(row, present ? findsOneWidget : findsNothing);
+      }
+      expect(directory.pageRequests, 3);
+      expect(directory.countRequests, 2);
+    });
+  }
+
   testWidgets('Карта не сбрасывает строки при точечной правке, удалении и отзыве прав', (tester) async {
     final directory = _Directory()
       ..cached = const LocationDirectory(6001, {42: 1})

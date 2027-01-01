@@ -1193,6 +1193,8 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                   DropdownButtonFormField<String>(
                     initialValue: basisType,
                     isExpanded: true,
+                    isDense: false,
+                    itemHeight: null,
                     decoration:
                         const InputDecoration(labelText: 'Тип основания *'),
                     items: [
@@ -1218,6 +1220,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                     controller: identifier,
                     decoration: const InputDecoration(
                       labelText: 'Идентификатор основания',
+                      helperMaxLines: 5,
                       helperText: 'Присваивает портал. Если он есть, '
                           'номер договора не обязателен',
                     ),
@@ -1227,6 +1230,8 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                     DropdownButtonFormField<String>(
                       initialValue: socialType,
                       isExpanded: true,
+                      isDense: false,
+                      itemHeight: null,
                       decoration:
                           const InputDecoration(labelText: 'Тип договора'),
                       items: [
