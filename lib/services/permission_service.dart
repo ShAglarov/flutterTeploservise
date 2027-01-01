@@ -145,6 +145,7 @@ typedef _CheckAttempt = ({_Session session, int gate, Object? denial});
 
 class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   Future<bool>? _inFlightLoad;
+  Completer<bool>? _expiry;
   _CheckAttempt? _loadingFor;
   Object? _denial;
   Future<void> _writes = Future.value();
@@ -273,8 +274,13 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     final attempt = (session: _session, gate: gate.generation, denial: _denial);
     if (_loadingFor == attempt && _inFlightLoad != null) return _inFlightLoad!;
     _loadingFor = attempt;
-    final request = _doLoadFromServer(attempt).whenComplete(() {
-      if (_loadingFor != attempt) return;
+    final expiry = _expiry = Completer<bool>();
+    final request = Future.any<bool>([
+      _doLoadFromServer(attempt, expiry),
+      expiry.future,
+    ]).whenComplete(() {
+      if (!identical(_expiry, expiry)) return;
+      _expiry = null;
       _inFlightLoad = null;
       if (_current(attempt.session) && ref.read(permissionCheckProvider) == PermissionCheck.checking) {
         // Например, во время запроса пропала сеть. Не оставлять журнал
@@ -285,6 +291,15 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     _inFlightLoad = request;
     _check(PermissionCheck.checking);
     return request;
+  }
+
+  /// Тайм-аут очереди завершает только ожидаемую ею проверку. После
+  /// смены сеанса, сети или отказа 403 уже может идти другая проверка.
+  void expireVerification(Future<bool> pending) {
+    final expiry = _expiry;
+    if (identical(_inFlightLoad, pending) && expiry != null && !expiry.isCompleted) {
+      expiry.complete(false);
+    }
   }
 
   /// HTTP, запущенный до получения изменения, мог ещё не видеть правку.
@@ -302,10 +317,11 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   bool _acceptVersion(int version, {bool delta = false}) =>
       version >= 0 && (version > state.version || (!delta && version == state.version));
 
-  Future<bool> _doLoadFromServer(_CheckAttempt attempt) async {
+  Future<bool> _doLoadFromServer(_CheckAttempt attempt, Completer<bool> expiry) async {
     final session = attempt.session;
     final updates = _updates;
-    bool current() => _current(session) && _loadingFor == attempt &&
+    bool current() => !expiry.isCompleted && identical(_expiry, expiry) &&
+        _current(session) && _loadingFor == attempt &&
         ref.read(tokenRefreshCoordinatorProvider).active &&
         (session.owner.user == null || session.owner.org == TenantService.currentOrganizationId) &&
         ref.read(backgroundProcessGateProvider).generation == attempt.gate;
@@ -449,6 +465,7 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     _generation++;
     _denial = null;
     _loadingFor = null;
+    _expiry = null;
     _inFlightLoad = null;
     _cacheLoadFuture = null;
   }

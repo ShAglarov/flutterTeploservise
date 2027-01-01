@@ -20,6 +20,7 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
   final session = ref.watch(tokenRefreshCoordinatorProvider);
   final tenant = ref.watch(tenantSessionProvider);
   int? confirmedSession;
+  Future<bool>? rightsCheck;
 
   return QueueAuthorization(
     gate: gate,
@@ -38,13 +39,28 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
         ref.read(currentProfileConfirmedProvider),
     refresh: () async {
       final generation = session.generation;
+      final checking = ref
+          .read(permissionStateProvider.notifier)
+          .verifyFromServer();
+      rightsCheck = checking;
       final results = await Future.wait([
-        ref.read(permissionStateProvider.notifier).verifyFromServer(),
+        checking,
         ref.refresh(currentUserProvider.future).then((_) => true),
       ]);
       if (!results.first || generation != session.generation) return false;
       confirmedSession = generation;
       return true;
+    },
+    onVerificationTimeout: () {
+      final pending = rightsCheck;
+      if (ref.mounted && pending != null) {
+        final rights = ref.read(permissionCheckProvider);
+        final profilePending = ref.read(currentUserProvider).isLoading;
+        logDebug(
+          'Проверка очереди: права=${rights.name}, ожидание профиля=$profilePending',
+        );
+        ref.read(permissionStateProvider.notifier).expireVerification(pending);
+      }
     },
   );
 });
@@ -55,7 +71,9 @@ class QueueAuthorization {
     required bool Function() isCurrent,
     required bool Function() verified,
     required Future<bool> Function() refresh,
+    void Function()? onVerificationTimeout,
   }) : _gate = gate,
+       _onVerificationTimeout = onVerificationTimeout,
        _isCurrent = isCurrent,
        _verified = verified,
        _refresh = refresh;
@@ -64,6 +82,7 @@ class QueueAuthorization {
   final bool Function() _isCurrent;
   final bool Function() _verified;
   final Future<bool> Function() _refresh;
+  final void Function()? _onVerificationTimeout;
   int? _granted;
   int? _checking;
   Future<bool>? _pending;
@@ -112,10 +131,19 @@ class QueueAuthorization {
       if (!_gate.isGenerationCurrent(generation)) cancel();
     }, onDone: cancel);
     try {
-      final allowed = await Future.any<bool>([
-        _refresh(),
-        cancelled.future,
-      ]).timeout(const Duration(seconds: 45), onTimeout: () => false);
+      final allowed = await Future.any<bool>([_refresh(), cancelled.future])
+          .timeout(
+            const Duration(seconds: 45),
+            onTimeout: () {
+              if (_gate.isGenerationCurrent(generation)) {
+                logDebug(
+                  'Отправка отложена: профиль или права не подтверждены за 45 с',
+                );
+                _onVerificationTimeout?.call();
+              }
+              return false;
+            },
+          );
       if (allowed &&
           _gate.isGenerationCurrent(generation) &&
           _isCurrent() &&
