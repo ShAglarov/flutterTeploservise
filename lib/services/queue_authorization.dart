@@ -21,6 +21,7 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
   final tenant = ref.watch(tenantSessionProvider);
   int? confirmedSession;
   Future<bool>? rightsCheck;
+  bool Function()? waitingForProfile;
 
   Future<bool> awaitChecks(
     int generation,
@@ -80,10 +81,16 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
           .read(permissionStateProvider.notifier)
           .verifyFromServer();
       rightsCheck = checking;
-      final results = await Future.wait([
-        checking,
-        ref.refresh(currentUserProvider.future).then((_) => true),
-      ]);
+      final profile = ref.refresh(currentUserProvider.future);
+      waitingForProfile = () =>
+          ref.mounted &&
+          generation == session.generation &&
+          gate.isGenerationCurrent(gateGeneration) &&
+          ref.read(permissionCheckProvider) == PermissionCheck.confirmed &&
+          ref.read(permissionStateProvider).isLoaded &&
+          ref.read(currentUserProvider).isLoading &&
+          identical(profile, ref.read(currentUserProvider.future));
+      final results = await Future.wait([checking, profile.then((_) => true)]);
       if (!results.first) return false;
 
       return awaitChecks(generation, gateGeneration, checking);
@@ -95,6 +102,7 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
       }
       return awaitChecks(session.generation, gate.generation, checking);
     },
+    waitingForProfile: () => waitingForProfile?.call() == true,
     onVerificationTimeout: () {
       final pending = rightsCheck;
       rightsCheck = null;
@@ -117,9 +125,11 @@ class QueueAuthorization {
     required bool Function() verified,
     required Future<bool> Function() refresh,
     Future<bool> Function()? recheck,
+    bool Function()? waitingForProfile,
     void Function()? onVerificationTimeout,
   }) : _gate = gate,
        _onVerificationTimeout = onVerificationTimeout,
+       _waitingForProfile = waitingForProfile,
        _isCurrent = isCurrent,
        _verified = verified,
        _recheck = recheck,
@@ -131,6 +141,8 @@ class QueueAuthorization {
   final Future<bool> Function() _refresh;
   final Future<bool> Function()? _recheck;
   final void Function()? _onVerificationTimeout;
+  final bool Function()? _waitingForProfile;
+  Future<bool>? _expired;
   int? _granted;
   int? _checking;
   Future<bool>? _pending;
@@ -152,6 +164,7 @@ class QueueAuthorization {
     if (_checking == generation) return _pending!;
     if (!force && canSend) return Future.value(true);
     _granted = null;
+    _expired = null;
     _checking = generation;
     final result = Completer<bool>();
     _pending = result.future;
@@ -164,6 +177,23 @@ class QueueAuthorization {
       }),
     );
     return result.future;
+  }
+
+  /// Если проверка профиля заняла дольше тайм-аута, оба фоновых
+  /// обработчика могли уже пропустить свой тик. Только при восстановлении
+  /// связи один раз проверяем заново обе части допуска. Старый ответ
+  /// не разрешает отправку. Отказ и смена сеанса не вызывают повтор.
+  Future<bool> authorizeRecovery() async {
+    final generation = _gate.generation;
+    final check = authorize(force: true);
+    if (await check) return true;
+    if (!identical(_expired, check) ||
+        !_gate.isGenerationCurrent(generation) ||
+        !_isCurrent() ||
+        _waitingForProfile?.call() != true) {
+      return false;
+    }
+    return authorize();
   }
 
   /// Повторное чтение с другого экрана могло начаться уже во время
@@ -203,7 +233,10 @@ class QueueAuthorization {
                 logDebug(
                   'Отправка отложена: профиль или права не подтверждены за 45 с',
                 );
-                if (!recheck) _onVerificationTimeout?.call();
+                if (!recheck) {
+                  _expired = _pending;
+                  _onVerificationTimeout?.call();
+                }
               }
               return false;
             },

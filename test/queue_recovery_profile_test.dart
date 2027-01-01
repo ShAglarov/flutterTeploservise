@@ -216,7 +216,7 @@ class _Queues {
 
   Future<void> reconnect() async {
     final version = gate.generation;
-    if (!await access.authorize(force: true)) return;
+    if (!await access.authorizeRecovery()) return;
     await syncAfterReconnect(
       worker: worker,
       sender: sender,
@@ -528,6 +528,85 @@ void main() {
     await t.pump();
     await done;
   });
+
+  for (final scenario in [
+    'профиль',
+    'локальная БД',
+    '403',
+    'блокировка',
+    'новая сеть',
+    'второй тайм-аут',
+  ]) {
+    testWidgets(
+      'Профиль не завершился к тайм-ауту восстановления · $scenario',
+      (t) async {
+        q.network(false);
+        final blockedDb = scenario == 'локальная БД';
+        final release = Completer<void>();
+        final lock = q.db.transaction(() async {
+          await q.db.customSelect('SELECT 1').getSingle();
+          if (blockedDb) await release.future;
+        });
+        await _tick(t);
+        final old = blockedDb ? null : q.holdFirst(_profile);
+        q.network(true);
+        var done = false;
+        q.reconnect().then((_) => done = true);
+        await _tick(t);
+        expect(q.calls(_profile), 1);
+        expect(
+          q.container.read(permissionCheckProvider),
+          PermissionCheck.confirmed,
+        );
+        expect(q.container.read(currentProfileConfirmedProvider), isFalse);
+        if (scenario == '403') {
+          q.server.on('GET', _permissions, (_) => const FakeReply(403));
+        }
+        if (scenario == 'блокировка') {
+          q.server.on(
+            'GET',
+            _profile,
+            (_) => FakeReply(200, {...q.profile.toJson(), 'is_blocked': true}),
+          );
+        }
+        final again = scenario == 'второй тайм-аут'
+            ? q.holdFirst(_permissions)
+            : null;
+        if (scenario == 'новая сеть') {
+          q.network(false);
+          q.network(true);
+        }
+        await t.pump(const Duration(seconds: 44));
+        expect(q.calls(_profile), 1);
+        expect(q.calls(_permissions), 1);
+        expect(q.calls(_payment), 0);
+        await t.pump(const Duration(seconds: 2));
+        await _tick(t);
+        if (again != null) {
+          await t.pump(const Duration(seconds: 46));
+          await _tick(t);
+          expect(done, isTrue);
+          again.complete();
+        }
+        if (blockedDb) expect(q.calls(_payment), 0);
+        release.complete();
+        old?.complete();
+        await _tick(t);
+        await lock;
+        expect(done, isTrue);
+        if (scenario == 'профиль' || blockedDb) {
+          q.expectOnce();
+        } else {
+          expect(q.calls(_house), 0);
+          expect(q.calls(_payment), 0);
+        }
+        final count = scenario == 'новая сеть' ? 1 : 2;
+        expect(q.calls(_permissions), count);
+        expect(q.calls(_profile), count);
+      },
+    );
+  }
+
   for (final delayed in [_profile, _permissions]) {
     testWidgets(
       'Сеть вернулась до обработки $delayed: дом и платёж уходят один раз',
