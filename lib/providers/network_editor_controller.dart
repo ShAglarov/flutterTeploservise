@@ -354,6 +354,8 @@ class NetworkEditorState {
   double get committedDraftLengthM =>
       draftPoints.length < 2 ? 0.0 : calculatePolylineLengthM(draftPoints);
 
+  bool get usesSegmentSnap => tool == NetworkEditorTool.drawSegment;
+
   bool get isDrawingAny3DBuilding =>
       tool == NetworkEditorTool.drawBoilerBuilding || tool == NetworkEditorTool.drawHouseBuilding;
 
@@ -1115,7 +1117,13 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     final next = state.aimMode == AimInputMode.centerCrosshair
         ? AimInputMode.directTap
         : AimInputMode.centerCrosshair;
-    state = state.copyWith(aimMode: next, clearCurrentSnap: true);
+    state = state.copyWith(
+      aimMode: next,
+      clearAimCoordinate: true,
+      clearActiveOrthoAngle: true,
+      clearCurrentSnap: true,
+      clearSnapActionHint: true,
+    );
   }
 
   /// Обновляет текущее положение прицела/курсора и активный магнит (`20 pt`).
@@ -1126,10 +1134,8 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     String? actionHint,
     int? orthoAngleDeg,
   }) {
-    if (state.isDrawingAny3DBuilding) {
-      if (state.isBuildingContourClosed) return false;
-      snap = null;
-    }
+    if (state.isDrawingAny3DBuilding && state.isBuildingContourClosed) return false;
+    if (!state.usesSegmentSnap) snap = null;
     final prevSnapKey = _snapKey(state.currentSnap);
     final nextSnapKey = _snapKey(snap);
     final snappedCoord = snap?.point ?? rawPoint;
@@ -1853,6 +1859,10 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       clearStartSnap: true,
       tool: NetworkEditorTool.editVertices,
       editingSegment: seg,
+      clearAimCoordinate: true,
+      clearActiveOrthoAngle: true,
+      clearCurrentSnap: true,
+      clearSnapActionHint: true,
       editingVertices: List<LatLng>.from(seg.coordinates),
       clearHistory: true,
       draftPoints: const [],
@@ -1944,6 +1954,10 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       clearHistory: true,
       tool: NetworkEditorTool.splitScissors,
       editingSegment: seg,
+      clearAimCoordinate: true,
+      clearActiveOrthoAngle: true,
+      clearCurrentSnap: true,
+      clearSnapActionHint: true,
       scissorsCuts: const [],
       draftPoints: const [],
       editingVertices: const [],
