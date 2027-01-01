@@ -31,6 +31,7 @@ import 'payroll/payments.dart';
 import 'purchases/screens.dart';
 import 'receipts/screens.dart';
 import 'tasks/screens.dart';
+import 'cash_desks.dart';
 import 'reports/screens.dart' as finance;
 
 Route<dynamic>? financeRoute(RouteSettings settings) {
@@ -68,13 +69,16 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     '/finance/activity' ||
     '/finance/building-year' ||
     '/finance/year' ||
+    '/finance/cash-desks' ||
     '/finance/reports' => MoneyPage.reports,
     '/finance/accounts' => MoneyPage.accounts,
     '/finance/periods' => MoneyPage.periods,
     '/finance/overview' => MoneyPage.overview,
     '/finance/purchaseSettings' => MoneyPage.purchaseSettings,
     '/finance/tasks' => MoneyPage.tasks,
-    '/finance/policy' || '/finance/settings' => MoneyPage.settings,
+    '/finance/bank-routing' ||
+    '/finance/policy' ||
+    '/finance/settings' => MoneyPage.settings,
     '/finance/readiness' => MoneyPage.readiness,
     _ => null,
   };
@@ -104,6 +108,12 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
         }
         if (requiresId && id == null) return const _Denied();
         if (arg is FinanceRecord && record == null) return const _Denied();
+        if (arg is CashJournalTarget &&
+            (path != '/finance/journal' ||
+                arg.desk <= 0 ||
+                !arg.period.valid)) {
+          return const _Denied();
+        }
         if (period != null) {
           final annual = const {
             '/finance/annual',
@@ -116,6 +126,7 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
               (!annual &&
                   !const {
                     '/finance/journal',
+                    '/finance/cash-desks',
                     '/finance/overview',
                     '/finance/reports',
                   }.contains(path))) {
@@ -157,6 +168,8 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
           };
         }
         return switch (path) {
+          '/finance/cash-desks' => CashDesksScreen(initial: period),
+          '/finance/bank-routing' => const CashDesksScreen(settings: true),
           '/finance/policy' => const FinancePolicy(),
           '/finance/calendar' => FinanceCalendar(
             initialDays: id == 30 ? 30 : 7,
@@ -179,8 +192,10 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
           '/finance/cash-year' => const CashYearScreen(),
           '/finance/shifts' => CashShiftsScreen(shiftId: id),
           '/finance/journal' => JournalScreen(
-            accountId: id,
-            filters: period?.filters ?? const {},
+            accountId: arg is CashJournalTarget ? arg.desk : id,
+            filters: arg is CashJournalTarget
+                ? arg.period.filters
+                : period?.filters ?? const {},
           ),
           '/finance/overview' => OverviewScreen(
             initial: period?.filters ?? const {},

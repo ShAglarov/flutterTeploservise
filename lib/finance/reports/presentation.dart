@@ -255,6 +255,7 @@ class _Views extends StatelessWidget implements PreferredSizeWidget {
 }
 
 enum _Destination {
+  desks,
   day,
   house,
   source,
@@ -282,6 +283,11 @@ class _ReportPicker extends ConsumerWidget {
         Icons.apartment_rounded,
         'Движение по домам',
         'Доли каждого дома в операциях',
+      ),
+      _Destination.desks: (
+        Icons.point_of_sale_rounded,
+        'Кассы и кассиры',
+        'Наличные, переводы и поступления банка',
       ),
       _Destination.source: (
         Icons.account_tree_outlined,

@@ -8,6 +8,7 @@ import 'local_reports_engine.dart';
 import 'offline_whatsapp.dart';
 import 'local_report_exports.dart';
 import 'package:dio/dio.dart';
+import '../models/cashier_attribution.dart';
 import '../utils/app_logger.dart';
 import '../models/legal_decision_version.dart';
 import '../utils/io_error_checks.dart';
@@ -69,10 +70,11 @@ class OfflineCacheInterceptor extends Interceptor {
     '/house-works', '/work-plans', '/work-reports',
   };
   final bool Function(String path)? canRead;
+  final bool Function()? canReadCachedCashAccounts;
 
   OfflineCacheInterceptor(this._store, this._isServerUnreachable, {
     this.isUncertain, this.canRead, this.isActive, this.revalidate,
-    this.sessionKey, this.requireListOwner = false,
+    this.sessionKey, this.requireListOwner = false, this.canReadCachedCashAccounts,
   });
 
   /// Маршруты, которые в HTTP-кэш не пишутся:
@@ -280,6 +282,13 @@ class OfflineCacheInterceptor extends Interceptor {
       return;
     }
     final payment = options.extra[_paymentKey] as _PaymentRead?;
+    if (options.method == 'GET' && path.startsWith('/payment-documents') &&
+        (response.statusCode ?? 0) == 200 && CashierAttribution.filtered(options.queryParameters) &&
+        response.headers.value(CashierAttribution.header) != CashierAttribution.signature(options.queryParameters)) {
+      if (payment != null) _finishPayment(payment);
+      // A server predating cashier filters may silently return the full list.
+      throw _denied(options);
+    }
     if (payment != null) {
       if (!_canDeliver(payment, options)) {
         _finishPayment(payment);
@@ -591,9 +600,12 @@ class OfflineCacheInterceptor extends Interceptor {
       final token = options.extra[_snapshotKey];
       if (token != null && token != store.version(path)) return null;
       final query = normalizedQuery(options);
+      final hideDesks = path.startsWith('/payment-documents') &&
+          canReadCachedCashAccounts?.call() == false;
+      if (hideDesks && query.containsKey('cash_account_id')) return null;
       if (options.responseType == ResponseType.bytes) {
         if (options.headers.containsKey('Range')) return null;
-        final generated = await localReportExport(store, path, query);
+        final generated = await localReportExport(store, path, query, hideDesks: hideDesks);
         if (generated != null) {
           final result = _response(options, generated, await store.warmedAt('all'));
           result.headers.set('content-type', (path.startsWith('/receipts/') || path == '/payment-documents/export/pdf')
@@ -607,6 +619,7 @@ class OfflineCacheInterceptor extends Interceptor {
                 });
           return result;
         }
+        if (hideDesks && path == '/payment-documents/reports/payments-register/export') return null;
         final files = OfflineBlobStore(store.database);
         final account = LegalDecisionVersion.accountForPath(path);
         final OfflineBlob? blob;
@@ -635,7 +648,7 @@ class OfflineCacheInterceptor extends Interceptor {
       // Сохраняем полную историю карточки, пока в списке ПД не появилась
       // более новая версия. Время получения HTTP-ответа не задаёт версию ПД.
       final details = OfflineResolver._docDetailsById.firstMatch(path);
-      final preferHttpFirst = details != null ||
+      final preferHttpFirst = details != null || path == '/payment-documents/cashier-filters' ||
           ((path == '/payment-documents/periods' || path == '/payment-documents/locations') &&
             await store.warmedAt('payment_documents_full') == null);
       if (preferHttpFirst) {
@@ -689,10 +702,33 @@ class OfflineCacheInterceptor extends Interceptor {
 
   Response _response(RequestOptions options, Object? data, DateTime? savedAt,
       {int statusCode = 200}) {
+    if (data is Map && normalizePath(options).startsWith('/payment-documents') &&
+        canReadCachedCashAccounts?.call() == false) {
+      // Copy only the payment fields. Do not modify the stored response
+      // or remove cashier identity, which belongs to the payment history.
+      Map<String,dynamic> strip(Map item) => Map<String,dynamic>.from(item)
+        ..remove('cash_account_name')
+        ..remove('cash_account_id');
+      final body = Map<String,dynamic>.from(data);
+      for (final field in const ['by_cash_account', 'cash_accounts']) {
+        if (body.containsKey(field)) body[field] = <Map<String,dynamic>>[];
+      }
+      if (body['accepted_by'] case final Map who) body['accepted_by'] = strip(who);
+      for (final field in const ['rows','ledger','operations']) {
+        if (body[field] case final List items) {
+          body[field] = items.whereType<Map>().map(strip).toList();
+        }
+      }
+      data = body;
+    }
     return Response(
       requestOptions: options,
       data: data,
       statusCode: statusCode,
+      headers: CashierAttribution.filtered(options.queryParameters) &&
+          normalizePath(options).startsWith('/payment-documents')
+          ? Headers.fromMap({CashierAttribution.header: [CashierAttribution.signature(options.queryParameters)]})
+          : null,
       extra: {
         offlineCacheExtraKey: true,
         if (savedAt != null) offlineCacheSavedAtExtraKey: savedAt.toIso8601String(),
@@ -728,7 +764,13 @@ class OfflineCacheInterceptor extends Interceptor {
 
   static String cacheKey(RequestOptions options) {
     final host = Uri.tryParse(options.baseUrl)?.host ?? '';
-    final query = normalizedQuery(options)
+    final params = normalizedQuery(options);
+    if (CashierAttribution.filtered(params) && normalizePath(options).startsWith('/payment-documents')) {
+      // Only validated responses enter this namespace. Legacy HTTP pages
+      // lack a server acknowledgement and cannot be served as filtered.
+      return 'GET cashier-v1 $host${normalizePath(options)}?${Uri(queryParameters: params).query}';
+    }
+    final query = params
         .entries
         .map((e) => '${e.key}=${e.value}')
         .join('&');
@@ -873,6 +915,9 @@ class OfflineResolver {
     if (path.startsWith('/whatsapp/') && OfflineWhatsapp.supports(path)) {
       return OfflineWhatsapp.resolve(store, path, query);
     }
+    if (path == '/payment-documents/cashier-filters') {
+      return LocalReportsEngine.cashierDirectory(store);
+    }
     final domain = await OfflineResolverDomains.resolve(store, path, query);
     if (domain != null) return domain;
     final report = await LocalReportsEngine.resolve(store, path, query);
@@ -921,7 +966,17 @@ class OfflineResolver {
       if (!await store.hasCollection(OfflineCollections.paymentDocument) && await store.warmedAt('payment_documents_full') == null) {
         return null;
       }
-      var rows = await OfflineResolverDomains.paymentDocuments(store, query);
+      final filtered = CashierAttribution.filtered(query);
+      var rows = await OfflineResolverDomains.paymentDocuments(
+        store, filtered ? {...query, 'latest_only': 'false'} : query,
+      );
+      if (filtered) {
+        final matched = await LocalReportsEngine.filterDocuments(store, query, rows);
+        if (matched == null) return null;
+        rows = query['latest_only'] != 'false' &&
+            const {'period', 'period_date', 'period_from','period_to'}.every((key) => query[key] == null)
+            ? _latestDocs(matched) : matched;
+      }
       rows = _filterDocs(rows, query);
       if (rows.isEmpty && await store.warmedAt('payment_documents_full') == null &&
           await _shouldDeferEmptyPaymentDocsToHttpCache(store, query)) {
@@ -957,8 +1012,20 @@ class OfflineResolver {
       if (!await store.hasCollection(OfflineCollections.paymentDocument) && await store.warmedAt('payment_documents_full') == null) {
         return null;
       }
-      var rows = await OfflineResolverDomains.paymentDocuments(store, query);
-      rows = _filterDocs(rows, query);
+      final filtered = CashierAttribution.filtered(query);
+      var rows = await OfflineResolverDomains.paymentDocuments(
+        store, filtered ? {...query, 'latest_only':'false'} : query,
+      );
+      List<Map<String,dynamic>>? balances;
+      if (filtered) {
+        final matched = await LocalReportsEngine.filterDocuments(store, query, rows);
+        if (matched == null) return null;
+        final accounts = matched.map((d) => d['account_id'] ?? d['id']).toSet();
+        balances = _filterDocs(_latestDocs(rows.where((d) => accounts.contains(d['account_id'] ?? d['id']))), query);
+        rows = _filterDocs(matched, query);
+      } else {
+        rows = _filterDocs(rows, query);
+      }
       if (rows.isEmpty && await store.warmedAt('payment_documents_full') == null &&
           await _shouldDeferEmptyPaymentDocsToHttpCache(store, query)) {
         return null;
@@ -969,15 +1036,20 @@ class OfflineResolver {
       var debtorsCount = 0;
       var overpaidCount = 0;
       for (final d in rows) {
-        final debt = _num(d['total_debt_end']);
-        totalDebt += debt;
         totalCharged += _num(d['total_charged']);
         totalPaid += _num(d['total_paid']);
-        if (debt > 0.01) debtorsCount++;
-        if (debt < -0.01) overpaidCount++;
+      }
+      for (final d in balances ?? rows) {
+        final debt = _num(d['total_debt_end']);
+        totalDebt += debt;
+        if (filtered ? debt >= 0.005 : debt > 0.01) debtorsCount++;
+        if (filtered ? debt <= -0.005 : debt < -0.01) overpaidCount++;
       }
       return <String, dynamic>{
         'total_count': rows.length,
+        if (filtered) 'count': rows.length,
+        if (CashierAttribution.filtered(query))
+          'matched_paid': rows.fold<int>(0, (sum, row) => sum + (_num(row['matched_paid']) * 100).round()) / 100,
         'debtors_count': debtorsCount,
         'overpaid_count': overpaidCount,
         'total_debt': totalDebt,
@@ -1324,7 +1396,7 @@ class OfflineResolver {
           if (d is Map && d['id'] != null)
             OfflineRecord(
               '${d['id']}',
-              Map<String, dynamic>.from(d),
+              Map<String, dynamic>.from(d)..remove('matched_paid'),
               parentId: _int(d['account_id']),
             ),
       ];
@@ -1354,6 +1426,19 @@ class OfflineResolver {
     final fullyWarmed = (await store.warmedAt('payment_documents')) != null ||
         (await store.warmedAt('all')) != null;
     return !fullyWarmed;
+  }
+
+  static List<Map<String,dynamic>> _latestDocs(Iterable<Map<String,dynamic>> rows) {
+    final latest = <Object?,Map<String,dynamic>>{};
+    for (final doc in rows) {
+      final key = doc['account_id'] ?? doc['id'];
+      final old = latest[key];
+      final order = '${doc['period_date']}'.compareTo('${old?['period_date']}');
+      if (old == null || order > 0 || (order == 0 && _num(doc['id']) > _num(old['id']))) {
+        latest[key] = doc;
+      }
+    }
+    return latest.values.toList();
   }
 
   static List<Map<String, dynamic>> _filterDocs(

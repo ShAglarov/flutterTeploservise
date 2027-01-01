@@ -8,6 +8,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../models/cashier_detail_models.dart';
+import '../models/cashier_attribution.dart';
 import 'local_reports_engine.dart';
 import 'offline_cache_interceptor.dart' show OfflineResolver;
 import 'offline_resolver_domains.dart';
@@ -20,7 +21,8 @@ typedef _Query = Map<String, String>;
 /// Для выгрузки используем тот же срез и те же суммы, что и для экрана.
 /// При неполном снимке возвращаем null, чтобы оставить доступ к точному
 /// серверному файлу. Параметры пагинации таблицы на экспорт не влияют.
-Future<Uint8List?> localReportExport(OfflineCacheStore store, String path, Map<String, String> q) async {
+Future<Uint8List?> localReportExport(OfflineCacheStore store, String path, Map<String, String> q, {bool hideDesks = false}) async {
+  if (hideDesks && q['cash_account_id'] != null) return null;
   final query = Map.of(q)..removeWhere((k, _) => const {'skip', 'offset', 'limit', 'format'}.contains(k));
   if (path == '/payment-documents/export/pdf') {
     if (await store.warmedAt('payment_documents_full') == null) return null;
@@ -32,7 +34,7 @@ Future<Uint8List?> localReportExport(OfflineCacheStore store, String path, Map<S
     if (data is! _Row || data['items'] is! List) return null;
     final rows = (data['items'] as List).cast<_Row>();
     if (rows.length != data['total']) return null;
-    return _documentPdf(rows);
+    return _documentPdf(rows, filtered: CashierAttribution.filtered(query));
   }
   final preview = RegExp(r'^/receipts/preview/(\d+)$').firstMatch(path);
   if (preview != null) {
@@ -99,6 +101,10 @@ Future<Uint8List?> localReportExport(OfflineCacheStore store, String path, Map<S
     final houses = {for (final r in await store.getSavedLocationsAsApiJson(ids: ids)) r['id']: r};
     final boilers = {for (final r in await store.getBoilerHousesAsApiJson()) r['id']: r['address']};
     for (final row in rows) {
+      if (hideDesks) {
+        row.remove('cash_account_id');
+        row.remove('cash_account_name');
+      }
       final house = houses[row['location_id']];
       row['location_name'] ??= house?['name'];
       row['boiler_house_name'] ??= boilers[row['boiler_house_id'] ?? house?['boiler_house_id']];
@@ -163,7 +169,10 @@ String _day(Object? date) {
 // Единственная формула — вычисляемый итог после фильтрации таблицы.
 Uint8List _register((_Query, List<_Row>) input) {
   final (q, rows) = input;
-  const columns = [
+  final showDesk = q['cash_account_id'] != null ||
+      rows.any((row) => CashierAttribution.fromPayment(row)?.desk != null);
+  final endColumn = showDesk ? 'P' : 'O';
+  final columns = [
     ('№', 8),
     ('Дата оплаты', 16),
     ('Время', 10),
@@ -179,6 +188,7 @@ Uint8List _register((_Query, List<_Row>) input) {
     ('Сумма, ₽', 17),
     ('Кто принял / Источник', 28),
     ('Способ оплаты', 19),
+    if (showDesk) ('Касса', 24),
   ];
   const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -256,6 +266,8 @@ Uint8List _register((_Query, List<_Row>) input) {
     for (final (key, label) in [('date', 'Оплата'), ('period', 'Расчётный период')])
       if (q['${key}_from'] != null || q['${key}_to'] != null)
         '$label  ${_day(q['${key}_from'])} — ${_day(q['${key}_to'])}',
+    if (q['cashier_id'] != null) 'Кассир №${q['cashier_id']}',
+    if (q['cash_account_id'] != null) 'Касса №${q['cash_account_id']}',
     if (q['search'] != null) 'Поиск «${q['search']}»',
   ];
   final pending = rows.where((r) => r['_local_pending'] == true).length;
@@ -267,6 +279,7 @@ Uint8List _register((_Query, List<_Row>) input) {
   for (final (i, row) in rows.indexed) {
     final cents = ((num.tryParse('${row['amount']}') ?? 0) * 100).round();
     sum += cents;
+    final who = CashierAttribution.fromPayment(row);
     line(5 + i, [
       i + 1,
       _day(row['date']),
@@ -281,18 +294,21 @@ Uint8List _register((_Query, List<_Row>) input) {
       row['doc_period'],
       row['service'],
       cents / 100,
-      row['_local_pending'] == true ? '${row['cashier']} (ожидает отправки)' : row['cashier'],
+      row['_local_pending'] == true
+          ? '${row['cashier']} (ожидает отправки)'
+          : who == null ? CashierAttribution.describe(row) : who.person ?? 'не указан',
       row['payment_method_label'],
+      if (showDesk) who?.desk,
     ]);
   }
   line(
     5 + rows.length,
-    ['ИТОГО', 'Платежей  ${rows.length}', ...List.filled(10, ''), sum / 100, '', ''],
+    ['ИТОГО', 'Платежей  ${rows.length}', ...List.filled(10, ''), sum / 100, '', '', if (showDesk) ''],
     highlight: true,
     total: true,
   );
-  xml.write('''</sheetData><autoFilter ref="A4:O${4 + rows.length}"/>
-    <mergeCells count="3"><mergeCell ref="A1:O1"/><mergeCell ref="A2:O2"/><mergeCell ref="A3:O3"/></mergeCells>
+  xml.write('''</sheetData><autoFilter ref="A4:$endColumn${4 + rows.length}"/>
+    <mergeCells count="3"><mergeCell ref="A1:${endColumn}1"/><mergeCell ref="A2:${endColumn}2"/><mergeCell ref="A3:${endColumn}3"/></mergeCells>
     </worksheet>''');
   add('xl/worksheets/sheet1.xml', xml.toString());
   return ZipEncoder().encodeBytes(zip);
@@ -380,7 +396,7 @@ Future<Uint8List> _incidentPdf(_Row report, Map<String, String> signatures, {req
   return doc.save();
 }
 
-Future<Uint8List> _documentPdf(List<_Row> rows) async {
+Future<Uint8List> _documentPdf(List<_Row> rows, {bool filtered = false}) async {
   final regular = pw.Font.ttf(await rootBundle.load('assets/fonts/Roboto-Regular.ttf'));
   final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
   const title = 'Платёжные документы';
@@ -388,7 +404,7 @@ Future<Uint8List> _documentPdf(List<_Row> rows) async {
     title: title,
     theme: pw.ThemeData.withFont(base: regular, bold: bold),
   );
-  const keys = ['total_charged', 'total_recalc', 'total_paid', 'total_debt_start', 'total_debt_end'];
+  final keys = ['total_charged', 'total_recalc', filtered ? 'matched_paid' : 'total_paid', 'total_debt_start', 'total_debt_end'];
   int cents(_Row row, String key) => (100 * (num.tryParse('${row[key]}') ?? 0)).round();
   String amount(int sum) => (sum / 100).toStringAsFixed(2);
   final last = rows.map((r) => '${r['period_date'] ?? ''}').fold('', (a, b) => a.compareTo(b) > 0 ? a : b);
@@ -420,14 +436,14 @@ Future<Uint8List> _documentPdf(List<_Row> rows) async {
       build: (ctx) => [
         if (rows.isNotEmpty)
           pw.TableHelper.fromTextArray(
-            headers: const [
+            headers: [
               'Л/С',
               'ФИО',
               'Адрес',
               'Период',
               'Начислено',
               'Перерасчёт',
-              'Оплачено',
+              filtered ? 'По фильтру' : 'Оплачено',
               'Долг нач.',
               'Долг кон.',
               'Дом',
@@ -459,7 +475,7 @@ Future<Uint8List> _documentPdf(List<_Row> rows) async {
           ),
         pw.SizedBox(height: 10),
         pw.Text(
-          'Начислено ${sum(keys[0])} ₽    Перерасчёт ${sum(keys[1])} ₽    Оплачено ${sum(keys[2])} ₽',
+          'Начислено ${sum(keys[0])} ₽    Перерасчёт ${sum(keys[1])} ₽    ${filtered ? 'По фильтру кассовых оплат' : 'Оплачено'} ${sum(keys[2])} ₽',
           style: pw.TextStyle(font: bold, fontSize: 10),
         ),
         if (last.isNotEmpty)

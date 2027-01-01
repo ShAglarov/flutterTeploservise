@@ -170,6 +170,16 @@ class FinanceTools extends StatelessWidget {
               'Сверить доходы и расходы за период, выгрузить итоги',
               AppTheme.accent(context),
             ),
+          if (canRead)
+            FinanceLink(
+              title: 'Кассы и кассиры',
+              hint:
+                  'Остатки, оплаты жителей, расходы и переводы по каждой кассе',
+              icon: Icons.point_of_sale_rounded,
+              color: Colors.teal,
+              onTap: () =>
+                  Navigator.of(context).pushNamed('/finance/cash-desks'),
+            ),
           if (MoneyPage.readiness.allowed(access))
             link(
               MoneyPage.readiness,

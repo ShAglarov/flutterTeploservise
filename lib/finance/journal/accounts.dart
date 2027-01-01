@@ -9,6 +9,7 @@ const _kinds = {
 
 const _details = {
   'location': 'Место хранения',
+  'cash_register': 'Кассовый аппарат',
   'bank_name': 'Банк',
   'bank_account': 'Номер счёта',
   'purpose': 'Назначение',
@@ -365,6 +366,7 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
         '/journal/counts',
     ];
   }
+
   @override
   String get empty => _cashierOnly
       ? 'Нет назначенных касс без подтверждённого начального остатка'
@@ -429,6 +431,8 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
           'Нажмите «Операции» для просмотра журнала по этому счёту.'
         else if (!manage)
           'Сверьте дату начала учёта с датой закрываемого периода.',
+        if (_mayTransferCash(access))
+          'Чтобы объединить наличные, закройте обе смены. В кассе, которую хотите обнулить, выберите «Передать весь остаток».',
       ],
     );
   }
@@ -457,6 +461,11 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
     final counted = details['opening_count'] != null;
     final manager = access.hasPermission('finance.manage');
     final editable = kind != 'transit' && details['system'] != true;
+    final canTransfer =
+        _mayTransferCash(access) &&
+        _cashDrawer(data) &&
+        data['balance_cents'] > 0 &&
+        all.any((other) => other['id'] != data['id'] && _cashDrawer(other));
     final preparing = editable && active && !opened;
     final mayCount =
         preparing &&
@@ -563,6 +572,15 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
                   child: const JournalLabel(
                     Icons.receipt_long_rounded,
                     'Операции',
+                  ),
+                ),
+              if (canTransfer)
+                _CashTransferButton(
+                  _api,
+                  () => open<int>(
+                    _CashBalance(data['id']),
+                    success:
+                        'Остаток передан. Обе кассы доступны для новых операций.',
                   ),
                 ),
               if (showBank)
@@ -822,7 +840,7 @@ class _AccountEditState extends _EditState<_AccountEdit> {
   }
 
   List<String> get _detailKeys => [
-    if (_kind == 'cash') 'location',
+    if (_kind == 'cash') ...['location', 'cash_register'],
     if (_kind == 'bank') ...['bank_name', 'bank_account'],
     'purpose',
     if (_kind == 'advance' || _kind == 'special') 'recipient',
@@ -890,7 +908,11 @@ class _AccountEditState extends _EditState<_AccountEdit> {
             k,
             _details[k]!,
             optional: true,
+            hint: k == 'cash_register'
+                ? 'Необязательно. Название или заводской номер аппарата.'
+                : null,
             limit: switch (k) {
+              'cash_register' => 120,
               'bank_account' => 64,
               'bank_name' => 200,
               'purpose' => 500,
@@ -993,7 +1015,11 @@ class _AccountEditState extends _EditState<_AccountEdit> {
           'assignee_ids': _assigneeIds.toList(),
           'details': {
             if (_kind == 'bank') 'currency': 'RUB',
-            for (final k in _detailKeys) k: value(k),
+            for (final k in _detailKeys)
+              if (k != 'cash_register' ||
+                  value(k).isNotEmpty ||
+                  _account?['details']?[k] != null)
+                k: value(k),
           },
         },
         if (_restriction) 'restricted_cents': restricted,

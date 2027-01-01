@@ -36,6 +36,11 @@ extension _JournalLine on CashierOperationItem {
       createdAt == previous.createdAt &&
       createdBy == previous.createdBy &&
       createdByName == previous.createdByName &&
+      (operationType != 'payment' || previous.operationType != 'payment' ||
+          ((clientTxId == txGroupId) == (previous.clientTxId == previous.txGroupId) &&
+           attribution?.cashAccountId == previous.attribution?.cashAccountId &&
+           attribution?.cashierId == previous.attribution?.cashierId &&
+           paymentMethod == previous.paymentMethod)) &&
       groupType == previous.groupType;
 
   String get changeSummary =>
@@ -864,6 +869,8 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                                   ),
                               ],
                             ),
+                            if (e.attribution?.label case final String label when label.isNotEmpty)
+                              Text(label, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                             if (e.detail.isNotEmpty) ...[
                               const SizedBox(height: 2),
                               Text(
@@ -1249,6 +1256,11 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
         ],
       },
     );
+    final accepted = head.attribution;
+    final sameActor = accepted?.person != null &&
+        (head.createdBy != null && accepted!.cashierId != null
+            ? head.createdBy == accepted.cashierId
+            : head.createdByName?.trim() == accepted!.cashierName);
     final audit = FinanceAudit(entry, const {});
     return IosGlassCard(
       key: Key('journal_operation_${head.id}'),
@@ -1287,10 +1299,11 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                         color: orange,
                         compact: true,
                       ),
-                    Text(
-                      audit.author,
-                      style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(165)),
-                    ),
+                    if (!sameActor)
+                      Text(
+                        isPayment ? 'Автор записи · ${audit.author}' : audit.author,
+                        style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(165)),
+                      ),
                   ],
                 ),
               ),
@@ -1308,6 +1321,8 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
             ],
           ),
           const SizedBox(height: 4),
+          if (head.attribution?.label case final String label when label.isNotEmpty)
+            Text(label, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           for (final op in grp)
             Padding(
               padding: const EdgeInsets.only(top: 2),

@@ -132,6 +132,22 @@ SettingsSubgroup? financeSearchGroup(
       icon: Icons.calendar_today_outlined,
     );
   }
+  add(
+    MoneyPage.reports,
+    'Наличные, расходы, переводы и выручка каждого кассира',
+    ['оборот касс', 'оплаты по кассирам', 'кассовый аппарат', 'доход кассира'],
+    title: 'Кассы и кассиры',
+    route: '/finance/cash-desks',
+    icon: Icons.point_of_sale_rounded,
+  );
+  add(
+    MoneyPage.settings,
+    'Выберите кассу для показа безналичных поступлений',
+    ['банковская касса', 'куда зачислять', 'настройка зачислений'],
+    title: 'Поступления банка',
+    route: '/finance/bank-routing',
+    icon: Icons.account_balance_outlined,
+  );
   if (MoneyPage.accounts.allowed(rights)) {
     add(MoneyPage.accounts, 'Остатки денег по кассам и банковским счетам', [
       'счёт',
@@ -140,6 +156,10 @@ SettingsSubgroup? financeSearchGroup(
       'расчётный счёт',
       'журнал и счета',
       if (cashier) 'пересчёт наличных',
+      if (has(PermissionKey.financeRead) && has(PermissionKey.financePost)) ...[
+        'передать весь остаток',
+        'объединить кассы',
+      ],
       if (has(PermissionKey.financeManage)) 'добавить кассу или счёт',
     ]);
   } else if (cashier) {

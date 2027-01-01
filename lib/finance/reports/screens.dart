@@ -14,6 +14,7 @@ import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
 import '../finance_widgets.dart';
+import '../route_arguments.dart';
 
 part 'analytics.dart';
 part 'data.dart';
@@ -204,6 +205,15 @@ class _ReportPageState extends ConsumerState<_ReportPage>
     if (!mounted || !_allowed() || choice == null || _report == null) return;
     final rights = ref.read(permissionStateProvider);
     switch (choice) {
+      case _Destination.desks:
+        Navigator.pushNamed(
+          context,
+          '/finance/cash-desks',
+          arguments: FinancePeriod.range(
+            DateTime.parse(report.start),
+            DateTime.parse(report.end),
+          ),
+        );
       case _Destination.annual:
         Navigator.pushNamed(context, '/finance/year');
       case _Destination.purchases:

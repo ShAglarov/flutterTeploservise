@@ -459,6 +459,8 @@ void main() {
       const paths = [
         '/calendar',
         '/journal/periods/preview',
+        '/journal/transfers/cash-balance',
+        '/cash-desks/routing',
         '/journal/periods/close',
         '/bank/day',
         '/annual/bundles',
@@ -479,6 +481,7 @@ void main() {
         await expectLater(offline.get(path), _unsaved);
         await expectLater(offline.post(path, _payload), _unsaved);
       }
+      await expectLater(offline.put('/cash-desks/routing', _payload), _unsaved);
       expect(financeSyncFor(offline)!.pending, 0);
       expect(s.writes, 0);
       offline.close();

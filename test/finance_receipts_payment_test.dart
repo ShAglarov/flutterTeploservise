@@ -74,6 +74,7 @@ class _Cashier {
   int balance = 350000;
   String bank = 'Зачисления УК';
   int shift = 12;
+  String? register;
   int allocationVersion = 9;
   final writes = <RequestOptions>[];
   final db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -113,8 +114,15 @@ class _Cashier {
             loads++;
             result = {
               'today': '2000-01-01',
+              'cashier_name': 'Оператор 1',
               'shifts': [
-                if (active) {'id': shift, 'account_id': 7, 'name': 'Касса №1'},
+                if (active)
+                  {
+                    'id': shift,
+                    'account_id': 7,
+                    'name': 'Касса №1',
+                    'register': ?register,
+                  },
               ],
               if (allocation)
                 'transfers': [
@@ -244,6 +252,32 @@ Future<void> _pay(WidgetTester tester, String amount) async {
 }
 
 void main() {
+  testWidgets(
+    'Имя кассира и аппарат до оплаты. Смена аппарата требует проверки, банк без кассира',
+    (t) async {
+      final cashier = _Cashier()..register = 'ККТ-31';
+      await cashier.open(t);
+      expect(find.text('Кассир · Оператор 1'), findsOneWidget);
+      expect(find.text('Касса · Касса №1 · Аппарат ККТ-31'), findsOneWidget);
+      await t.enterText(_find('cashier_smart_amount_field'), '11,55');
+      await t.pump(const Duration(milliseconds: 330));
+      cashier.register = 'ККТ-32';
+      cashier.sync.changed();
+      await t.pumpAndSettle();
+      expect(find.text('Касса · Касса №1 · Аппарат ККТ-32'), findsOneWidget);
+      expect(find.text('11,55'), findsOneWidget);
+      expect(
+        t.widget<FilledButton>(_find('cashier_sheet_submit_btn')).onPressed,
+        isNull,
+      );
+      await _tap(t, _find('cashier_confirm_sources'));
+      await _tap(t, find.text('Банк'));
+      expect(find.textContaining('Оператор 1'), findsNothing);
+      expect(find.textContaining('ККТ-32'), findsNothing);
+      expect(cashier.writes, isEmpty);
+    },
+  );
+
   testWidgets('Смена обновляется только по событию, без повторного приёма', (
     tester,
   ) async {

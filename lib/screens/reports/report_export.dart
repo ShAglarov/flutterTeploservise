@@ -1,3 +1,4 @@
+import '../../models/cashier_attribution.dart';
 import 'package:universal_io/universal_io.dart';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -699,6 +700,20 @@ class ReportExporter {
           headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
         ),
       ],
+      if ((d['by_cash_account'] as List?)?.isNotEmpty == true) ...[
+        pw.SizedBox(height: 6),
+        pw.TableHelper.fromTextArray(
+          headers: ['Касса · наличные', 'Принято, ₽', 'Чеков'],
+          data: (d['by_cash_account'] as List).whereType<Map>().map((desk) => [
+            desk['cash_account_name']?.toString() ?? '—',
+            _m(desk['amount'] as num?),
+            '${desk['count'] ?? 0}',
+          ]).toList(),
+          cellStyle: const pw.TextStyle(fontSize: 7.5),
+          headerStyle: pw.TextStyle(fontSize: 7.5, fontWeight: pw.FontWeight.bold),
+          headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
+        ),
+      ],
       if (cashiers.isNotEmpty) ...[
         pw.SizedBox(height: 6),
         pw.TableHelper.fromTextArray(
@@ -778,7 +793,7 @@ class ReportExporter {
           x['service']?.toString() ?? '—',
           paymentPeriodLabel(x),
           _m(x['amount'] as num?),
-          x['cashier']?.toString() ?? '—',
+          CashierAttribution.describe(x),
         ]).toList(),
         cellStyle: const pw.TextStyle(fontSize: 6.5),
         headerStyle: pw.TextStyle(fontSize: 6.5, fontWeight: pw.FontWeight.bold),
@@ -1293,6 +1308,13 @@ class ReportExporter {
               buf.writeln(_csvRow([s['label'], _csvNumber(s['amount'] as num?), s['count'] ?? 0]));
             }
           }
+          final desks = (d['by_cash_account'] as List? ?? const []).whereType<Map>();
+          if (desks.isNotEmpty) {
+            buf.writeln(_csvRow(['Касса · наличные', 'Сумма', 'Чеков']));
+            for (final desk in desks) {
+              buf.writeln(_csvRow([desk['cash_account_name'], _csvNumber(desk['amount'] as num?), desk['count'] ?? 0]));
+            }
+          }
           final cashiers = (d['by_cashier'] as List?)?.cast<Map<String, dynamic>>() ?? [];
           if (cashiers.isNotEmpty) {
             buf.writeln(_csvRow(['Кассир (смена)', 'Сумма', 'Операций', 'Отмен']));
@@ -1356,7 +1378,7 @@ class ReportExporter {
               x['service'] ?? '',
               paymentPeriodLabel(x),
               _csvNumber(x['amount'] as num?),
-              x['cashier'] ?? '',
+              CashierAttribution.describe(x),
             ]));
           }
           buf.writeln();

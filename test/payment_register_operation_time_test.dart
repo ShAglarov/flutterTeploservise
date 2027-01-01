@@ -161,7 +161,11 @@ void main() {
       'payment_method': 'bank',
       'created_at': '2026-12-20T13:50:00Z',
     });
-    expect(find.text('Кассир'), findsOneWidget);
+    expect(find.text('Кассир'), findsNothing);
+    expect(find.text('Банк · XLS'), findsOneWidget);
     await _checkDetails(tester, '15.12.2026');
+    expect(find.text('Кассир'), findsNothing);
+    expect(find.text('Банк (реестр XLS)'), findsNWidgets(2));
+    expect(find.textContaining('20.12.2026'), findsNothing);
   });
 }

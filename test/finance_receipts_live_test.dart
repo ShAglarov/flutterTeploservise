@@ -156,6 +156,34 @@ Future<void> _fill(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets(
+    'Карточка чека показывает кассира, кассу и аппарат только для наличных',
+    (t) async {
+      final api = _Api();
+      api.row.addAll({
+        'cashier_name': 'Первый кассир',
+        'account_name': 'Окно 1',
+        'cash_register': 'ККТ-1',
+      });
+      await _show(t, api, width: 320);
+      expect(find.text('Кассир · Первый кассир'), findsOneWidget);
+      expect(find.text('Касса · Окно 1'), findsOneWidget);
+      expect(find.text('Аппарат · ККТ-1'), findsOneWidget);
+      // Даже прежний сервер мог прислать авторство банковской записи.
+      api.row.addAll({
+        'method': 'bank',
+        'status': 'bank',
+        'account_name': 'Банк 2',
+      });
+      api.sync.changed();
+      await t.pumpAndSettle();
+      expect(find.text('Счёт · Банк 2'), findsOneWidget);
+      expect(find.textContaining('Первый кассир'), findsNothing);
+      expect(find.textContaining('ККТ-1'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('Снимок без отключения сети не разрешает отправку', (t) async {
     final api = _Api();
     api.sync.snapshotTime = DateTime(2026, 4, 7);

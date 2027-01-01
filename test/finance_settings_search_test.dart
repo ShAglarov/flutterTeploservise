@@ -39,6 +39,8 @@ void main() {
           if (page != MoneyPage.tools) '/finance/${page.name}',
         '/finance/calendar',
         '/finance/cash-year',
+        '/finance/cash-desks',
+        '/finance/bank-routing',
         '/finance/rso',
         '/finance/obligations',
         '/finance/year',
@@ -79,6 +81,9 @@ void main() {
         ('статус оплаты по QR', 'shifts'),
         ('журнал операций', 'journal'),
         ('по кассам', 'accounts'),
+        ('объединить кассы', 'accounts'),
+        ('банковская касса', 'bank-routing'),
+        ('оплаты по кассирам', 'cash-desks'),
         ('начальный остаток', 'accounts'),
         ('касса', 'shifts'),
         ('касса за год', 'cash-year'),
@@ -148,6 +153,14 @@ void main() {
         expect(
           paths.contains('/finance/annual'),
           grant == PermissionKey.financeRead,
+        );
+        expect(
+          paths.contains('/finance/cash-desks'),
+          grant == PermissionKey.financeRead,
+        );
+        expect(
+          paths.contains('/finance/bank-routing'),
+          grant == PermissionKey.financeManage,
         );
         expect(
           paths.contains('/finance/policy'),

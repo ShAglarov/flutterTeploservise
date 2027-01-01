@@ -2,6 +2,7 @@ import 'dart:math' show min;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import '../../models/cashier_attribution.dart';
 
 typedef ReportRow = Map<String, dynamic>;
 
@@ -27,6 +28,7 @@ class ReportPages {
         'limit': limit,
       },
     );
+    if (_payments) CashierAttribution.verify(filters, response.headers.value(CashierAttribution.header));
     final data = Map<String, dynamic>.from(response.data as Map);
     final key = switch (type) {
       'payments-register' => 'rows',
@@ -34,6 +36,10 @@ class ReportPages {
       _ => 'items',
     };
     final docs = (data.remove(key) as List? ?? const []).cast<ReportRow>();
+    if (_payments && CashierAttribution.filtered(filters) &&
+        docs.any((row) => CashierAttribution.fromPayment(row)?.matches(filters) != true)) {
+      throw StateError('Не удалось подтвердить выборку по кассовым оплатам. Обновите отчёт.');
+    }
     final matched =
         (data[_payments ? 'count' : 'total_matched'] as num?)?.toInt() ??
         docs.length;
