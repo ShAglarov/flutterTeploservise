@@ -1551,6 +1551,18 @@ class _IncidentListScreenState extends ConsumerState<_IncidentListBody> {
       stoppedServicesText: vm.stoppedServicesText,
       broadcastText: vm.broadcastText,
       boilersInfoText: vm.boilersInfoText,
+      // Действующие паспорта не описывают состав котельной на дату
+      // завершённого инцидента. В архиве оставляем номера из самого события.
+      liveBoilerHouseId: canReadBoilerHouse && !doneInJournal
+          ? inc.boilerHouseId ?? inc.boilerHouse?.id
+          : null,
+      reportedBoilerNumbers: [
+        if (hasRso && !doneInJournal && inc.equipmentUnit?.unitType == 'boiler')
+          ?inc.equipmentUnit?.boilerNumber,
+        if (hasRso)
+          for (final impact in inc.equipmentUnitImpacts)
+            if (impact.unitType == 'boiler') ?impact.boilerNumber,
+      ],
       inactiveBoilerNumbers: vm.inactiveBoilerNumbers,
       totalBoilersCount: vm.totalBoilersCount,
       supplyFullyStopped: vm.supplyFullyStopped,
