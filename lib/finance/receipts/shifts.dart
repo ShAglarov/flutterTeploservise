@@ -236,6 +236,17 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
       readKeys: const [_shiftPath],
       load: () => _readShifts(ref, api, read),
       loadFresh: () => read(verify: true),
+      showVerifiedWhileRefreshing: (before, after) {
+        // Только переход своей открытой смены в закрытые. Пока кассир
+        // подтверждает открытие, форму не снимаем между двумя чтениями.
+        final own = _rows(before['shifts'])
+            .where((s) => s['status'] == 'open' && s['can_close'] == true)
+            .firstOrNull;
+        return own != null &&
+            _rows(
+              after['shifts'],
+            ).any((s) => s['id'] == own['id'] && s['status'] == 'closed');
+      },
       content: (data, reload) {
         final paused = data['enabled'] == false;
         final starting = data['cashier_started'] == false;
@@ -287,7 +298,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
         return ListView.builder(
           padding: const EdgeInsets.all(14),
           itemCount: shifts.length + 1,
-          itemBuilder: (_, i) {
+          itemBuilder: (itemContext, i) {
             if (i == 0) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -319,7 +330,9 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                       'Перед закрытием проверьте очередь устройств и пересчитайте кассу. При расхождении укажите причину и проверяющего.',
                     ],
                   ),
-                  if (cashier &&
+                  if (_EditingStatus.rechecking(itemContext))
+                    const ReceiptHint('Проверяем доступность касс…')
+                  else if (cashier &&
                       own == null &&
                       !paused &&
                       (accounts.isEmpty ||

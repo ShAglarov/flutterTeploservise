@@ -182,6 +182,7 @@ class _Page extends StatefulWidget {
     this.editPayment,
     this.loadFresh,
     this.verifyFirstRead = false,
+    this.showVerifiedWhileRefreshing,
   });
   final FinanceApi api;
   final String title;
@@ -189,6 +190,8 @@ class _Page extends StatefulWidget {
   // После возврата из формы нельзя подтверждать результат по снимку.
   final Future<dynamic> Function()? loadFresh;
   final bool verifyFirstRead;
+  final bool Function(dynamic before, dynamic after)?
+  showVerifiedWhileRefreshing;
   final Widget Function(dynamic data, VoidCallback reload) content;
   final _Row? editPayment;
   final Iterable<String> readKeys;
@@ -208,6 +211,7 @@ class _PageState extends State<_Page>
   bool hidden = false;
   bool deferred = false;
   bool requireFresh = false;
+  bool showingVerified = false;
   bool recovered = false;
   int readId = 0;
   int loads = 0;
@@ -251,16 +255,30 @@ class _PageState extends State<_Page>
           final current = results.last as _Row;
           changed = _paymentChanged(row, current);
         }
+        final before = data;
         data = results.first;
         loaded = true;
         error = null;
+        // На возврате уже есть ответ сервера. Не удерживаем прежний
+        // статус смены до конца запроса по следующему событию.
+        if (again &&
+            fresh &&
+            before != null &&
+            widget.showVerifiedWhileRefreshing?.call(before, data) == true) {
+          final sync = financeSyncFor(widget.api);
+          if (sync?.denied != true &&
+              !financeIsOffline(widget.api) &&
+              sync?.snapshotFor(widget.readKeys) == null) {
+            setState(() => showingVerified = true);
+          }
+        }
       } catch (e) {
         if (!mounted || id != readId) return;
         error = e;
       }
-    } while (again);
+    } while (again && financeSyncFor(widget.api)?.denied != true);
     running = null;
-    if (mounted) setState(() {});
+    if (mounted) setState(() => showingVerified = false);
   }
 
   void _live(bool reconnected) {
@@ -326,6 +344,7 @@ class _PageState extends State<_Page>
     } else {
       content = _EditingStatus(
         changed: changed,
+        checking: showingVerified,
         child: widget.content(data, () => reload(verify: true)),
       );
     }
@@ -363,16 +382,25 @@ class _PageState extends State<_Page>
 }
 
 class _EditingStatus extends InheritedWidget {
-  const _EditingStatus({required this.changed, required super.child});
+  const _EditingStatus({
+    required this.changed,
+    required this.checking,
+    required super.child,
+  });
   final bool changed;
+  final bool checking;
 
   static bool stale(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_EditingStatus>()?.changed ??
       false;
 
+  static bool rechecking(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_EditingStatus>()?.checking ??
+      false;
+
   @override
   bool updateShouldNotify(_EditingStatus oldWidget) =>
-      changed != oldWidget.changed;
+      changed != oldWidget.changed || checking != oldWidget.checking;
 }
 
 class _Warning extends StatelessWidget {
