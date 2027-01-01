@@ -581,6 +581,36 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _loadDocuments();
   }
 
+  // Сводка и следующая страница запрашиваются после первой. Между
+  // ответами касса может стать недоступна. Проверяем только текущий запрос.
+  bool _rejectDocumentWindow(Object error) {
+    final denied = error is DioException && error.response?.statusCode == 403;
+    final cause = error is DioException ? error.error : error;
+    if (!denied && cause is! CashierFilterMismatch) return false;
+    if (denied && _cashier.cashAccountId != null) {
+      // Как при отказе на первой странице, оставляем кассира и один раз
+      // перечитываем доступные данные без снятой кассы.
+      _queuedWindow = true;
+      _selectCashier(removeUnavailableDesk(context, _cashier));
+      return true;
+    }
+
+    // Не оставляем на экране сумму и количество из другого ответа.
+    // Инвалидируем и ещё не завершённые чтения той же выборки.
+    ++_loadRequestId;
+    ++_statisticsRequest;
+    _stopWaitingForStats();
+    setState(() {
+      _clearDocumentResults();
+      _isLoading = _isLoadingMore = _windowLoading = _updatingStats = false;
+      _loadMoreError = null;
+      _isNetworkError = false;
+      _error = cause is CashierFilterMismatch ? cause.message : ErrorMessageMapper.map(error);
+    });
+    _drainWindow();
+    return true;
+  }
+
   bool _requiresAllDocuments() {
     if (!_cashier.active) return false;
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -1176,12 +1206,15 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/statistics',
           options: _readOptions(committed, window: true), queryParameters: _buildQueryParams());
+      if (!_readerActive || request != _statisticsRequest) return;
       if (response.statusCode == 200 && response.data is Map) {
-        CashierAttribution.verify(_cashier.query, response.headers.value(CashierAttribution.header));
+        CashierAttribution.verify(_cashier.query, response.headers[CashierAttribution.header]?.singleOrNull);
         final data = Map<String, dynamic>.from(response.data as Map);
-        if (!_cashier.active || data['matched_paid'] is num) next = data;
+        if (_cashier.active && data['matched_paid'] is! num) throw CashierFilterMismatch();
+        next = data;
       }
     } catch (e) {
+      if (!_readerActive || request != _statisticsRequest || _rejectDocumentWindow(e)) return;
       debugPrint('Error loading stats: ${e.runtimeType}');
     }
     if (!_readerActive || request != _statisticsRequest) return;
@@ -1248,14 +1281,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
       if (!_readerActive || requestId != _loadRequestId) return;
 
-      CashierAttribution.verify(params, response.headers.value(CashierAttribution.header));
+      CashierAttribution.verify(params, response.headers[CashierAttribution.header]?.singleOrNull);
       final page = response.statusCode == 200
           ? PaymentDocumentsScreen.parsePage(response.data)
           : null;
       if (page != null) {
         final docs = page.rows;
         if (_cashier.active && docs.any((row) => row['matched_paid'] is! num)) {
-          throw const FormatException('Нет разбивки по кассовым оплатам');
+          throw CashierFilterMismatch();
         }
         final fromCache = response.extra[offlineCacheExtraKey] == true;
         final savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
@@ -1307,11 +1340,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       }
     } catch (e) {
       if (!mounted || !_readerActive || requestId != _loadRequestId) return;
-      if (e is DioException && e.response?.statusCode == 403 &&
-          _cashier.cashAccountId != null) {
-        _selectCashier(removeUnavailableDesk(context, _cashier));
-        return;
-      }
+      if (_rejectDocumentWindow(e)) return;
       setState(() {
         _error = ErrorMessageMapper.map(e);
         _isNetworkError = isNetworkError(e);
@@ -1352,14 +1381,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
       if (!_readerActive || requestId != _loadRequestId) return;
 
-      CashierAttribution.verify(params, response.headers.value(CashierAttribution.header));
+      CashierAttribution.verify(params, response.headers[CashierAttribution.header]?.singleOrNull);
       final page = response.statusCode == 200
           ? PaymentDocumentsScreen.parsePage(response.data, loaded: _loadedDocIds)
           : null;
       if (page != null) {
         final appended = page.rows;
         if (_cashier.active && appended.any((row) => row['matched_paid'] is! num)) {
-          throw const FormatException('Нет разбивки по кассовым оплатам');
+          throw CashierFilterMismatch();
         }
         final nextSkip = skip + page.consumed;
         final total = page.total ?? (_documents.length + appended.length);
@@ -1389,6 +1418,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       }
     } catch (e) {
       if (!_readerActive || requestId != _loadRequestId) return;
+      if (_rejectDocumentWindow(e)) return;
       setState(() {
         _isLoadingMore = false;
         _loadMoreError = ErrorMessageMapper.map(e);
@@ -1510,7 +1540,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             type: DioExceptionType.badResponse,
           );
         }
-        CashierAttribution.verify(params, response.headers.value(CashierAttribution.header));
+        CashierAttribution.verify(params, response.headers[CashierAttribution.header]?.singleOrNull);
         final actualExt = detectExportExtension(
           fallbackExt: fallbackExt,
           contentType: response.headers.value(Headers.contentTypeHeader),
@@ -1584,7 +1614,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         );
       }
 
-      CashierAttribution.verify(params, response.headers.value(CashierAttribution.header));
+      CashierAttribution.verify(params, response.headers[CashierAttribution.header]?.singleOrNull);
       // Определяем реальное расширение из заголовков сервера:
       // большие досудебные и объединённый приказ приходят как .zip с томами.
       final actualExt = detectExportExtension(
