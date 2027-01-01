@@ -193,7 +193,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           break;
         case 'total_boilers_count':
           final c = val is int ? val : int.tryParse('${val ?? ''}');
-          if (c != null && c >= 1) {
+          // После вывода последнего котла из эксплуатации сервер присылает 0.
+          if (c != null && c >= 0) {
             _totalBoilersCount = c;
             _baselineValues['total_boilers_count'] = c;
           }
