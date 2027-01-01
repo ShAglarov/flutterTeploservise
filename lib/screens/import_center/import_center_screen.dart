@@ -2470,7 +2470,7 @@ class _ImportCenterScreenState extends ConsumerState<_ImportBody> {
             runSpacing: 6,
             children: [
               IosStatusPill(
-                label: 'Домов: ${stats.housesTotal} (котельных: ${stats.housesWithBoiler})',
+                label: 'Домов: ${stats.housesTotal} · с котельной ${stats.housesWithBoiler}',
                 color: stats.housesTotal > 0 ? accent : orange,
               ),
               IosStatusPill(
