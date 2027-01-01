@@ -8,7 +8,9 @@ import '../models/permission_key.dart';
 import '../services/account_dossier_360_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../utils/server_recovery.dart';
 import '../utils/app_theme.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
@@ -39,7 +41,7 @@ class AccountDossier360Screen extends ConsumerStatefulWidget {
 
 class _AccountDossier360ScreenState
     extends ConsumerState<AccountDossier360Screen>
-    with RealtimeScreenMixin<AccountDossier360Screen> {
+    with RealtimeScreenMixin<AccountDossier360Screen>, ServerRecovery<AccountDossier360Screen> {
   int _request = 0;
   bool _deleted = false;
   AccountDossier360Response? _data;
@@ -53,7 +55,23 @@ class _AccountDossier360ScreenState
   void initState() {
     super.initState();
     _tabIndex = widget.initialTab.clamp(0, 2);
-    _load();
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.accountRead),
+      refresh: () => _load(silent: true, recovery: true),
+    );
+    ref.listenManual(
+      permissionStateProvider.select((p) => p.hasPermission(PermissionKey.accountRead)),
+      (_, allowed) {
+        if (allowed) {
+          _load();
+        } else {
+          ++_request;
+          _data = null;
+          _error = null;
+        }
+      },
+      fireImmediately: true,
+    );
     subscribeRealtime(
       const {
         'account', 'resident', 'resident_profile', 'resident_document',
@@ -70,12 +88,13 @@ class _AccountDossier360ScreenState
       },
       readsFromServer: true,
       onEvents: (events) {
+        if (!recoveryAccess) return;
         if (events.any((event) => event.entityType == 'account' &&
             event.action == RealtimeAction.delete && event.affectsId(widget.accountId))) {
           _handleDeleted();
           return;
         }
-        _load(silent: true);
+        _load(silent: true, recovery: takePendingRecovery());
       },
     );
   }
@@ -95,9 +114,10 @@ class _AccountDossier360ScreenState
     }
   }
 
-  Future<void> _load({bool silent = false}) async {
-    if (_deleted) return;
+  Future<void> _load({bool silent = false, bool recovery = false}) async {
+    if (_deleted || !recoveryAccess) return;
     final request = ++_request;
+    bool current() => request == _request && (recovery ? recoveryAllowed : recoveryAccess);
     if (!silent) {
       setState(() {
         _loading = true;
@@ -108,14 +128,14 @@ class _AccountDossier360ScreenState
       final resp = await ref
           .read(accountDossier360ServiceProvider)
           .fetchDossier360(widget.accountId);
-      if (!mounted || request != _request) return;
+      if (!current()) return;
       setState(() {
         _data = resp;
         _loading = false;
         _error = null;
       });
     } catch (e) {
-      if (!mounted || request != _request) return;
+      if (!current()) return;
       if (e is DioException && e.response?.statusCode == 404) {
         _handleDeleted();
         return;
@@ -309,6 +329,13 @@ class _AccountDossier360ScreenState
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
     final narrowTabs = width < 420 || textScale >= 1.2;
     final perms = ref.watch(permissionStateProvider);
+    ref.watch(tenantSessionProvider);
+    if (!recoveryAccess) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Нет доступа к лицевому счёту')),
+      );
+    }
     final canUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canDossier = perms.hasPermission(PermissionKey.residentDossierRead);
     final data = _data;
