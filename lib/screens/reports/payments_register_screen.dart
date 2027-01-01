@@ -288,6 +288,13 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     return qp;
   }
 
+  void _clearResults() {
+    _rows = [];
+    _count = _cashierCount = _bankCount = 0;
+    _total = _cashierAmount = _bankAmount = 0;
+    _hasCashRows = _hasMore = _isLoading = _isLoadingMore = false;
+  }
+
   void _restrictAccess(bool canRead) {
     ++_reqSeq;
     _searchDebounce?.cancel();
@@ -295,11 +302,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     setState(() {
       _readRevoked = !canRead;
       _cashier = selection;
-      _rows = [];
-      _count = _cashierCount = _bankCount = 0;
-      _total = _cashierAmount = _bankAmount = 0;
-      _isLoading = _isLoadingMore = _refreshing = false;
-      _hasCashRows = _hasMore = _pendingRefresh = false;
+      _clearResults();
+      _refreshing = _pendingRefresh = false;
       _error = 'Доступ к отчёту изменился';
     });
     if (canRead) _loadPayments();
@@ -402,6 +406,16 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
       if (e is DioException && e.response?.statusCode == 403 &&
           _cashier.cashAccountId != null) {
         _restrictAccess(ref.read(permissionStateProvider).hasReportAccess);
+        return;
+      }
+      // Фоновая проверка и догрузка тоже должны подтвердить выбранную
+      // пару. Перехватчик кэша передаёт ту же ошибку как причину отмены.
+      final cause = e is DioException ? e.error : e;
+      if (cause is CashierFilterMismatch) {
+        setState(() {
+          _clearResults();
+          _error = cause.message;
+        });
         return;
       }
       if (append) {
@@ -637,7 +651,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
         options: Options(responseType: ResponseType.bytes),
       );
       if (resp.statusCode == 200 && mounted) {
-        CashierAttribution.verify(qp, resp.headers.value(CashierAttribution.header));
+        CashierAttribution.verify(qp, resp.headers[CashierAttribution.header]?.singleOrNull);
         final bytes = Uint8List.fromList(resp.data as List<int>);
         final saved = await FileExportHelper.exportBytes(
           bytes: bytes,
