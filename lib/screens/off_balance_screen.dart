@@ -10,7 +10,12 @@ import '../widgets/house_selection_dialog.dart';
 import '../widgets/house_kind_filter.dart';
 import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
+import '../services/list_revalidation.dart';
+import '../services/offline_cache_interceptor.dart' show offlineBypassExtraKey;
 import '../services/permission_service.dart';
+import '../services/realtime_service.dart';
+import '../services/request_priority.dart';
+import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
@@ -25,6 +30,12 @@ import 'account_details_screen.dart';
 import 'cashier_detail_screen.dart';
 import '../utils/directory_search.dart';
 import '../utils/house_row_search.dart';
+
+// Returning a house cannot be deferred. A network interface alone does not
+// confirm that this archive can be changed on the server.
+final _canManageArchiveProvider = Provider.autoDispose((ref) =>
+    ref.watch(canManageHouseProvider) &&
+    ref.watch(serverReachabilityProvider) != ServerReachability.reconnecting);
 
 /// Отдельный раздел «Снятые с баланса».
 ///
@@ -52,7 +63,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   bool _loadingSummary = true;
   bool _detecting = false;
   int? _assigningHouseId;
-  int _summaryRequest = 0;
+  ListRevalidation? _summaryRead;
   String? _error;
 
   Map<String, dynamic> _summary = {};
@@ -86,12 +97,15 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   String? _selectedLocationName;
   late final _entryScope = ref.read(houseSessionProvider);
   bool get _canManage => mounted && _entryScope == ref.read(houseSessionProvider) &&
-      ref.read(canManageHouseProvider);
+      ref.read(_canManageArchiveProvider);
   bool get _canAssign => _canManage && ref.read(currentOrganizationFunctionProvider).hasRso &&
       ref.read(permissionStateProvider).hasPermission(PermissionKey.boilerHouseRead);
 
   final TextEditingController _searchCtrl = TextEditingController();
   Timer? _searchDebounce;
+  Timer? _recovery;
+  bool _waitingForServer = false;
+  StreamSubscription<void>? _reconnect;
 
   @override
   void initState() {
@@ -100,34 +114,76 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         ? widget.initialTab
         : 'houses';
     _loadAll();
+    ref.listenManual(isOfflineProvider, (previous, offline) {
+      if (previous == true && !offline) _scheduleRecovery();
+    });
+    ref.listenManual(serverReachabilityProvider, (_, next) {
+      if (_waitingForServer && next == ServerReachability.reachable) _scheduleRecovery();
+    });
+    _reconnect = ref.read(realtimeServiceProvider).onReconnect.listen((_) => _scheduleRecovery());
     subscribeRealtime(
       const {'saved_location', 'account', 'payment_document', 'cashier_operation'},
       readsFromServer: true,
-      onEvents: (_) => _loadAll(silent: true),
+      onEvents: (_) {
+        if (!_waitingForServer && _recovery?.isActive != true) _loadAll(silent: true);
+      },
     );
   }
 
+  // A return to balance may have happened while no domain events could
+  // arrive. Coalesce connectivity and WS notifications into one fresh read.
+  void _scheduleRecovery() {
+    if (!mounted || _recovery?.isActive == true) return;
+    _recovery = Timer(const Duration(milliseconds: 150), () {
+      _waitingForServer = false;
+      if (!_canReadArchive || ref.read(isOfflineProvider)) return;
+      // The interface can return before the server. A failed silent GET
+      // leaves the old rows on screen, with no guaranteed later WS event.
+      if (ref.read(serverReachabilityProvider) == ServerReachability.reconnecting) {
+        _waitingForServer = true;
+        return;
+      }
+      _loadAll(silent: true, fresh: true);
+    });
+  }
+
+  bool get _canReadArchive => mounted && _entryScope == ref.read(houseSessionProvider) &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead);
+
+  bool get _canReadLists => _canReadArchive &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
+
+  Options? _readOptions(bool fresh) => fresh ? Options(extra: {offlineBypassExtraKey: true}) : null;
+
   @override
   void dispose() {
+    _summaryRead?.cancel();
+    _recovery?.cancel();
+    _reconnect?.cancel();
     _searchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadAll({bool silent = false}) async {
-    await _loadSummary(silent: silent);
-    if (!mounted) return;
+  Future<void> _loadAll({bool silent = false, bool fresh = false}) async {
+    // HTTP can recover before WS. Retire the earlier read in the cache as
+    // well as in the widget, even when both were fresh, bypassing reads.
+    _summaryRead?.cancel();
+    final request = _summaryRead = ListRevalidation();
+    await _loadSummary(request, silent: silent, fresh: fresh);
+    bool canContinue() => mounted && !request.cancelled &&
+        (!fresh || (_canReadLists && !ref.read(isOfflineProvider)));
+    if (!canContinue()) return;
     if (_activeTab == 'accounts' || _accountsLoaded) {
-      await _loadAccounts(silent: silent);
+      await _loadAccounts(silent: silent, fresh: fresh);
     }
-    if (!mounted) return;
+    if (!canContinue()) return;
     if (_activeTab == 'documents' || _docsLoaded) {
-      await _loadDocuments(silent: silent);
+      await _loadDocuments(silent: silent, fresh: fresh);
     }
   }
 
-  Future<void> _loadSummary({bool silent = false}) async {
-    final request = ++_summaryRequest;
+  Future<void> _loadSummary(ListRevalidation request, {bool silent = false, bool fresh = false}) async {
     if (!silent) {
       setState(() {
         _loadingSummary = true;
@@ -136,14 +192,18 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/locations/off-balance/summary');
+      Future<Response<dynamic>> read() =>
+          dio.get('/locations/off-balance/summary', options: request.options(_readOptions(fresh)));
+      // Claim the turn before Dio writes this response to the shared cache.
+      final resp = silent ? await ref.read(requestPriorityProvider).runLive(read) : await read();
+      if (fresh && !_canReadArchive) return;
       final data = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
       final rawHouses = (data['houses'] as List?) ?? const [];
       final parsedHouses = rawHouses
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-      if (!mounted || request != _summaryRequest) return;
+      if (!mounted || request.cancelled) return;
       setState(() {
         _summary = data;
         _houseSearch = HouseRowSearch(parsedHouses);
@@ -157,7 +217,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         _error = null;
       });
     } catch (e) {
-      if (!mounted || request != _summaryRequest) return;
+      if (!mounted || request.cancelled) return;
       setState(() {
         _loadingSummary = false;
         if (!silent || _houses.isEmpty) {
@@ -190,7 +250,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     _accounts = [];
   }
 
-  Future<void> _loadAccounts({bool silent = false, bool append = false}) async {
+  Future<void> _loadAccounts({bool silent = false, bool append = false, bool fresh = false}) async {
     if (append && (!_moreAccounts || _loadingAccounts || _loadingMoreAccounts)) return;
     final reqId = ++_accountsRequestId;
     if (append) {
@@ -210,7 +270,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         if (_searchCtrl.text.trim().isNotEmpty) 'search': _searchCtrl.text.trim(),
         if (_selectedLocationId != null) 'location_id': _selectedLocationId,
       };
-      final resp = await dio.get('/accounts/', queryParameters: params);
+      final resp = await dio.get('/accounts/', queryParameters: params, options: _readOptions(fresh));
+      if (fresh && !_canReadLists) return;
       final rawList = resp.data is List ? resp.data as List : const [];
       final parsed = rawList
           .whereType<Map>()
@@ -240,7 +301,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
   }
 
-  Future<void> _loadDocuments({bool silent = false, bool append = false}) async {
+  Future<void> _loadDocuments({bool silent = false, bool append = false, bool fresh = false}) async {
     if (append && (_loadingMoreDocs || _loadingDocs || _docs.length >= _docsTotal)) {
       return;
     }
@@ -268,7 +329,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         if (_onlyDebtors) 'has_debt': true,
         if (q.isNotEmpty) 'search': q,
       };
-      final resp = await dio.get('/payment-documents/', queryParameters: params);
+      final resp = await dio.get('/payment-documents/', queryParameters: params, options: _readOptions(fresh));
+      if (fresh && !_canReadLists) return;
       final body = resp.data is Map ? Map<String, dynamic>.from(resp.data as Map) : <String, dynamic>{};
       final rawItems = (body['items'] as List?) ?? const [];
       final parsed = rawItems
@@ -617,7 +679,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         : Color.lerp(orange, Colors.black, 0.36)!;
     final perms = ref.watch(permissionStateProvider);
     final canManage = _entryScope == ref.watch(houseSessionProvider) &&
-        ref.watch(canManageHouseProvider);
+        ref.watch(_canManageArchiveProvider);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final canAssign = canManage && perms.hasPermission(PermissionKey.boilerHouseRead);
 
