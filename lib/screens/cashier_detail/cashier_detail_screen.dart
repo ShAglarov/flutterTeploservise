@@ -146,6 +146,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   int _detailsRequest = 0;
+  Timer? _detailsRetry;
   int _historyRequest = 0;
   bool _needHistory = false;
   bool _refreshRequired = false;
@@ -173,6 +174,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       _remoteUpdateBanner = null;
     });
     ++_detailsRequest;
+    _detailsRetry?.cancel();
     ++_historyRequest;
     _panelRevision.value++;
   }
@@ -338,6 +340,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   @override
   void dispose() {
     _closeOperationNotices();
+    _detailsRetry?.cancel();
     _panelRevision.dispose();
     _remoteBannerTimer?.cancel();
     _outboxSyncSub?.close();
@@ -370,6 +373,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
   void _clearOnAccessLoss() {
     _closeOperationNotices();
+    _detailsRetry?.cancel();
     ++_detailsRequest;
     ++_historyRequest;
     _remoteBannerTimer?.cancel();
@@ -410,9 +414,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     bool remote = false,
     bool ownOperation = false,
     bool history = false,
+    int retry = 0,
   }) async {
     if (!_canRead || _deletedRemotely) return;
+    _detailsRetry?.cancel();
     final request = ++_detailsRequest;
+    final docId = widget.docId;
+    var retryRead = false;
     _needHistory |= history || _operationsPage != null || _operationsLoading;
     ++_historyRequest;
     // Свою запись тоже сверяем с сервером и до ответа блокируем кассу.
@@ -438,6 +446,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       final svc = ref.read(cashierServiceProvider);
       final res = await svc.getDetails(widget.docId);
       if (!_canRead || request != _detailsRequest) return;
+      retryRead = res.servedFromCache && res.details.id == docId;
       final current = DateTime.tryParse(_details?.updatedAt ?? '');
       final received = DateTime.tryParse(res.details.updatedAt ?? '');
       if (res.details.id != widget.docId ||
@@ -483,6 +492,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         _handleRemoteDocumentDeleted();
         return;
       }
+      retryRead |= isNetworkError(e) ||
+          (e is DioException && e.response?.statusCode == 499);
       setState(() {
         if (_refreshRequired) {
           _refreshFailed = true;
@@ -496,6 +507,21 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         _isLoading = false;
       });
       _panelRevision.value++;
+    } finally {
+      // После ACK и восстановления сети новых событий может уже не быть.
+      // Копия не снимает блокировку. Повторяем только чтение документа.
+      const delays = [1, 3, 8];
+      if (retryRead && retry < delays.length && mounted &&
+          request == _detailsRequest && _refreshFailed && recoveryAllowed) {
+        _detailsRetry = Timer(Duration(seconds: delays[retry]), () {
+          if (!mounted || request != _detailsRequest || widget.docId != docId ||
+              !_refreshFailed || _deletedRemotely || !_canRead || !recoveryAllowed) {
+            return;
+          }
+          takePendingRecovery();
+          _loadDetails(silent: true, remote: true, history: true, retry: retry + 1);
+        });
+      }
     }
   }
 
