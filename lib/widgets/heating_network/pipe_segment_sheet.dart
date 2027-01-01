@@ -162,7 +162,13 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
         reloadSnapshot: () async {
           final records = await ref.read(syncRepositoryProvider).getActivePipeSegments();
           final item = records.where((record) => record.backendId == _source.backendId).firstOrNull;
-          return item == null ? null : _snapshot(item);
+          if (item == null) return null;
+          // toBatchJson пропускает null. В полном снимке пропавшее поле
+          // очищено, а в частичном событии оно могло просто не измениться.
+          return {
+            for (final key in _source.toBatchJson().keys) key: null,
+            ..._snapshot(item),
+          };
         },
       )..attach(ref.read(realtimeEventBusProvider), ref: ref);
     }
