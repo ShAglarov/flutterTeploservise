@@ -1422,6 +1422,14 @@ class BoilerHouseEquipmentSummaryModel {
   List<BoilerEquipmentUnitModel> get boilers =>
       units.where((u) => u.isBoiler).toList();
 
+  /// Общее число паспортов включает также выведенные из эксплуатации.
+  /// Резерв, ремонт и временная авария не уменьшают состав котельной.
+  int get installedBoilerCount {
+    if (boilersTotal <= 0) return 0;
+    final retired = boilersByStatus['decommissioned'] ?? 0;
+    return boilersTotal - retired.clamp(0, boilersTotal).toInt();
+  }
+
   /// Число агрегатов не задаёт их номера. Неоднозначные паспорта нельзя
   /// предлагать как один котёл с произвольно выбранным идентификатором.
   List<BoilerEquipmentUnitModel> incidentBoilers(int houseId) {

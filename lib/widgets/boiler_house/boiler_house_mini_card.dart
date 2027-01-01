@@ -705,7 +705,7 @@ class _MiniBoilerEquipmentStrip extends StatelessWidget {
       if (faulty > 0) '$faulty авар.',
     ];
     final boilersLine =
-        'Котлы (${summary.boilersTotal}): ${parts.isEmpty ? 'нет данных' : parts.join(' / ')}';
+        'Котлы (${summary.installedBoilerCount}): ${parts.isEmpty ? 'нет данных' : parts.join(' / ')}';
 
     final hasPower = summary.availableThermalPowerMw > 0 ||
         summary.installedThermalPowerMw > 0;
