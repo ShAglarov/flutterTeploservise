@@ -259,6 +259,85 @@ void main() {
     }
   }
 
+  for (final issue in ['cache', 'timeout', '499', '403', 'revoke', 'event', 'persistent']) {
+    testWidgets('Чек после оплаты без следующего события · $issue', (t) async {
+      var reads = 0;
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (r, h) {
+              expect(r.method, 'GET');
+              if (r.queryParameters.isNotEmpty) {
+                h.resolve(Response(requestOptions: r, data: _payment));
+                return;
+              }
+              reads++;
+              final code = int.tryParse(issue);
+              if (reads == 2 && (issue == 'timeout' || code != null)) {
+                h.reject(
+                  DioException(
+                    requestOptions: r,
+                    type: code == null
+                        ? DioExceptionType.receiveTimeout
+                        : DioExceptionType.badResponse,
+                    response: Response(requestOptions: r, statusCode: code),
+                  ),
+                );
+                return;
+              }
+              final cached = reads == 2 || (issue == 'persistent' && reads > 2);
+              h.resolve(
+                Response(
+                  requestOptions: r,
+                  data: {..._document, 'receipt_number': reads > 2 ? 'Новый' : 'Старый'},
+                  extra: {if (cached) offlineCacheExtraKey: true},
+                ),
+              );
+            },
+          ),
+        );
+      await _open(t, dio: dio, offline: false);
+      await t.tap(find.text('Весь месяц'));
+      await t.pumpAndSettle();
+      expect(reads, 1);
+      final scope = ProviderScope.containerOf(t.element(find.byType(CashierReceiptDialog)));
+      Future<void> event() async {
+        scope.read(realtimeEventBusProvider).publishForRemoteReaders(
+          RealtimeDomainEvent(
+            entityType: 'payment_document',
+            entityId: '42',
+            entityIdInt: 42,
+            action: RealtimeAction.update,
+            rawAction: 'pay_auto',
+            receivedAt: t.binding.clock.now(),
+          ),
+        );
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 16));
+        await t.pumpAndSettle();
+      }
+
+      await event();
+      expect(reads, 2);
+      _expectOutput(t, false);
+      if (issue == 'event') await event();
+      if (issue == 'revoke') {
+        (scope.read(permissionStateProvider.notifier) as _Rights).revoke();
+        await t.pump();
+      }
+      for (final seconds in [1, 3, 8, 60]) {
+        await t.pump(Duration(seconds: seconds));
+        await t.pumpAndSettle();
+      }
+      final denied = issue == '403' || issue == 'revoke';
+      final blocked = denied || issue == 'persistent';
+      expect(reads, denied ? 2 : blocked ? 5 : 3);
+      expect(find.text('Чек Новый'), blocked ? findsNothing : findsOneWidget);
+      expect(find.text('Чек Старый'), findsNothing);
+      _expectOutput(t, !blocked);
+    });
+  }
+
   testWidgets(
     'Прерванное обновление месячного чека после оплаты не принимает копию из кэша',
     (tester) async {

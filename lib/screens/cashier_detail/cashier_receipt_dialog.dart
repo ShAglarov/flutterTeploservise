@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart' show DioException;
@@ -82,6 +83,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   String? _invalidatedReference;
   bool _loading = true;
   bool _remoteOnly = false;
+  Timer? _receiptRetry;
   String? _error;
   bool _busy = false;
   String? _busyAction; // 'print' | 'save'
@@ -243,6 +245,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   }
 
   void _blockReceipt({required bool accessLost}) {
+    _receiptRetry?.cancel();
     ++_request;
     setState(() {
       if (accessLost) {
@@ -282,6 +285,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
 
   @override
   void dispose() {
+    _receiptRetry?.cancel();
     _cashierCtrl.dispose();
     super.dispose();
   }
@@ -326,10 +330,16 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     ).cachedReceipt;
   }
 
-  Future<void> _loadReceipt({bool remote = false, ReceiptDataModel? preloaded}) async {
+  Future<void> _loadReceipt({
+    bool remote = false,
+    ReceiptDataModel? preloaded,
+    int retry = 0,
+  }) async {
     if (_blocked || ref.read(cashierSessionProvider) != _session) return;
+    _receiptRetry?.cancel();
     final request = ++_request;
     final key = _selection;
+    var cached = false;
     final operation = _scopeMode == 'operation';
     final details = _details;
     final canUseMonth = !operation && !remote && details != null;
@@ -367,10 +377,11 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       if (!_isCurrent(request) || key != _selection) return;
       final stale = result.qrReference != null &&
           result.qrReference == _invalidatedReference && result.qrString?.isNotEmpty == true;
-      if ((!standalone && !key.matches(result)) || result.receiptScope != _scopeMode ||
-          stale || (remote && result.isOfflineReceipt)) {
+      if ((!standalone && !key.matches(result)) || result.receiptScope != _scopeMode || stale) {
         throw const FormatException();
       }
+      cached = result.isOfflineReceipt;
+      if (remote && cached) throw const FormatException();
       final local = offline || ref.read(isOfflineProvider) || result.isOfflineReceipt;
       setState(() {
         _data = local ? result.cachedReceipt : result;
@@ -391,6 +402,20 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                 ? 'Чек устарел. Обновите данные перед печатью.'
                 : ErrorMessageMapper.map(e);
       });
+      // Зачисление уже могло пройти, а следующего события не будет.
+      // Повторяем только GET того же чека. До свежего ответа печать закрыта.
+      const delays = [1, 3, 8];
+      final transient = cached || isNetworkError(e) ||
+          (e is DioException && e.response?.statusCode == 499);
+      if (remote && transient && retry < delays.length && !ref.read(isOfflineProvider)) {
+        _receiptRetry = Timer(Duration(seconds: delays[retry]), () {
+          if (!_isCurrent(request) || key != _selection || ref.read(isOfflineProvider) ||
+              !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead)) {
+            return;
+          }
+          _loadReceipt(remote: true, retry: retry + 1);
+        });
+      }
     }
   }
 
@@ -403,7 +428,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
           Text(_error!, textAlign: TextAlign.center),
           if (!_blocked) ...[
             const SizedBox(height: 10),
-            FilledButton.tonal(onPressed: _loadReceipt, child: const Text('Повторить')),
+            FilledButton.tonal(
+              onPressed: () => _loadReceipt(remote: _remoteOnly),
+              child: const Text('Повторить'),
+            ),
             if (_scopeMode == 'operation' && _canSwitchScope)
               TextButton(
                 onPressed: _busy ? null : () {
@@ -570,7 +598,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
           _data = _data!.cachedReceipt;
         });
       } else if (!offline && (_data?.isOfflineReceipt == true || _error != null)) {
-        _loadReceipt();
+        _loadReceipt(remote: _error != null && _remoteOnly);
       }
     });
     final size = MediaQuery.sizeOf(context);
