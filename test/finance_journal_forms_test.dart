@@ -43,6 +43,17 @@ class _Permissions extends PermissionStateNotifier {
   );
 }
 
+class _OptionsSync extends JournalTestSync {
+  String stale = financeReadKey(
+    '/journal/options',
+    query: {'include_houses': false},
+  );
+
+  @override
+  DateTime? snapshotFor(Iterable<String> keys) =>
+      keys.contains(stale) ? DateTime(2026, 4, 12) : null;
+}
+
 class _Api extends FinanceApi {
   _Api({
     this.details = const {},
@@ -79,6 +90,8 @@ class _Api extends FinanceApi {
   }
 
   final gets = <String>[];
+  final optionQueries = <Map<String, dynamic>?>[];
+  bool oldCacheOnly = false;
   final writes = <(String, Map<String, dynamic>)>[];
   bool timeout = false;
   bool bankConflict = false;
@@ -115,6 +128,12 @@ class _Api extends FinanceApi {
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     gets.add(path);
+    if (path == '/journal/options') {
+      optionQueries.add(query);
+      if (oldCacheOnly && query != null) {
+        throw const FinanceOfflineException('Нет свежей копии');
+      }
+    }
     if (path.startsWith('/journal/results/')) return {'entry_id': 9};
     return switch (path) {
       '/context' => {'today': today},
@@ -320,6 +339,102 @@ Future<void> _fill(WidgetTester t, Map<String, String> values) async {
 }
 
 void main() {
+  testWidgets('Проведение перевода блокирует только снимок его запроса', (
+    t,
+  ) async {
+    final api = _Api();
+    final sync = _OptionsSync();
+    addTearDown(sync.dispose);
+    bindFinanceSync(api, sync);
+    await _open(
+      t,
+      const JournalForm(action: 'transfer', accountId: 42),
+      injected: api,
+    );
+    for (final choice in ['Банк', 'Кассир', 'Сотрудник']) {
+      await _tap(t, 'Выберите');
+      await _tap(t, choice);
+    }
+    await _fill(t, {
+      'amount': '123,45',
+      'document': 'Акт № 5',
+      'description': 'Учебный перевод',
+    });
+    await _tap(t, 'Проверить');
+    final button = find.widgetWithText(FilledButton, 'Провести операцию');
+    expect(t.widget<FilledButton>(button).onPressed, isNull);
+    expect(find.textContaining('Сохранённые данные'), findsOneWidget);
+    sync.stale = '/journal/options';
+    sync.update();
+    await t.pumpAndSettle();
+    expect(t.widget<FilledButton>(button).onPressed, isNotNull);
+    expect(find.textContaining('Сохранённые данные'), findsNothing);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Перевод использует лёгкий справочник и отдельный снимок до смены действия',
+    (t) async {
+      final api = _Api();
+      final sync = JournalTestSync();
+      final action = ValueNotifier('transfer');
+      addTearDown(action.dispose);
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      await _open(
+        t,
+        ValueListenableBuilder<String>(
+          valueListenable: action,
+          builder: (_, op, _) => JournalForm(action: op, accountId: 42),
+        ),
+        injected: api,
+      );
+      const light = {'include_houses': false};
+      String key() =>
+          t.widget<FinanceSyncBar>(find.byType(FinanceSyncBar)).keys.single;
+      expect(api.optionQueries, [light]);
+      expect(key(), financeReadKey('/journal/options', query: light));
+      expect(find.text('Связи с домом и договором'), findsNothing);
+      await _fill(t, {'amount': '999,10'});
+      sync.changed();
+      await t.pumpAndSettle();
+      expect(api.optionQueries, [light, light]);
+      expect(find.text('999,10'), findsOneWidget);
+      for (final op in ['expense', 'income']) {
+        action.value = op;
+        await t.pumpAndSettle();
+        expect(find.text('Связи с домом и договором'), findsOneWidget);
+        expect(find.text('999,10'), findsNothing);
+        expect(key(), '/journal/options');
+      }
+      expect(api.optionQueries, [light, light, null, null]);
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  testWidgets('Без сети перевод может читать полную копию прежней версии', (
+    t,
+  ) async {
+    final api = _Api()..oldCacheOnly = true;
+    final sync = JournalTestSync(offline: true);
+    addTearDown(sync.dispose);
+    bindFinanceSync(api, sync);
+    await _open(
+      t,
+      const JournalForm(action: 'transfer', accountId: 42),
+      injected: api,
+    );
+    expect(api.optionQueries, [
+      {'include_houses': false},
+      null,
+    ]);
+    expect(find.text('Между своими счетами'), findsOneWidget);
+    expect(t.widget<FinanceSyncBar>(find.byType(FinanceSyncBar)).keys, [
+      '/journal/options',
+    ]);
+    expect(api.writes, isEmpty);
+  });
+
   testWidgets('Номер из выписки уже учтён. Повторное проведение недоступно', (
     t,
   ) async {
