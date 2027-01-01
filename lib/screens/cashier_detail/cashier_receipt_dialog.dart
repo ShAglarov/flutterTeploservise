@@ -81,6 +81,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   ReceiptDataModel? _data;
   String? _invalidatedReference;
   bool _loading = true;
+  bool _remoteOnly = false;
   String? _error;
   bool _busy = false;
   String? _busyAction; // 'print' | 'save'
@@ -340,6 +341,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     setState(() {
       _data = null;
       _loading = true;
+      _remoteOnly = remote;
       _error = null;
     });
     try {
@@ -558,8 +560,14 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       });
       return const SizedBox.shrink();
     }
-    ref.listen<bool>(isOfflineProvider, (_, offline) {
-      if (_blocked || _loading || ref.read(cashierSessionProvider) != _session) return;
+    ref.listen<bool>(isOfflineProvider, (wasOffline, offline) {
+      if (_blocked || ref.read(cashierSessionProvider) != _session) return;
+      if (_loading) {
+        // Запрос до обрыва может вернуть старый QR уже после оплаты.
+        // Повтор меняет _request и сохраняет запрет на кэш после события.
+        if (wasOffline == true && !offline) _loadReceipt(remote: _remoteOnly);
+        return;
+      }
       if (offline && _data != null && !_data!.isOfflineReceipt) {
         setState(() {
           ++_request;

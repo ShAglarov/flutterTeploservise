@@ -18,6 +18,7 @@ import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/print_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/utils/web_print.dart';
 
 import 'cohesion_receipt_pdf_text.dart';
@@ -162,6 +163,175 @@ Future<void> _open(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final mobile in [true, false]) {
+    for (final staleError in [false, true]) {
+      testWidgets(
+        'После обрыва чек перечитывается до старого ответа, mobile=$mobile error=$staleError',
+        (tester) async {
+          final selection = ValueNotifier(62);
+          addTearDown(selection.dispose);
+          final pending = Completer<void>();
+          var disconnected = false;
+          var reads = 0;
+          final dio = Dio()
+            ..interceptors.add(
+              InterceptorsWrapper(
+                onRequest: (r, h) async {
+                  expect(r.method, 'GET');
+                  expect(r.queryParameters, {
+                    'tx_group_id': 'odn',
+                    'operation_id': 62,
+                  });
+                  final delayed = ++reads == 1;
+                  if (delayed) {
+                    await pending.future;
+                    if (staleError) {
+                      h.reject(
+                        DioException(
+                          requestOptions: r,
+                          type: DioExceptionType.connectionError,
+                        ),
+                      );
+                      return;
+                    }
+                  }
+                  h.resolve(
+                    Response(
+                      requestOptions: r,
+                      data: {
+                        ..._payment,
+                        'qr_bytes': null,
+                        if (!delayed) ...{
+                          'receipt_number': 'после оплаты',
+                          'total_debt': 0,
+                          'qr_string': null,
+                          'qr_reference': null,
+                          'qr_amount': 0,
+                        },
+                      },
+                    ),
+                  );
+                },
+              ),
+            );
+          await _open(
+            tester,
+            dio: dio,
+            offline: false,
+            mobile: mobile,
+            operation: selection,
+            connectionLost: () => disconnected,
+          );
+          await tester.pump(Duration.zero);
+          await tester.pump(const Duration(milliseconds: 16));
+          final dialog = find.byType(CashierReceiptDialog);
+          final state = tester.state(dialog);
+          final scope = ProviderScope.containerOf(tester.element(dialog));
+          expect(reads, 1);
+          disconnected = true;
+          scope.invalidate(isOfflineProvider);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+          _expectOutput(tester, false);
+          expect(reads, 1);
+          disconnected = false;
+          scope.invalidate(isOfflineProvider);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          final beforeOld = reads;
+          final freshBeforeOld = find
+              .text('Чек после оплаты')
+              .evaluate()
+              .isNotEmpty;
+          pending.complete();
+          await tester.pumpAndSettle();
+          expect(tester.state(dialog), same(state));
+          expect(beforeOld, 2);
+          expect(freshBeforeOld, isTrue);
+          expect(reads, 2);
+          expect(find.text('Чек после оплаты'), findsOneWidget);
+          expect(find.textContaining('Ч-42-62'), findsNothing);
+          expect(find.textContaining('ОФЛАЙН-КОПИЯ'), findsNothing);
+          _expectOutput(tester, true);
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'Прерванное обновление месячного чека после оплаты не принимает копию из кэша',
+    (tester) async {
+      final pending = Completer<void>();
+      var disconnected = false;
+      var months = 0;
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (r, h) async {
+              final month = r.queryParameters.isEmpty;
+              final request = month ? ++months : 0;
+              if (request == 2) await pending.future;
+              h.resolve(
+                Response(
+                  requestOptions: r,
+                  data: month ? _document : {..._payment, 'qr_bytes': null},
+                  extra: request == 3 ? {offlineCacheExtraKey: true} : {},
+                ),
+              );
+            },
+          ),
+        );
+      await _open(
+        tester,
+        dio: dio,
+        offline: false,
+        connectionLost: () => disconnected,
+      );
+      await tester.tap(find.text('Весь месяц'));
+      await tester.pumpAndSettle();
+      expect(months, 1);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CashierReceiptDialog)),
+      );
+      scope
+          .read(realtimeEventBusProvider)
+          .publishForRemoteReaders(
+            RealtimeDomainEvent(
+              entityType: 'payment_document',
+              entityId: '42',
+              entityIdInt: 42,
+              action: RealtimeAction.update,
+              rawAction: 'pay',
+              receivedAt: tester.binding.clock.now(),
+            ),
+          );
+      await tester.pump(Duration.zero);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(months, 2);
+      disconnected = true;
+      scope.invalidate(isOfflineProvider);
+      await tester.pump();
+      disconnected = false;
+      scope.invalidate(isOfflineProvider);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final beforeOld = months;
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(beforeOld, 3);
+      expect(
+        find.text('Чек устарел. Обновите данные перед печатью.'),
+        findsOneWidget,
+      );
+      _expectOutput(tester, false);
+      await tester.tap(find.text('Повторить'));
+      await tester.pumpAndSettle();
+      expect(months, 4);
+      expect(find.text('Чек Ч-42'), findsOneWidget);
+      _expectOutput(tester, true);
+    },
+  );
 
   testWidgets('F05B. Без копии операции месячная сумма недоступна для печати', (
     tester,
