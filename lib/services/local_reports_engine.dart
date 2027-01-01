@@ -918,23 +918,10 @@ abstract final class LocalReportsEngine {
         'operations_count': 1,
       };
       if (!inScope(row)) continue;
-      final key =
-          !xls &&
-              op['tx_group_id'] != null &&
-              op['tx_group_id'] != '' &&
-              q['group_by_tx'] != 'false'
-          ? (
-              op['tx_group_id'],
-              // Client and historical server groups can share an identifier.
-              op['client_tx_id'] == op['tx_group_id'],
-              row['doc_id'],
-              row['account_id'],
-              method,
-              op['created_by'],
-              info?.cashierId,
-              info?.cashAccountId,
-            )
-          : (xls, op['id']);
+      final key = CashierAttribution.receiptKey(
+        row,
+        grouped: q['group_by_tx'] != 'false',
+      );
       if (type == 'payments-register' && search.text.isNotEmpty &&
           (search.matchesAccount(row) || '${row['note'] ?? ''}'.toLowerCase().contains(search.text))) {
         searchHits.add(key);

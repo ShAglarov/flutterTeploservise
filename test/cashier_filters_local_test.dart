@@ -273,6 +273,76 @@ void main() {
   );
 
   test(
+    'Офлайн. Клиентский номер без группы, два автора и банк не смешиваются',
+    () async {
+      await store.putRecords(OfflineCollections.cashierOperation, [
+        for (final (id, author, service, amount) in [
+          (20, 3, 'heating', 1.01),
+          (21, 3, 'hot_water', 2.04),
+          (22, 4, 'maintenance', 7.03),
+          (23, 3, 'waste', 4.93),
+        ])
+          OfflineRecord('$id', {
+            'id': id,
+            'account_id': 7,
+            'payment_document_id': 70,
+            'operation_type': 'payment',
+            'payment_date': '2026-01-15',
+            'service': service,
+            'amount': amount,
+            'created_by': author,
+            'client_tx_id': 'same',
+            if (id == 21) 'tx_group_id': '',
+            'payment_method': id == 23 ? 'bank' : 'cashier',
+          }, parentId: 70),
+      ]);
+      await store.markWarmed('cashier_operations');
+      const q = {'date_from': '2026-01-15'};
+      const path = '/reports/payments-register';
+      final register = await resolve(path, q);
+      expect(register['count'], 3);
+      expect(register['operations_count'], 4);
+      expect(register['total'], 15.01);
+      expect(
+        (register['rows'] as List).map((r) => r['amount']),
+        unorderedEquals([3.05, 7.03, 4.93]),
+      );
+      final shift = await resolve('/reports/cashier-shift', q);
+      expect(shift['operations'], 3);
+      expect(
+        {for (final r in shift['by_cashier']) r['cashier_id']: r['total']},
+        {3: 3.05, 4: 7.03},
+      );
+      expect((await resolve(path, {...q, 'group_by_tx': 'false'}))['count'], 4);
+    },
+  );
+
+  test('Офлайн. Два клиентских номера в одной группе дают два чека', () async {
+    await store.putRecords(OfflineCollections.cashierOperation, [
+      for (final id in [31, 32])
+        OfflineRecord('$id', {
+          'id': id,
+          'account_id': 7,
+          'payment_document_id': 70,
+          'operation_type': 'payment',
+          'payment_date': '2026-01-15',
+          'amount': id == 31 ? 1.00 : 1.01,
+          'created_by': 3,
+          'tx_group_id': 'server',
+          'client_tx_id': 'mobile:$id',
+        }, parentId: 70),
+    ]);
+    await store.markWarmed('cashier_operations');
+    final shift = await resolve('/reports/cashier-shift', {
+      'date_from': '2026-01-15',
+      'cashier_id': '3',
+    });
+    expect(shift['operations'], 2);
+    expect(shift['total'], 2.01);
+    expect(shift['average'], 1.01);
+  });
+
+  test(
     'Один чек с несколькими услугами и месяцами считает каждую строку по её назначению',
     () async {
       await store.putRecords(OfflineCollections.cashierOperation, [
