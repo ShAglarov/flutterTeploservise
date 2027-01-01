@@ -1,6 +1,26 @@
 import 'outbox_sync_service.dart';
 import 'queue_authorization.dart';
+import 'request_priority.dart';
 import 'sync_worker.dart';
+
+/// На старте очереди Drift и проверка доступа ещё не видны планировщику
+/// как запись. Даём им короткую фору перед следующей страницей прогрева.
+/// Ограничивается только приоритет. Запрос, его результат и блокировка
+/// от параллельной отправки сохраняются до фактического завершения.
+Future<void> prioritizeQueueRecovery(
+  RequestPriority priority,
+  Future<void> Function() drain,
+) async {
+  late final Future<void> completed;
+  await priority.runLive(() {
+    completed = Future<void>.sync(drain);
+    return completed.timeout(
+      const Duration(milliseconds: 500),
+      onTimeout: () {},
+    );
+  });
+  await completed;
+}
 
 /// Одна смена состояния сети может разблокировать целую цепочку зависимостей.
 /// Сначала публикуем локальные сущности с временными ID. Операции кассы и

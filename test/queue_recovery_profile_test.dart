@@ -26,6 +26,7 @@ import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/queue_authorization.dart';
 import 'package:teploservice_flutter/services/reconnect_sync.dart';
+import 'package:teploservice_flutter/services/request_priority.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
@@ -463,6 +464,70 @@ void main() {
     });
   }
 
+  testWidgets(
+    'Долгая проверка профиля не удерживает прогрев и не обходит допуск',
+    (t) async {
+      final priority = q.container.read(requestPriorityProvider);
+      final profile = q.holdFirst(_profile);
+      q.network(false);
+      q.network(true);
+      var completed = false;
+      var background = false;
+      final drain = prioritizeQueueRecovery(
+        priority,
+        q.reconnect,
+      ).then((_) => completed = true);
+      priority.yieldToCommands().then((_) => background = true);
+      await t.pump(const Duration(milliseconds: 499));
+      expect(background, isFalse);
+      expect(completed, isFalse);
+      expect(q.calls(_payment), 0);
+      await t.pump(const Duration(milliseconds: 1));
+      expect(background, isTrue);
+      expect(completed, isFalse);
+      expect(q.calls(_payment), 0);
+      profile.complete();
+      await _tick(t);
+      expect(completed, isTrue);
+      await drain;
+      q.expectOnce();
+    },
+  );
+
+  testWidgets('Восстановление не ждёт само себя, прогрев догоняет сразу', (
+    t,
+  ) async {
+    final priority = q.container.read(requestPriorityProvider);
+    final release = Completer<void>();
+    var inside = false;
+    var background = false;
+    final drain = prioritizeQueueRecovery(priority, () async {
+      await priority.yieldToCommands();
+      inside = true;
+      await release.future;
+    });
+    priority.yieldToCommands().then((_) => background = true);
+    await t.pump();
+    expect(inside, isTrue);
+    expect(background, isFalse);
+    release.complete();
+    await t.pump();
+    expect(background, isTrue);
+    await drain;
+  });
+
+  testWidgets('Ошибка после окончания приоритета не теряется', (t) async {
+    final priority = q.container.read(requestPriorityProvider);
+    final request = Completer<void>();
+    final done = expectLater(
+      prioritizeQueueRecovery(priority, () => request.future),
+      throwsStateError,
+    );
+    await t.pump(const Duration(seconds: 1));
+    request.completeError(StateError('Ошибка проверки'));
+    await t.pump();
+    await done;
+  });
   for (final delayed in [_profile, _permissions]) {
     testWidgets(
       'Сеть вернулась до обработки $delayed: дом и платёж уходят один раз',
