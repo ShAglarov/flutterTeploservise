@@ -155,6 +155,7 @@ class _Api extends FinanceApi {
   bool loseReply = false;
   bool failRead = false;
   Future<void> Function()? beforeList;
+  Future<void> Function()? beforeDetail;
   List<_Json> reviewers = [
     {'id': 6, 'name': 'Бухгалтер'},
   ];
@@ -163,6 +164,7 @@ class _Api extends FinanceApi {
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     reads.add(path);
     if (path == '/receipts/shifts') await beforeList?.call();
+    if (path == '/receipts/shifts/13') await beforeDetail?.call();
     if (failRead) throw StateError('read failed');
     if (query != null) queryParams = query;
     return switch (path) {
@@ -983,6 +985,73 @@ void main() {
     addTearDown(sync.dispose);
     bindFinanceSync(api, sync);
     return sync;
+  }
+
+  testWidgets(
+    'Событие после открытия смены не прерывает карточку и не повторяет POST',
+    (tester) async {
+      final api = _Api(shift: null);
+      bind(api);
+      var detailReads = 0;
+      api.beforeDetail = () async {
+        if (++detailReads == 1) {
+          api.shift = {..._openShift, 'expected_cents': 168594};
+          throw const FinanceReadInvalidated();
+        }
+      };
+      await _show(tester, api, width: 390);
+      await _tap(tester, 'Касса № 2');
+      await _tap(tester, 'Открыть смену');
+      await _tap(tester, 'Подтвердить');
+      expect(api.writes.single.$1, '/receipts/shifts');
+      expect(find.text('Смена № 13'), findsOneWidget);
+      expect(find.text('Проверить результат'), findsNothing);
+      expect(detailReads, 2);
+      expect(find.text(formatMoney(168594)), findsWidgets);
+    },
+  );
+
+  testWidgets('Карточка перечитывает обе части после смены версии списка', (
+    tester,
+  ) async {
+    final api = _Api();
+    bind(api);
+    var calls = 0;
+    api.beforeList = () async {
+      if (++calls == 1) throw const FinanceReadInvalidated();
+    };
+    await _show(tester, api, home: const CashShiftsScreen(shiftId: 13));
+    expect(api.reads.where((p) => p.endsWith('/13')), hasLength(2));
+    expect(calls, 2);
+    expect(find.text('Наличные по журналу'), findsOneWidget);
+    expect(api.writes, isEmpty);
+  });
+
+  for (final scenario in [
+    'отзыв',
+    'офлайн',
+    'обычная ошибка',
+    'повторная смена версии',
+  ]) {
+    testWidgets('Карточка смены ограничивает повтор чтения — $scenario', (
+      tester,
+    ) async {
+      final api = _Api();
+      final sync = bind(api);
+      var calls = 0;
+      api.beforeDetail = () async {
+        calls++;
+        if (scenario == 'отзыв') sync.denied = true;
+        if (scenario == 'офлайн') sync.offline = true;
+        if (scenario == 'обычная ошибка') throw StateError('read failed');
+        throw const FinanceReadInvalidated();
+      };
+      await _show(tester, api, home: const CashShiftsScreen(shiftId: 13));
+      expect(calls, scenario == 'повторная смена версии' ? 2 : 1);
+      expect(find.text('Наличные по журналу'), findsNothing);
+      expect(api.writes, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   bool canSend(WidgetTester tester) =>
