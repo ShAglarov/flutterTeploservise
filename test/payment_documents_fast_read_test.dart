@@ -11,6 +11,7 @@ import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/payment_documents_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/cashier_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
@@ -140,6 +141,70 @@ class _Fixture {
 }
 
 void main() {
+  const card = '/payment-documents/42/details';
+  void serveCard(_Fixture f) {
+    f.adapter.on('GET', '/api/v1$card', (_) => FakeReply(200, {
+      'id': 42,
+      'account_id': 7,
+      'period_date': '2027-01-01',
+      'updated_at': '2027-01-01T08:20:00Z',
+      'services': [],
+      'totals': {'paid': 26.13, 'debt_end': 336.68},
+    }));
+  }
+
+  for (final uncertain in [false, true]) {
+    test('Касса показывает новый долг до конца импорта, проверка сети $uncertain', () async {
+      final f = _Fixture()..uncertain = uncertain;
+      serveCard(f);
+      final service = CashierService(f.dio);
+      await f.lock();
+      final result = await service.getDetails(42).timeout(const Duration(seconds: 2));
+      expect(result.servedFromCache, isFalse);
+      expect(result.details.totals.debtEnd, 336.68);
+      expect(result.details.totals.paid, 26.13);
+      expect(f.release.isCompleted, isFalse);
+      await f.unlock();
+      f.offline = true;
+      final cached = await service.getDetails(42);
+      expect(cached.servedFromCache, isTrue);
+      expect(cached.details.totals.debtEnd, 336.68);
+      expect(f.adapter.calls, hasLength(1));
+    });
+  }
+
+  for (final change in ['права', 'сессия', 'сервер', 'WS', 'новая карточка']) {
+    test('Карточка ПД не сохраняет устаревшие данные — $change', () async {
+      final f = _Fixture();
+      serveCard(f);
+      await f.lock();
+      final res = await f.read(card);
+      Future<void>? invalidation;
+      switch (change) {
+        case 'права':
+          f.allowed = false;
+        case 'сессия':
+          f.session++;
+        case 'сервер':
+          f.active = false;
+        case 'WS':
+          invalidation = f.store.invalidateHttpByPathPrefix('/payment-documents');
+        case 'новая карточка':
+          f.adapter.on('GET', '/api/v1$card', (_) => const FakeReply(200, {'id': 42, 'account_id': 7, 'totals': {'paid': 43}}));
+          final latest = await f.read(card);
+          latest.data['totals']['paid'] = 9999;
+      }
+      await f.unlock();
+      await invalidation;
+      final copy = await f.cached(res);
+      if (change == 'новая карточка') {
+        expect(copy?['totals']['paid'], 43);
+      } else {
+        expect(copy, isNull);
+      }
+    });
+  }
+
   testWidgets(
     'ПД и сводка видны во время транзакции импорта, в том числе после WS',
     (t) async {

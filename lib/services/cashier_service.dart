@@ -34,7 +34,10 @@ class CashierService {
   CashierService(this._dio);
 
   Future<CashierDetailsLoadResult> getDetails(int docId) async {
-    final resp = await _dio.get('/payment-documents/$docId/details');
+    final resp = await _dio.get(
+      '/payment-documents/$docId/details',
+      options: Options(extra: const {paymentWindowReadKey: true}),
+    );
     final fromCache = resp.extra[offlineCacheExtraKey] == true;
     final savedAtRaw = resp.extra[offlineCacheSavedAtExtraKey]?.toString();
     final map = Map<String, dynamic>.from(resp.data as Map);
