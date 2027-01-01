@@ -30,6 +30,8 @@ import 'package:teploservice_flutter/widgets/connectivity_banner.dart';
 import 'package:teploservice_flutter/widgets/sync_center_sheet.dart';
 import 'fake_adapter.dart';
 
+enum _ConnectionLoss { beforeInput, duringPreview, duringPayment }
+
 class _InMemorySecureStorage extends SecureStorageService {
   String? accessToken;
   String? refreshToken;
@@ -585,11 +587,15 @@ void main() {
 
     tearDown(() => db.close());
 
-    for (final allowed in [false, true]) {
+    for (final (allowed, loss) in [
+      for (final allowed in [false, true])
+        for (final loss in _ConnectionLoss.values) (allowed, loss),
+    ]) {
       testWidgets(allowed
-          ? 'Касса офлайн: платёж при SocketException попадает в offline_outbox и виден в UI'
-          : 'Касса офлайн: без права автономной записи платёж не принят',
+          ? 'Касса офлайн: платёж остаётся в offline_outbox и виден в UI · ${loss.name}'
+          : 'Касса офлайн: без права автономной записи платёж не принят · ${loss.name}',
           (tester) async {
+        var offline = false;
         tester.view.physicalSize = const Size(1280, 960);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
@@ -624,8 +630,15 @@ void main() {
               'ledger': [],
             }));
         adapter.on('GET', '/api/v1/import/xls-details/100', (_) => const FakeReply(200, []));
-        adapter.on('POST', '/api/v1/payment-documents/42/calculate-service-payment',
-            (_) => const FakeReply.offline());
+        adapter.on('POST', '/api/v1/payment-documents/42/preview-operation',
+            (_) => loss == _ConnectionLoss.duringPayment
+                ? const FakeReply(200, {
+                    'doc_id': 42,
+                    'operation': 'pay',
+                    'can_apply': true,
+                    'totals_diff': {'new_debt_end': 500},
+                  })
+                : const FakeReply.offline());
         adapter.on('POST', '/api/v1/payment-documents/42/pay', (_) => const FakeReply.offline());
 
         final dio = fakeDio(adapter);
@@ -636,6 +649,7 @@ void main() {
               databaseProvider.overrideWithValue(db),
               dioProvider.overrideWithValue(dio),
               offlineCacheStoreProvider.overrideWithValue(OfflineCacheStore(db, organizationId: 10)),
+              isOfflineProvider.overrideWith((_) => offline),
               canEditOfflineProvider.overrideWithValue(allowed),
               outboxActorScopeProvider.overrideWithValue(
                 const OutboxActorScope(organizationId: 10, userId: 7),
@@ -660,12 +674,37 @@ void main() {
         // Вводим сумму 1500
         final amountField = find.widgetWithText(TextField, 'Сумма оплаты по услуге');
         expect(amountField, findsOneWidget);
+        if (loss == _ConnectionLoss.beforeInput) {
+          offline = true;
+          ProviderScope.containerOf(tester.element(amountField), listen: false)
+              .invalidate(isOfflineProvider);
+          await tester.pump();
+        }
         await tester.enterText(amountField, '1500');
         await tester.pump();
 
-        // Нажимаем «Оплатить» (сервер возвращает SocketException → уходит в offline_outbox)
-        await tester.tap(find.byKey(const Key('cashier_sheet_submit_btn')));
+        final submit = find.byKey(const Key('cashier_sheet_submit_btn'));
+        final payments = adapter.calls.where((c) => c.endsWith('/42/pay'));
+        final previews = adapter.calls.where((c) => c.endsWith('/42/preview-operation'));
+        if (!offline) {
+          // Пока идёт расчёт, раннее нажатие не выполняется и не запоминается.
+          expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+          await tester.tap(submit);
+          await tester.pump(const Duration(milliseconds: 310));
+          await tester.pumpAndSettle();
+          expect(previews, hasLength(1));
+          expect(payments, isEmpty);
+          expect(await repo.getUnsyncedForOrganization(10, userId: 7), isEmpty);
+        }
+
+        // При известном офлайне пробуем сразу. Иначе дожидаемся ответа
+        // или ошибки расчёта, а при самом платеже получаем SocketException.
+        expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
         await tester.pumpAndSettle();
+        expect(payments, hasLength(offline ? 0 : 1));
+        if (offline) expect(previews, isEmpty);
 
         // Проверяем БД offline_outbox
         final items = await repo.getUnsyncedForOrganization(10, userId: 7);
