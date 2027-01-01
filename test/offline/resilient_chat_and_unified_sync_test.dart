@@ -1027,6 +1027,7 @@ void main() {
       await syncRepo.enqueueChange(
         entityType: 'incident',
         entityId: 16,
+        baseVersion: '2027-01-01T10:00:00.123456Z',
         actionType: 'delete',
         payload: const {},
       );
@@ -1038,6 +1039,7 @@ void main() {
         return const FakeReply(200, {'id': 15, 'title': 'Обновлённый инцидент'});
       });
       adapter.on('DELETE', '/api/v1/incidents/16', (req) {
+        expect(req.headers['If-Unmodified-Since'], '2027-01-01T10:00:00.123456Z');
         capturedKeys['DELETE'] = req.headers['Idempotency-Key']?.toString();
         return const FakeReply(204, null);
       });
