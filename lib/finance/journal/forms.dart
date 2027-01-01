@@ -782,11 +782,10 @@ class _JournalEditor extends ConsumerStatefulWidget {
 
 class _JournalFormState extends _EditState<_JournalEditor> {
   static const _optionsPath = '/journal/options';
-  static const _transferQuery = {'include_houses': false};
-  static final _transferKey = financeReadKey(
-    _optionsPath,
-    query: _transferQuery,
-  );
+  static const _compactQuery = {'include_houses': false};
+  static final _compactKey = financeReadKey(_optionsPath, query: _compactQuery);
+  static const _waitForHouses =
+      'Дождитесь загрузки домов или продолжите без дома.';
   static const _directions = {
     'uk': 'Управление домами',
     'rso': 'Ресурсоснабжение',
@@ -817,6 +816,11 @@ class _JournalFormState extends _EditState<_JournalEditor> {
   _Records _accounts = [];
   Map<int, String> _staff = {}, _houses = {};
   bool _usingFullCopy = false;
+  bool _withHouses = false;
+  Future<void>? _openingHouses;
+  String? _houseError;
+  String _houseSearch = '';
+  List<int> _matches = const [];
   _Row _entry = {};
   int? _source, _destination, _sender, _recipient, _house;
   final _sharedHouses = <int>{};
@@ -852,7 +856,13 @@ class _JournalFormState extends _EditState<_JournalEditor> {
   Future<void> load() => _loadMoney(initial: true);
 
   @override
-  Future<void> refreshLive() => _loadMoney(initial: false);
+  Future<void> refreshLive() async {
+    // Событие во время первой загрузки домов требует более свежего ответа.
+    final opening = _openingHouses;
+    if (opening != null) await opening;
+    if (!sessionActive || financeIsOffline(api)) return;
+    await _loadMoney(initial: false, houses: _withHouses);
+  }
 
   @override
   Iterable<String> get readKeys => _linked
@@ -861,30 +871,25 @@ class _JournalFormState extends _EditState<_JournalEditor> {
           '/journal/accounts',
           '/context',
         ]
-      : [_isTransfer && !_usingFullCopy ? _transferKey : _optionsPath];
+      : [_usingFullCopy ? _optionsPath : _compactKey];
 
-  Future<_Row> _loadOptions() async {
-    final query = _isTransfer ? _transferQuery : null;
+  Future<(_Row, bool)> _loadOptions(bool houses) async {
+    final query = houses ? null : _compactQuery;
     final offline = financeIsOffline(api);
     try {
       final options = await api.get(_optionsPath, query: query) as _Row;
-      _usingFullCopy = false;
-      return options;
+      return (options, houses);
     } on FinanceOfflineException {
-      // До обновления для перевода могла сохраниться только полная копия.
-      if (!_isTransfer ||
-          !offline ||
-          !sessionActive ||
-          !financeIsOffline(api)) {
+      // До обновления могла сохраниться только полная копия.
+      if (houses || !offline || !sessionActive || !financeIsOffline(api)) {
         rethrow;
       }
       final options = await api.get(_optionsPath) as _Row;
-      _usingFullCopy = true;
-      return options;
+      return (options, true);
     }
   }
 
-  Future<void> _loadMoney({required bool initial}) async {
+  Future<void> _loadMoney({required bool initial, bool houses = false}) async {
     if (!sessionActive) return;
     if (_linked) {
       final linked = await Future.wait([
@@ -897,8 +902,9 @@ class _JournalFormState extends _EditState<_JournalEditor> {
       _entry = linked[0] as _Row;
       _accounts = _rows(linked[1]);
     } else {
-      final options = await _loadOptions();
+      final (options, full) = await _loadOptions(houses);
       if (!sessionActive) return;
+      final directory = houses ? _names(_rows(options['houses'])) : null;
       today = DateTime.parse(options['today']);
       _both = options['both'] != false;
       _accounts = _rows(options['accounts'])
@@ -912,7 +918,12 @@ class _JournalFormState extends _EditState<_JournalEditor> {
           )
           .toList();
       _staff = _names(_rows(options['staff']));
-      _houses = _isTransfer ? const {} : _names(_rows(options['houses']));
+      _usingFullCopy = full;
+      if (directory != null) {
+        _houses = directory;
+        _withHouses = true;
+        _filterHouses(_houseSearch);
+      }
       if (!initial) return;
       if (_names(_accounts).containsKey(widget.form.accountId)) {
         _source = widget.form.accountId;
@@ -921,6 +932,50 @@ class _JournalFormState extends _EditState<_JournalEditor> {
       }
     }
     if (initial) fields['occurred_on'] = _iso(today);
+  }
+
+  void _openHouses() {
+    if (!sessionActive ||
+        _refreshing ||
+        _openingHouses != null ||
+        _withHouses) {
+      return;
+    }
+    setState(() {
+      _houseError = null;
+      _openingHouses = _fetchHouses();
+    });
+  }
+
+  Future<void> _fetchHouses() async {
+    try {
+      await _loadMoney(initial: false, houses: true);
+    } catch (error) {
+      if (!sessionActive) return;
+      final status = error is DioException ? error.response?.statusCode : null;
+      _revoked = status == 401 || status == 403 || status == 404;
+      _houseError = financeError(error);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _openingHouses = null;
+          if (_error == _waitForHouses) _error = null;
+        });
+      }
+    }
+  }
+
+  void _filterHouses(String value) {
+    _houseSearch = value;
+    final query = value.trim().toLowerCase();
+    _matches = _houses.keys
+        .where(
+          (id) =>
+              query.isEmpty ||
+              id.toString().contains(query) ||
+              _houses[id]!.toLowerCase().contains(query),
+        )
+        .toList();
   }
 
   @override
@@ -1194,7 +1249,8 @@ class _JournalFormState extends _EditState<_JournalEditor> {
           'Связи с домом и договором',
           hint: 'Заполните при наличии.',
         ),
-        if (_action == 'expense' && (_houses.length >= 2 || _equal))
+        if (_action == 'expense' &&
+            (!_withHouses || _houses.length >= 2 || _equal))
           SwitchListTile.adaptive(
             contentPadding: EdgeInsets.zero,
             title: const Text('Поровну между домами'),
@@ -1202,14 +1258,46 @@ class _JournalFormState extends _EditState<_JournalEditor> {
               'Одно списание. Остаток по копейке получают дома с меньшими номерами в системе. Правило версии 1.',
             ),
             value: _equal,
-            onChanged: (v) => setState(() {
-              _equal = v;
-              if (v && _sharedHouses.isEmpty && _houses.containsKey(_house)) {
-                _sharedHouses.add(_house!);
-              }
-            }),
+            onChanged: _refreshing || _openingHouses != null
+                ? null
+                : (v) {
+                    setState(() {
+                      _equal = v;
+                      if (v &&
+                          _sharedHouses.isEmpty &&
+                          _houses.containsKey(_house)) {
+                        _sharedHouses.add(_house!);
+                      }
+                    });
+                    if (v) _openHouses();
+                  },
           ),
-        if (_equal)
+        if (_openingHouses != null)
+          const LinearProgressIndicator(semanticsLabel: 'Загрузка домов')
+        else if (_houseError != null) ...[
+          Text(
+            _houseError!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+          OutlinedButton(
+            onPressed: _refreshing ? null : _openHouses,
+            child: const Text('Повторить загрузку домов'),
+          ),
+          TextButton(
+            onPressed: () => setState(() {
+              _houseError = null;
+              if (_error == _waitForHouses) _error = null;
+              _equal = false;
+            }),
+            child: const Text('Продолжить без дома'),
+          ),
+        ] else if (!_withHouses)
+          OutlinedButton.icon(
+            onPressed: _refreshing ? null : _openHouses,
+            icon: const Icon(Icons.home_outlined),
+            label: const Text('Выбрать дом'),
+          )
+        else if (_equal || _houses.length > 50)
           _houseSelection()
         else if (_houses.isNotEmpty || _house != null)
           choice<int>(
@@ -1218,7 +1306,9 @@ class _JournalFormState extends _EditState<_JournalEditor> {
             _houses,
             (v) => setState(() => _house = v),
             optional: true,
-          ),
+          )
+        else
+          const Text('Нет доступных домов'),
         field(
           'incident_id',
           'Номер инцидента',
@@ -1235,35 +1325,86 @@ class _JournalFormState extends _EditState<_JournalEditor> {
 
   Widget _houseSelection() {
     final missing = _sharedHouses.where((id) => !_houses.containsKey(id));
+    Widget home(int id) {
+      final name = Text(_houses[id]!);
+      final number = Text('№ $id в системе');
+      if (!_equal) {
+        return ListTile(
+          title: name,
+          subtitle: number,
+          selected: _house == id,
+          trailing: _house == id ? const Icon(Icons.check_rounded) : null,
+          onTap: () => setState(() => _house = id),
+        );
+      }
+      return CheckboxListTile.adaptive(
+        contentPadding: EdgeInsets.zero,
+        title: name,
+        subtitle: number,
+        value: _sharedHouses.contains(id),
+        onChanged: (v) => setState(() {
+          if (v == true) {
+            _sharedHouses.add(id);
+          } else {
+            _sharedHouses.remove(id);
+          }
+        }),
+      );
+    }
+
     return ExpansionTile(
+      key: ValueKey(_equal),
       initiallyExpanded: true,
       tilePadding: EdgeInsets.zero,
-      title: Text('Выбрано домов · ${_sharedHouses.length}'),
-      subtitle: const Text(
-        'Отметьте от 2 до 500 домов. Доли видны перед подтверждением.',
+      title: Text(
+        _equal
+            ? 'Выбрано домов · ${_sharedHouses.length}'
+            : _houses[_house] ?? 'Выберите дом',
       ),
+      subtitle: _equal
+          ? const Text(
+              'Отметьте от 2 до 500 домов. Доли видны перед подтверждением.',
+            )
+          : null,
       children: [
-        if (missing.isNotEmpty)
+        if (_equal && _houses.length < 2)
+          const Text(
+            'Недостаточно доступных домов. Отключите распределение или обновите список.',
+          ),
+        if (!_equal && _house != null)
+          TextButton(
+            onPressed: () => setState(() => _house = null),
+            child: const Text('Убрать дом'),
+          ),
+        if (_equal && missing.isNotEmpty)
           TextButton(
             onPressed: () => setState(
               () => _sharedHouses.removeWhere((id) => !_houses.containsKey(id)),
             ),
             child: const Text('Убрать недоступные дома'),
           ),
-        for (final home in _houses.entries)
-          CheckboxListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: Text(home.value),
-            subtitle: Text('№ ${home.key} в системе'),
-            value: _sharedHouses.contains(home.key),
-            onChanged: (v) => setState(() {
-              if (v == true) {
-                _sharedHouses.add(home.key);
-              } else {
-                _sharedHouses.remove(home.key);
-              }
-            }),
+        if (_houses.length > 50) ...[
+          TextFormField(
+            key: const ValueKey('house_search'),
+            initialValue: _houseSearch,
+            decoration: const InputDecoration(
+              labelText: 'Адрес или номер дома в системе',
+            ),
+            onChanged: (v) => setState(() => _filterHouses(v)),
           ),
+          if (_matches.isEmpty)
+            const Text('Дома не найдены')
+          else
+            SizedBox(
+              height: 280,
+              child: ListView.builder(
+                primary: false,
+                itemCount: _matches.length,
+                itemBuilder: (_, i) => home(_matches[i]),
+              ),
+            ),
+        ] else
+          for (final id in _houses.keys) home(id),
       ],
     );
   }
@@ -1278,6 +1419,12 @@ class _JournalFormState extends _EditState<_JournalEditor> {
   @override
   _Intent prepare() {
     if (!_allowed) throw const FormatException('Обновите данные');
+    if (_openingHouses != null || _houseError != null) {
+      throw const FormatException(_waitForHouses);
+    }
+    if (!_equal && _house != null && !_houses.containsKey(_house)) {
+      throw const FormatException('Проверьте выбор дома.');
+    }
     if (!_both && _split) {
       throw const FormatException('Отключите распределение между УК и РСО');
     }
