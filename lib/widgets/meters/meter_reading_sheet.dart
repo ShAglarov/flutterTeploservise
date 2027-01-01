@@ -247,7 +247,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
     } on MeterDeltaError catch (e) {
       return _TariffEval(
         parsed: parsed,
-        error: '$label: ${e.message}',
+        error: _tariffCount > 1 ? '$label: ${e.message}' : e.message,
         isDecreaseError: e.code == MeterDeltaErrorCode.decreased,
       );
     }
