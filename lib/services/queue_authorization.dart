@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
@@ -118,7 +119,24 @@ final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
   );
 });
 
+enum QueueAccessPhase { idle, checking, deferred }
+
+/// Показывает и автоматическую проверку. Открытие центра не инициирует
+/// запросов профиля, изменения допуска или повтора операций.
+final queueAccessPhaseProvider = StreamProvider.autoDispose<QueueAccessPhase>((ref) {
+  final access = ref.watch(queueAuthorizationProvider);
+  return Stream.multi((events) {
+    void publish() => events.add(access._phase.value);
+    access._phase.addListener(publish);
+    events.onCancel = () => access._phase.removeListener(publish);
+    publish();
+  });
+});
+
 class QueueAuthorization {
+  final _phase = ValueNotifier(QueueAccessPhase.idle);
+  int _checkSerial = 0;
+
   QueueAuthorization({
     required BackgroundProcessGate gate,
     required bool Function() isCurrent,
@@ -213,6 +231,9 @@ class QueueAuthorization {
     // Обе очереди ждут один и тот же допуск. Если зависла проверка
     // профиля, освобождаем и ожидающих whenIdle. Уже отправленные
     // изменения не прерываем и без нового допуска не повторяем.
+    final serial = ++_checkSerial;
+    _phase.value = QueueAccessPhase.checking;
+    var passed = false;
     final cancelled = Completer<bool>();
     void cancel() {
       if (!cancelled.isCompleted) cancelled.complete(false);
@@ -245,14 +266,19 @@ class QueueAuthorization {
           _gate.isGenerationCurrent(generation) &&
           _isCurrent() &&
           _verified()) {
-        if (recheck) return _granted == generation;
-        _granted = generation;
-        return true;
+        if (!recheck) _granted = generation;
+        passed = _granted == generation;
+        return passed;
       }
     } catch (error) {
       logDebug('Отправка отложена до проверки доступа: ${error.runtimeType}');
     } finally {
       unawaited(subscription.cancel());
+      if (serial == _checkSerial) {
+        _phase.value = passed || !_gate.isGenerationCurrent(generation)
+            ? QueueAccessPhase.idle
+            : QueueAccessPhase.deferred;
+      }
     }
     return false;
   }

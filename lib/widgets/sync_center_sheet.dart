@@ -207,7 +207,10 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
     final anySyncing = outboxSyncing || legacySyncing;
     final check = ref.watch(permissionCheckProvider);
     final access = ref.watch(queueAuthorizationProvider);
-    final accessFailed = check == PermissionCheck.failed ||
+    final phase = ref.watch(queueAccessPhaseProvider).asData?.value;
+    final checkingAccess = _checkingAccess || phase == QueueAccessPhase.checking;
+    final accessFailed = phase == QueueAccessPhase.deferred ||
+        check == PermissionCheck.failed ||
         (identical(_deferred, access) && !access.canSend);
     final cs = Theme.of(context).colorScheme;
 
@@ -253,7 +256,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                   Expanded(
                     child: FilledButton.icon(
                       key: const Key('sync_center_send_all_btn'),
-                      onPressed: (totalUnsynced == 0 || _sendingAll || _checkingAccess || anySyncing)
+                      onPressed: (totalUnsynced == 0 || _sendingAll || checkingAccess || anySyncing)
                           ? null
                           : _sendAll,
                       icon: (_sendingAll || anySyncing)
@@ -334,7 +337,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                           controller: scrollController,
                           padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
                           children: [
-                            if (!isOffline && (accessFailed || _checkingAccess))
+                            if (!isOffline && (accessFailed || checkingAccess))
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 10),
                                 child: IosGlassCard(
@@ -343,10 +346,10 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(_checkingAccess
+                                      Text(checkingAccess
                                           ? 'Проверяем профиль и права…'
                                           : 'Не удалось подтвердить профиль или права. Записи остались в очереди.'),
-                                      if (!_checkingAccess)
+                                      if (!checkingAccess)
                                         TextButton.icon(
                                           onPressed: _sendingAll || anySyncing ? null : _checkAccess,
                                           icon: const Icon(Icons.refresh_rounded, size: 18),

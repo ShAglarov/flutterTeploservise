@@ -81,6 +81,71 @@ void main() {
   );
 
   testWidgets(
+    'Автопроверка в центре объясняет задержку без повторной отправки',
+    (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final repo = SyncRepository(db);
+      final server = FakeAdapter();
+      final gate = BackgroundProcessGate(
+        initialMode: BackgroundProcessMode.active,
+      );
+      final checked = Completer<bool>();
+      var checks = 0;
+      final access = QueueAuthorization(
+        gate: gate,
+        isCurrent: () => true,
+        verified: () => checked.isCompleted,
+        refresh: () async {
+          checks++;
+          return checked.future;
+        },
+      );
+      await repo.saveIncidentOffline(
+        create: IncidentCreate(title: 'Ожидает проверки'),
+      );
+      final automatic = access.authorize(force: true);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            syncRepositoryProvider.overrideWithValue(repo),
+            dioProvider.overrideWithValue(fakeDio(server)),
+            queueAuthorizationProvider.overrideWithValue(access),
+            isOfflineProvider.overrideWithValue(false),
+            outboxActorScopeProvider.overrideWithValue(
+              const OutboxActorScope(organizationId: 10, userId: 7),
+            ),
+          ],
+          child: const MaterialApp(home: Scaffold(body: SyncCenterSheet())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final pending = find.text('Проверяем профиль и права…');
+      final send = find.byKey(const Key('sync_center_send_all_btn'));
+      expect(pending, findsOneWidget);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      await tester.pump(const Duration(seconds: 45));
+      expect(await automatic, isFalse);
+      await tester.pumpAndSettle();
+      expect(pending, findsNothing);
+      expect(find.textContaining('Не удалось подтвердить профиль или права'), findsOneWidget);
+      expect(checks, 1);
+      checked.complete(true);
+      expect(await access.authorize(force: true), isTrue);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      expect(find.text('Повторить проверку'), findsNothing);
+      expect(checks, 2);
+      expect(server.calls, isEmpty);
+      expect((await repo.getPendingChanges()).single.retryCount ?? 0, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+      gate.dispose();
+      await db.close();
+    },
+  );
+
+  testWidgets(
     'Центр объясняет остановку отправки и проверяет доступ без отправки записей',
     (tester) async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
