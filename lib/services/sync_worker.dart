@@ -563,12 +563,17 @@ class SyncWorker {
     }
     if (isPermanentError(e) || e is UnsupportedError || e is FormatException ||
         newRetryCount >= maxServerErrorRetries) {
-      await _repository.updatePendingStatus(change.id, 'failed',
-          retryCount: newRetryCount, lastError: humanizeError(e), attemptedAt: attemptAt);
       // Правка дома уже видна на карте. После окончательного отказа
       // возвращаем серверную карточку, сохраняя отклонённую правку в очереди.
       final rejectedHouse = change.entityType == 'saved_location' &&
           change.actionType == 'update' && const {400, 403, 422}.contains(status);
+      if (rejectedHouse && (change.entityId ?? 0) > 0) {
+        await _repository.rejectHouseEdit(change,
+            retryCount: newRetryCount, error: humanizeError(e), at: attemptAt);
+      } else {
+        await _repository.updatePendingStatus(change.id, 'failed',
+            retryCount: newRetryCount, lastError: humanizeError(e), attemptedAt: attemptAt);
+      }
       if (rejectedHouse || change.entityType == 'incident' ||
           change.entityType == 'account' && change.actionType == 'delete' ||
           SyncRepository.decodePayload(change).containsKey('_building_nodes')) {

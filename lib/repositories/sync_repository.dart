@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database.dart';
+import '../database/offline_identity.dart';
 import '../database/saved_location_mapping.dart';
 import '../models/incident_models.dart';
 import '../models/management_company_models.dart';
@@ -30,13 +31,22 @@ import '../services/offline_blob_store.dart';
 import '../services/offline_cache_store.dart';
 import '../services/tenant_service.dart';
 
+part 'house_recovery.dart';
 part 'management_company_queue.dart';
 part 'network_queue.dart';
 
 final syncRepositoryProvider = Provider<SyncRepository>((ref) {
   final db = ref.watch(databaseProvider);
+  final owner = ref.read(offlineIdentityProvider);
+  final session = TenantService.sessionGeneration;
   final repository = SyncRepository(
     db,
+    houseOwner: owner.folder,
+    canReadHouse: () => ref.mounted &&
+        session == TenantService.sessionGeneration &&
+        owner == ref.read(offlineIdentityProvider) &&
+        !const {PermissionCheck.checking, PermissionCheck.failed}.contains(ref.read(permissionCheckProvider)) &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead),
     canQueueHouseEdit: () => ref.mounted &&
         ref.read(permissionStateProvider).allowsAction(PermissionKey.savedLocationUpdate) &&
         ref.read(canEditOfflineProvider),
@@ -208,7 +218,9 @@ class SyncRepository {
   final bool _isRsoOnly;
 
   final bool Function()? canQueueHouseEdit;
-  SyncRepository(this._db, {bool? isRsoOnly, this.canQueueHouseEdit})
+  final bool Function()? canReadHouse;
+  final String? houseOwner;
+  SyncRepository(this._db, {bool? isRsoOnly, this.canQueueHouseEdit, this.canReadHouse, this.houseOwner})
       : _isRsoOnly = isRsoOnly ?? TenantService.currentOrganizationFunction.isRsoOnly;
 
   bool _retired = false;
@@ -305,7 +317,12 @@ class SyncRepository {
       }
     }
 
+    final house = requireServer && scope == 'saved_location';
     try {
+      // A newer HTTP write can commit during a delayed repair without
+      // advancing the directory cursor or issuing another detail request.
+      final previous = house ? await _houseRow(id) : null;
+      if (house) check();
       final result = await fetch();
       if (result.cached) {
         if (requireServer) throw StateError('Offline response is not an authoritative snapshot');
@@ -319,7 +336,11 @@ class SyncRepository {
           if (requireServer && await protectsMapPoint(scope, id)) {
             throw SnapshotSuperseded(scope);
           }
+          if (house && (await _houseRow(id) != previous || _olderHouse(previous, result.row))) {
+            throw SnapshotSuperseded(scope);
+          }
           await install(result.row);
+          if (house) await OfflineCacheStore(_db).deleteRecord(_houseReads, '$id');
           check();
         });
         if (!applied) throw SnapshotSuperseded(scope);
@@ -2465,16 +2486,19 @@ class SyncRepository {
     required String? baseVersion,
   }) => transaction(() async {
     _verifyHouseQueueAccess();
+    final before = local.id > 0 && !await protectsMapPoint('saved_location', local.id)
+        ? await _houseRow(local.id)
+        : null;
+    // Снимок из открытой формы может не содержать последних фотографий.
+    await _upsertLocationPage([local], replacePhotos: false);
+    final undo = await _undoForHouse(before);
     await enqueueChange(
       entityType: 'saved_location',
       entityId: local.id,
       actionType: 'update',
-      payload: payload,
+      payload: {...payload, _houseUndo: ?undo},
       baseVersion: baseVersion,
     );
-    // Фильтр входящих данных в upsertSavedLocations пропустил бы наш же дом.
-    // Снимок из открытой формы может не содержать последних фотографий.
-    await _upsertLocationPage([local], replacePhotos: false);
     _verifyHouseQueueAccess();
     invalidateSnapshot('saved_location');
   });
@@ -3247,6 +3271,9 @@ class SyncRepository {
         }
     }
     await deletePendingChange(current.id);
+    if (current.entityType == 'saved_location' && current.actionType == 'update' && id > 0) {
+      await _cancelHouseEdit(current);
+    }
     if (current.entityType == 'account' && current.actionType == 'update') {
       final store = OfflineCacheStore(_db);
       final local = await store.getRecord('account', '$id');

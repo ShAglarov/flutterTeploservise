@@ -702,6 +702,32 @@ class OfflineCacheService {
         saved['ids'] is! int) {
       return (current: false, saved: saved, manifest: null);
     }
+    // An unchanged manifest cannot repair an optimistic offline edit.
+    // Retry just the affected cards, even after the failed command was removed.
+    await _repository.retryHouseReads((id, current) async {
+      checkCurrent();
+      try {
+        await LocationService(_dio, _repository).getSavedLocation(
+          id,
+          requireServer: true,
+          isCurrent: () {
+            checkCurrent();
+            return current();
+          },
+        );
+      } on DioException catch (error) {
+        // A missing house is reconciled by the normal directory delta.
+        // Leave the point pending on a transient error or a revoked grant.
+        checkCurrent();
+        final status = error.response?.statusCode;
+        if (status == 401 || status == 403 || status == null) rethrow;
+        if (status != 404 && status != 410) {
+          // A single card must not prevent other directory changes from arriving.
+          logDebug('[OfflineCache] Повторная сверка дома отложена (HTTP $status)');
+        }
+      }
+    });
+    checkCurrent();
     final hasCursor = saved['supports_delta'] == true;
     for (var attempt = 0; ; attempt++) {
       late final _LocationManifest manifest;
