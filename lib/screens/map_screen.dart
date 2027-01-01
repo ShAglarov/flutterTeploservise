@@ -3576,7 +3576,18 @@ class MapScreenState extends ConsumerState<MapScreen>
 
     final offlineTiles = ref.watch(isOfflineProvider);
     ref.listen<bool>(isOfflineProvider, (wasOffline, offline) {
-      if (wasOffline == true && !offline &&
+      // Чтение неоткрытого меню само запускает GET. Восстанавливаем
+      // только уже запрошенное меню, пока раздел доступен сотруднику.
+      if (wasOffline != true || offline || !ref.exists(advanceMenuProvider)) {
+        return;
+      }
+      final snapshot = ref.read(permissionStateProvider);
+      if (!snapshot.isLoaded) return;
+      final rights = PermissionKey.effectiveAdvanceRights(
+        snapshot.permissions,
+        ref.read(currentOrganizationFunctionProvider).apiValue,
+      );
+      if (rights.isNotEmpty &&
           ref.read(advanceMenuProvider).asData?.value.isEmpty == true) {
         ref.invalidate(advanceMenuProvider);
       }
