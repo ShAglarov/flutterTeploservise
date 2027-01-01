@@ -10,6 +10,7 @@ import '../widgets/house_selection_dialog.dart';
 import '../widgets/house_kind_filter.dart';
 import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
+import '../services/list_revalidation.dart';
 import '../services/offline_cache_interceptor.dart' show offlineBypassExtraKey;
 import '../services/permission_service.dart';
 import '../services/realtime_service.dart';
@@ -62,7 +63,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   bool _loadingSummary = true;
   bool _detecting = false;
   int? _assigningHouseId;
-  int _summaryRequest = 0;
+  ListRevalidation? _summaryRead;
   String? _error;
 
   Map<String, dynamic> _summary = {};
@@ -156,6 +157,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
   @override
   void dispose() {
+    _summaryRead?.cancel();
     _recovery?.cancel();
     _reconnect?.cancel();
     _searchDebounce?.cancel();
@@ -164,8 +166,13 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   }
 
   Future<void> _loadAll({bool silent = false, bool fresh = false}) async {
-    await _loadSummary(silent: silent, fresh: fresh);
-    bool canContinue() => mounted && (!fresh || (_canReadLists && !ref.read(isOfflineProvider)));
+    // HTTP can recover before WS. Retire the earlier read in the cache as
+    // well as in the widget, even when both were fresh, bypassing reads.
+    _summaryRead?.cancel();
+    final request = _summaryRead = ListRevalidation();
+    await _loadSummary(request, silent: silent, fresh: fresh);
+    bool canContinue() => mounted && !request.cancelled &&
+        (!fresh || (_canReadLists && !ref.read(isOfflineProvider)));
     if (!canContinue()) return;
     if (_activeTab == 'accounts' || _accountsLoaded) {
       await _loadAccounts(silent: silent, fresh: fresh);
@@ -176,8 +183,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
   }
 
-  Future<void> _loadSummary({bool silent = false, bool fresh = false}) async {
-    final request = ++_summaryRequest;
+  Future<void> _loadSummary(ListRevalidation request, {bool silent = false, bool fresh = false}) async {
     if (!silent) {
       setState(() {
         _loadingSummary = true;
@@ -186,7 +192,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
     try {
       final dio = ref.read(dioProvider);
-      Future<Response<dynamic>> read() => dio.get('/locations/off-balance/summary', options: _readOptions(fresh));
+      Future<Response<dynamic>> read() =>
+          dio.get('/locations/off-balance/summary', options: request.options(_readOptions(fresh)));
       // Claim the turn before Dio writes this response to the shared cache.
       final resp = silent ? await ref.read(requestPriorityProvider).runLive(read) : await read();
       if (fresh && !_canReadArchive) return;
@@ -196,7 +203,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-      if (!mounted || request != _summaryRequest) return;
+      if (!mounted || request.cancelled) return;
       setState(() {
         _summary = data;
         _houseSearch = HouseRowSearch(parsedHouses);
@@ -210,7 +217,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         _error = null;
       });
     } catch (e) {
-      if (!mounted || request != _summaryRequest) return;
+      if (!mounted || request.cancelled) return;
       setState(() {
         _loadingSummary = false;
         if (!silent || _houses.isEmpty) {
