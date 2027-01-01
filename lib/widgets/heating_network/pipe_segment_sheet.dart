@@ -1560,86 +1560,6 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                       const SizedBox(height: 8),
                     ],
 
-                    // ─── ТЕПЛОВАЯ НАГРУЗКА И ПРОПУСКНАЯ СПОСОБНОСТЬ (Гкал/ч) ───
-                    if (_heatLoadNotice != null)
-                      _retryButton('segment_load_retry', _heatLoadNotice!, _loadSegmentHeatLoad),
-                    if (_heatLoad != null) ...[
-                      Builder(
-                        builder: (_) {
-                          final hl = _heatLoad!;
-                          final accent = hl.isBottleneck
-                              ? HeatingNetworkPalette.ageDilapidated
-                              : HeatingNetworkPalette.steelPpuPe;
-                          return Container(
-                            key: const ValueKey('segment_heat_load_card'),
-                            margin: const EdgeInsets.only(bottom: 10),
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: accent.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: accent.withValues(alpha: 0.45)),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Icon(Icons.whatshot_rounded, size: 16, color: accent),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        'Тепловая нагрузка участка: ${hl.totalLoadGcalH.toStringAsFixed(3)} Гкал/ч',
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: accent,
-                                        ),
-                                      ),
-                                    ),
-                                    if (hl.loadRatioPercent != null)
-                                      Text(
-                                        '${hl.loadRatioPercent!.toStringAsFixed(0)}%',
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: accent,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  'Отопление: ${hl.heatingLoadGcalH.toStringAsFixed(3)} • ГВС: ${hl.dhwLoadGcalH.toStringAsFixed(3)} Гкал/ч'
-                                  '${hl.maxCapacityGcalH != null ? ' • Макс. для Ду${hl.dnSupplyMm ?? '?'} (${hl.tempSchedule ?? '95/70'}): ${hl.maxCapacityGcalH!.toStringAsFixed(2)} Гкал/ч' : ''}'
-                                  ' • Домов ниже: ${hl.downstreamHousesCount}',
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                                if (hl.isBottleneck) ...[
-                                  const SizedBox(height: 4),
-                                  Container(
-                                    key: const ValueKey('segment_bottleneck_badge'),
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                    decoration: BoxDecoration(
-                                      color: accent.withValues(alpha: 0.18),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      'Гидравлическое узкое место: нагрузка превышает пропускную способность Ду${hl.dnSupplyMm ?? '?'}',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: accent,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-
                     // Инструменты геометрии существующего участка
                     if (widget.canWrite && !widget.isNewSegment) ...[
                       Wrap(
@@ -1800,6 +1720,88 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                       ),
                       ),
                       const SizedBox(height: 10),
+                    ],
+
+                    // Нагрузка приходит асинхронно. Карточка и кнопка повтора
+                    // не должны сдвигать инструменты и шаблоны под пальцем.
+                    // ─── ТЕПЛОВАЯ НАГРУЗКА И ПРОПУСКНАЯ СПОСОБНОСТЬ (Гкал/ч) ───
+                    if (_heatLoadNotice != null)
+                      _retryButton('segment_load_retry', _heatLoadNotice!, _loadSegmentHeatLoad),
+                    if (_heatLoad != null) ...[
+                      Builder(
+                        builder: (_) {
+                          final hl = _heatLoad!;
+                          final accent = hl.isBottleneck
+                              ? HeatingNetworkPalette.ageDilapidated
+                              : HeatingNetworkPalette.steelPpuPe;
+                          return Container(
+                            key: const ValueKey('segment_heat_load_card'),
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: accent.withValues(alpha: 0.45)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(Icons.whatshot_rounded, size: 16, color: accent),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        'Тепловая нагрузка участка: ${hl.totalLoadGcalH.toStringAsFixed(3)} Гкал/ч',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: accent,
+                                        ),
+                                      ),
+                                    ),
+                                    if (hl.loadRatioPercent != null)
+                                      Text(
+                                        '${hl.loadRatioPercent!.toStringAsFixed(0)}%',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: accent,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'Отопление: ${hl.heatingLoadGcalH.toStringAsFixed(3)} • ГВС: ${hl.dhwLoadGcalH.toStringAsFixed(3)} Гкал/ч'
+                                  '${hl.maxCapacityGcalH != null ? ' • Макс. для Ду${hl.dnSupplyMm ?? '?'} (${hl.tempSchedule ?? '95/70'}): ${hl.maxCapacityGcalH!.toStringAsFixed(2)} Гкал/ч' : ''}'
+                                  ' • Домов ниже: ${hl.downstreamHousesCount}',
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                                if (hl.isBottleneck) ...[
+                                  const SizedBox(height: 4),
+                                  Container(
+                                    key: const ValueKey('segment_bottleneck_badge'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: accent.withValues(alpha: 0.18),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      'Гидравлическое узкое место: нагрузка превышает пропускную способность Ду${hl.dnSupplyMm ?? '?'}',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: accent,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                     ],
 
                     // Название участка
