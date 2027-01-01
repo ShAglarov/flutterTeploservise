@@ -1183,6 +1183,50 @@ void main() {
     expect(api.writes, isEmpty);
   });
 
+  for (final source in ['сервер', 'снимок', 'офлайн']) {
+    testWidgets(
+      'Потерянный ответ открытия · ключ для следующей смены · $source',
+      (t) async {
+        final api = _Api(shift: null)..loseReply = true;
+        final sync = bind(api);
+        await _show(t, api);
+        await _tap(t, 'Касса № 2');
+        await _tap(t, 'Открыть смену');
+        await _tap(t, 'Подтвердить');
+        final first = api.writes.single.$2['request_id'];
+        expect(first, isNotEmpty);
+
+        // Ответ на POST утерян. Смена открыта, затем на другой
+        // сессии того же кассира её успели закрыть.
+        if (source == 'снимок') sync.snapshotTime = DateTime(2026, 4, 4);
+        if (source == 'офлайн') sync.disconnect();
+        sync.changed();
+        await t.pumpAndSettle();
+        expect(find.text('Ваша смена'), findsOneWidget);
+        api.shift = {
+          ..._openShift,
+          'status': 'closed',
+          'counted_cents': 350000,
+          'difference_cents': 0,
+          'can_close': false,
+        };
+        sync.snapshotTime = null;
+        sync.reconnect();
+        await t.pumpAndSettle();
+        expect(find.text('Ваша смена'), findsNothing);
+        expect(api.writes, hasLength(1));
+
+        api.loseReply = false;
+        await _tap(t, 'Открыть смену');
+        await _tap(t, 'Подтвердить');
+        expect(api.writes, hasLength(2));
+        final next = api.writes.last.$2['request_id'];
+        expect(next, isNotEmpty);
+        expect(next, source == 'сервер' ? isNot(first) : equals(first));
+      },
+    );
+  }
+
   testWidgets('Список смен не повторяет отказ в доступе', (tester) async {
     final api = _Api();
     final sync = bind(api);

@@ -1,13 +1,17 @@
 part of 'screens.dart';
 
-Map<int, String> _yearAccounts(List<_Row> accounts, List<_Row> all) =>
-    <int, String>{
-      for (final a in accounts)
-        if (a['id'] is int && a['name'] is String) a['id']: a['name'],
-      for (final shift in all)
+Map<int, String> _yearAccounts(_Row data) {
+  final annual = data['year_accounts'];
+  // Только старый API не возвращал отдельный список доступных касс.
+  return {
+    for (final item in _rows(annual ?? data['accounts']))
+      if (item['id'] is int && item['name'] is String) item['id']: item['name'],
+    if (annual == null)
+      for (final shift in _rows(data['shifts']))
         if (shift['account_id'] is int && shift['name'] is String)
           shift['account_id']: shift['name'],
-    };
+  };
+}
 
 class CashYearScreen extends ConsumerWidget {
   const CashYearScreen({super.key});
@@ -23,16 +27,15 @@ class CashYearScreen extends ConsumerWidget {
         ].any(rights.hasPermission)) {
       return _unavailable();
     }
-    return _CashYear(api, const {}, key: ObjectKey(api));
+    return _CashYear(api, key: ObjectKey(api));
   }
 }
 
 /// Annual turnover is a read-only view over the same continuous cash account.
 /// A null selection follows the organization's current year, even across midnight.
 class _CashYear extends StatefulWidget {
-  const _CashYear(this.api, this.accounts, {super.key});
+  const _CashYear(this.api, {super.key});
   final FinanceApi api;
-  final Map<int, String> accounts;
   @override
   State<_CashYear> createState() => _CashYearState();
 }
@@ -41,13 +44,15 @@ class _CashYearState extends State<_CashYear> {
   int? account;
   int? selected;
 
-  Future<Map<int, String>> _directory() async {
-    final data = await widget.api.getFresh(_shiftPath) as _Row;
-    return _yearAccounts(
-      _rows(data['year_accounts'] ?? data['accounts']),
-      _rows(data['shifts']),
-    );
-  }
+  // Запоминаем только показанную кассу. Порядок справочника может
+  // измениться, а ответ запроса, начатого до обрыва, может опоздать.
+  int? displayed;
+  int lookup = 0;
+
+  void choose(int id) => setState(() {
+    account = id;
+    selected = null;
+  });
 
   @override
   Widget build(BuildContext context) => _Page(
@@ -55,19 +60,28 @@ class _CashYearState extends State<_CashYear> {
     api: widget.api,
     title: 'Касса за год',
     load: () async {
-      final accounts = widget.accounts.isNotEmpty
-          ? widget.accounts
-          : await _directory();
-      final chosen = account ?? accounts.keys.firstOrNull;
-      if (chosen == null) return null;
+      final current = ++lookup;
+      final requested = account ?? displayed;
+      final year = selected;
+      final directory = await widget.api.getFresh(_shiftPath) as _Row;
+      // После восстановления связи уже мог прийти новый список назначений.
+      if (!mounted ||
+          current != lookup ||
+          financeSyncFor(widget.api)?.denied == true) {
+        return null;
+      }
+      final accounts = _yearAccounts(directory);
+      if (accounts.isEmpty) return null;
+      final chosen = requested ?? accounts.keys.first;
+      if (!accounts.containsKey(chosen)) return (available: accounts);
       final result =
           await widget.api.getFresh(
                 '/receipts/cash-year',
-                query: {'account_id': chosen, 'year': ?selected},
+                query: {'account_id': chosen, 'year': ?year},
               )
               as _Row;
       if (result['account_id'] != chosen ||
-          selected != null && result['year'] != selected) {
+          year != null && result['year'] != year) {
         throw StateError('Касса или период изменились');
       }
       return <String, dynamic>{...result, 'directory': accounts};
@@ -84,7 +98,26 @@ class _CashYearState extends State<_CashYear> {
           ],
         );
       }
+      if (value case (available: Map<int, String> choices)) {
+        return ListView(
+          padding: const EdgeInsets.all(14),
+          children: [
+            FinanceSyncBar(api: widget.api),
+            const ReceiptHint(
+              'Выбранная касса больше недоступна. Выберите другую кассу для отчёта.',
+              icon: Icons.point_of_sale_outlined,
+            ),
+            for (final entry in choices.entries)
+              ListTile(
+                title: Text(entry.value),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => choose(entry.key),
+              ),
+          ],
+        );
+      }
       final row = value as _Row;
+      displayed = row['account_id'] as int;
       final accounts = row['directory'] as Map<int, String>;
       final int year = row['year'];
       final int current = row['current_year'];
@@ -108,10 +141,7 @@ class _CashYearState extends State<_CashYear> {
               ],
               onChanged: (next) {
                 if (next != null && next != row['account_id']) {
-                  setState(() {
-                    account = next;
-                    selected = null;
-                  });
+                  choose(next);
                 }
               },
             )

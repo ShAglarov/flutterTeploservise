@@ -203,35 +203,42 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
     final pending = cashier ? _pendingHere(ref) : 0;
     final api = widget.api;
     final owner = ref.watch(_shiftOwnerProvider);
+    Future<_Row> read({bool verify = false}) async {
+      final pendingKeys = Map.of(requests);
+      final directory = await _loadShift(ref, api, _shiftPath, verify: verify);
+      final sync = financeSyncFor(api);
+      // После потери ответа открытие может подтвердить и обычное
+      // обновление с сервера. Снимок и более ранний запрос не подходят.
+      if (pendingKeys.isNotEmpty &&
+          mounted &&
+          identical(ref.read(financeApiProvider), api) &&
+          sync?.denied != true &&
+          !financeIsOffline(api) &&
+          sync?.snapshotFor(const [_shiftPath]) == null) {
+        for (final shift in _rows(directory['shifts'])) {
+          final id = shift['account_id'];
+          if (shift['status'] == 'open' &&
+              shift['can_close'] == true &&
+              pendingKeys[id] == requests[id]) {
+            requests.remove(id);
+          }
+        }
+      }
+      return directory;
+    }
+
     return _Page(
       api: api,
       title: 'Кассовые смены',
       readKeys: const [_shiftPath],
-      load: () => _readShifts(ref, api, () => _loadShift(ref, api, _shiftPath)),
-      loadFresh: () async {
-        final directory = await _loadShift(ref, api, _shiftPath, verify: true);
-        // Первый POST мог сохраниться, даже если его ответ был потерян.
-        // Только сервер может подтвердить, что касса уже открыта.
-        if (mounted && !financeIsOffline(api)) {
-          for (final shift in _rows(directory['shifts'])) {
-            if (shift['status'] == 'open' && shift['can_close'] == true) {
-              requests.remove(shift['account_id']);
-            }
-          }
-        }
-        return directory;
-      },
+      load: () => _readShifts(ref, api, read),
+      loadFresh: () => read(verify: true),
       content: (data, reload) {
         final paused = data['enabled'] == false;
         final starting = data['cashier_started'] == false;
         final accounts = _rows(data['accounts']);
         final all = _rows(data['shifts']);
-        final yearAccounts = _yearAccounts(
-          data['year_accounts'] == null
-              ? accounts
-              : _rows(data['year_accounts']),
-          all,
-        );
+        final yearAccounts = _yearAccounts(data);
         final active = all.where((s) => s['status'] == 'open');
         final own = active.where((s) => s['can_close'] == true).firstOrNull;
         final featured =
@@ -422,7 +429,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                   if (yearAccounts.isNotEmpty)
                     OutlinedButton.icon(
                       icon: const Icon(Icons.calendar_today_outlined),
-                      onPressed: () => visit(_CashYear(api, yearAccounts)),
+                      onPressed: () => visit(_CashYear(api)),
                       label: const Text('Касса за год'),
                     ),
                   _heading(context, 'История смен'),
