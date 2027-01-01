@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../cash_read_recovery.dart';
 import '../finance_api.dart' show formatMoney, parseMoney;
 import '../finance_sync.dart';
 import 'api.dart';
@@ -48,6 +49,7 @@ class _DeskState extends State<_Desk>
     with
         WidgetsBindingObserver,
         FinanceLiveState<_Desk>,
+        CashReadRecovery<_Desk>,
         AdvanceDeskUpdates<_Desk> {
   late Future<_Row> _data = _load();
   AdvanceScope get scope => widget.scope;
@@ -77,7 +79,7 @@ class _DeskState extends State<_Desk>
   }
 
   @override
-  Future<void> readDesk() async {
+  Future<void> readDesk(bool recovered) async {
     if (_sending || _dialog != null) return;
     final pending = _load();
     setState(() {

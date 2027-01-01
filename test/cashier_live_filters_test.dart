@@ -16,6 +16,7 @@ import 'package:teploservice_flutter/screens/reports/payments_register_screen.da
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'finance_journal_sync_support.dart';
 import 'support/action_rights.dart';
@@ -24,7 +25,14 @@ const _pd = '/payment-documents/';
 const _register = '${_pd}reports/payments-register';
 const _choices = '${_pd}cashier-filters';
 
+class _Socket extends Fake implements RealtimeService {
+  final reconnect = StreamController<void>.broadcast();
+  @override
+  Stream<void> get onReconnect => reconnect.stream;
+}
+
 void main() {
+  late _Socket socket;
   final chip = find.byKey(const Key('cashier_filter'));
   late JournalTestSync sync;
   late RealtimeEventBus bus;
@@ -98,6 +106,8 @@ void main() {
     requests = [];
     blocked = null;
     delayed = null;
+    socket = _Socket();
+    addTearDown(socket.reconnect.close);
     sync = JournalTestSync();
     addTearDown(sync.dispose);
     bus = RealtimeEventBus();
@@ -151,6 +161,7 @@ void main() {
     await t.pumpWidget(
       ProviderScope(
         overrides: [
+          realtimeServiceProvider.overrideWithValue(socket),
           dioProvider.overrideWithValue(dio),
           permissionStateProvider.overrideWith(() => rights),
           financeApiProvider.overrideWithValue(api),
@@ -199,6 +210,66 @@ void main() {
       'action_type': 'reload',
     }),
   );
+
+  testWidgets(
+    'Реестр · ревизия, WS и восстановление сети дают одно обновление',
+    (t) async {
+      await start(t, const PaymentsRegisterScreen());
+      await select(t);
+      final before = reads(_register);
+      assigned = true;
+      socket.reconnect.add(null);
+      sync.changed();
+      receiptEvent();
+      await tick(t);
+      expect(reads(_register), before + 1);
+      expect(find.textContaining('74.81', findRichText: true), findsWidgets);
+      socket.reconnect.add(null);
+      await t.pump();
+      rights.change({});
+      await tick(t);
+      expect(reads(_register), before + 1);
+      expect(find.textContaining('74.81', findRichText: true), findsNothing);
+      expect(find.textContaining('Север'), findsNothing);
+    },
+  );
+
+  for (final busy in [false, true]) {
+    testWidgets(
+      'Реестр · после реконнекта без событий обновляет пару касса/кассир, занятость $busy',
+      (t) async {
+        await start(t, const PaymentsRegisterScreen());
+        await select(t);
+        if (busy) {
+          blocked = Completer<void>();
+          delayed = _register;
+          receiptEvent();
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 300));
+          expect(delayed, isNull);
+        }
+        final before = reads(_register);
+        assigned = true;
+        socket.reconnect.add(null);
+        socket.reconnect.add(null);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 200));
+        await t.pump();
+        expect(reads(_register), before + 1);
+        expect(find.textContaining('74.81', findRichText: true), findsWidgets);
+        final q = requests
+            .lastWhere((r) => r.path == _register)
+            .queryParameters;
+        expect(q['cashier_id'], 8);
+        expect(q['cash_account_id'], 11);
+        blocked?.complete();
+        await tick(t);
+        expect(reads(_register), before + 1);
+        expect(find.textContaining('30.30', findRichText: true), findsNothing);
+        expect(find.textContaining('74.81', findRichText: true), findsWidgets);
+      },
+    );
+  }
 
   testWidgets(
     'ПД поясняют неподтверждённый фильтр, ручной повтор сохраняет оба условия',

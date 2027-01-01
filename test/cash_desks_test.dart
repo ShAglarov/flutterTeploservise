@@ -179,6 +179,32 @@ Future<void> tap(WidgetTester t, String label) async {
 }
 
 void main() {
+  testWidgets('Кассы и кассиры · восстановление сети обходит старый ответ', (
+    t,
+  ) async {
+    final api = await _mount(t, manage: false);
+    final old = api.paused = Completer<void>();
+    api.sync.changed();
+    await t.pump();
+    expect(api.gets, hasLength(2));
+    api.sync.update(offline: true);
+    await t.pump();
+    api.income = 24101;
+    api.reversed = 100;
+    api.sync.update(offline: false);
+    api.sync.changed();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 200));
+    expect(find.text(formatMoney(24006)), findsOneWidget);
+    old.complete();
+    await t.pumpAndSettle();
+    expect(api.gets, hasLength(3));
+    expect(find.text(formatMoney(24006)), findsOneWidget);
+    expect(find.text(formatMoney(24001)), findsOneWidget);
+    expect(find.text(formatMoney(29102)), findsOneWidget);
+    expect(api.puts, isEmpty);
+  });
+
   testWidgets('Отмена и восстановление чека не создают выдачу и новый приход', (
     t,
   ) async {

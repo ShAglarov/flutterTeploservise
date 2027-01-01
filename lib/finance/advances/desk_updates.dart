@@ -2,13 +2,18 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../cash_read_recovery.dart';
 import '../finance_api.dart';
 import '../finance_sync.dart';
 
 /// Shares the authenticated finance cursor, but desk reads always go through
 /// AdvanceApi. Advance-only and RSO sessions have no general ledger cursor.
 mixin AdvanceDeskUpdates<T extends StatefulWidget>
-    on State<T>, WidgetsBindingObserver, FinanceLiveState<T> {
+    on
+        State<T>,
+        WidgetsBindingObserver,
+        FinanceLiveState<T>,
+        CashReadRecovery<T> {
   FinanceApi? _source;
   Timer? _timer;
   bool _onScreen = false;
@@ -16,7 +21,10 @@ mixin AdvanceDeskUpdates<T extends StatefulWidget>
   bool _queued = false;
   bool _reading = false;
 
-  Future<void> readDesk();
+  bool _recovered = false;
+  int _readId = 0;
+
+  Future<void> readDesk(bool recovered);
 
   void watchDesk(FinanceApi? source) {
     if (source == null) return;
@@ -28,7 +36,10 @@ mixin AdvanceDeskUpdates<T extends StatefulWidget>
     }
     _source = source;
     source.startFinanceSync();
-    watchFinance(source, _changed);
+    watchCashReads(source, (recovered) {
+      _recovered |= recovered;
+      unawaited(_changed());
+    });
     final visible =
         ModalRoute.isCurrentOf(context) != false &&
         TickerMode.valuesOf(context).enabled;
@@ -50,7 +61,7 @@ mixin AdvanceDeskUpdates<T extends StatefulWidget>
       _queued = true;
       return;
     }
-    if (_reading) return;
+    if (_reading && !_recovered) return;
     final sync = financeSyncFor(_source!);
     // Recheck older servers that miss changes to an assigned cash desk.
     _timer = Timer(
@@ -64,17 +75,22 @@ mixin AdvanceDeskUpdates<T extends StatefulWidget>
   Future<void> _changed() async {
     if (!mounted) return;
     _timer?.cancel();
-    if (!_onScreen || !_resumed || _reading) {
+    if (!_onScreen || !_resumed || (_reading && !_recovered)) {
       _queued = true;
       return;
     }
     _reading = true;
     _queued = false;
+    final id = ++_readId;
+    final recovered = _recovered;
+    _recovered = false;
     try {
-      await readDesk();
+      await readDesk(recovered);
     } finally {
-      _reading = false;
-      if (mounted) _schedule();
+      if (id == _readId) {
+        _reading = false;
+        if (mounted) _schedule();
+      }
     }
   }
 

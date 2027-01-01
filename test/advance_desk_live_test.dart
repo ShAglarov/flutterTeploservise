@@ -12,6 +12,7 @@ import 'finance_journal_sync_support.dart';
 class _Api extends AdvanceApi {
   _Api(FinanceApi events) : super(Dio(), deskUpdates: events);
   int reads = 0, cents = 0;
+  final orders = <Map<String, dynamic>>[];
   bool open = false, reject = false;
   Completer<void>? barrier;
   final days = <int>[];
@@ -22,7 +23,7 @@ class _Api extends AdvanceApi {
       days.add(query!['account_id']);
       return {
         'title': 'Учебный журнал',
-        'orders': [],
+        'orders': [...orders],
         'day': '2027-01-01',
         'complete': true,
       };
@@ -114,6 +115,58 @@ class _Fixture {
 }
 
 void main() {
+  for (final access in [false, true]) {
+    testWidgets(
+      'Подотчёт · после восстановления сети обновляет открытую кассу без таймаута, доступ $access',
+      (t) async {
+        final f = _Fixture();
+        await f.start(t, access: access);
+        if (!access) await f.choose(t);
+        final before = f.api.reads;
+        final blocked = f.api.barrier = Completer<void>();
+        f.sync.changed();
+        await t.pump();
+        expect(f.api.reads, before + 1);
+        f.sync.update(offline: true);
+        await t.pump();
+        f.api.orders.addAll([
+          {
+            'series': 'ПКО',
+            'number': '2',
+            'amount_cents': 8001,
+            'status': 'executed',
+          },
+          {
+            'series': 'РКО',
+            'number': '3',
+            'amount_cents': 809,
+            'status': 'executed',
+          },
+        ]);
+        f.api.cents = 7192;
+        f.sync.update(offline: false);
+        f.sync.changed();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 200));
+        expect(f.api.reads, before + 2);
+        await t.pump();
+        expect(find.textContaining(formatMoney(7192)), findsOneWidget);
+        blocked.complete();
+        await t.pumpAndSettle();
+        expect(f.api.reads, before + 2);
+        expect(find.textContaining(formatMoney(7192)), findsOneWidget);
+        if (!access) {
+          expect(f.api.days, [4, 5, 5]);
+          expect(find.textContaining('ПКО № 2 · Исполнен'), findsOneWidget);
+          expect(find.textContaining('РКО № 3 · Исполнен'), findsOneWidget);
+          expect(find.text(formatMoney(8001)), findsOneWidget);
+          expect(find.text(formatMoney(809)), findsOneWidget);
+        }
+        await t.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   testWidgets(
     'Смена и приход коллеги обновляют экран подотчёта и сохраняют вторую кассу',
     (t) async {

@@ -16,6 +16,7 @@ import '../../models/permission_key.dart';
 import '../../finance/route_arguments.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../utils/server_recovery.dart';
 import '../../widgets/ios_ui.dart';
 import '../cashier_detail/cashier_detail_screen.dart';
 import 'cashier_filters.dart';
@@ -67,7 +68,10 @@ enum _TimeFilterMode { month, range }
 enum _DateBasis { paymentDate, billingPeriod }
 
 class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
-    with RealtimeScreenMixin<PaymentsRegisterScreen>, CashierDeskUpdates<PaymentsRegisterScreen> {
+    with
+        RealtimeScreenMixin<PaymentsRegisterScreen>,
+        ServerRecovery<PaymentsRegisterScreen>,
+        CashierDeskUpdates<PaymentsRegisterScreen> {
   final _session = TenantService.sessionGeneration;
   bool _readRevoked = false;
   static const int _pageSize = 200;
@@ -183,6 +187,10 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     });
     _loadPayments();
 
+    subscribeRecovery(
+      canRead: (rights) => rights.hasReportAccess,
+      refresh: _refreshAfterReconnect,
+    );
     subscribeRealtime(
       const {
         'cashier_operation',
@@ -299,8 +307,19 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
   bool get _readerActive => mounted && !_readRevoked && _session == TenantService.sessionGeneration;
 
+  // GET до обрыва может ждать таймаута. Новый номер запроса сразу
+  // исключает его ответ, сохраняя фильтры и глубину прокрутки.
+  void _refreshAfterReconnect() {
+    if (!_readerActive || _searchDebounce?.isActive == true) return;
+    unawaited(_loadPayments(silent: !_isLoading && _error == null));
+  }
+
   void _refreshPayments() {
     if (!_readerActive) return;
+    if (takePendingRecovery()) {
+      _refreshAfterReconnect();
+      return;
+    }
     if (_isLoading || _isLoadingMore || _refreshing) {
       _pendingRefresh = true;
       return;

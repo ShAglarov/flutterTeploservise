@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
+import '../cash_read_recovery.dart';
 import '../finance_api.dart' show formatMoney, parseMoney;
 import '../receipts/receipt_ui.dart';
 import '../finance_sync.dart';

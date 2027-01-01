@@ -17,6 +17,7 @@ import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
 import '../../widgets/private_document_viewer.dart';
 import '../advances/assist_links.dart';
+import '../cash_read_recovery.dart';
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';
@@ -190,7 +191,8 @@ class _Page extends StatefulWidget {
   State<_Page> createState() => _PageState();
 }
 
-class _PageState extends State<_Page> with FinanceLiveState<_Page> {
+class _PageState extends State<_Page>
+    with FinanceLiveState<_Page>, CashReadRecovery<_Page> {
   dynamic data;
   bool loaded = false;
   bool changed = false;
@@ -200,6 +202,8 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
   bool hidden = false;
   bool deferred = false;
   bool requireFresh = false;
+  bool recovered = false;
+  int readId = 0;
   int loads = 0;
   int loadsWhenHidden = 0;
 
@@ -216,14 +220,15 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
     }
     deferred = false;
     loads++;
-    if (running != null) {
+    if (running != null && !recovered) {
       again = true;
       return;
     }
-    running = _refresh();
+    recovered = false;
+    running = _refresh(++readId);
   }
 
-  Future<void> _refresh() async {
+  Future<void> _refresh(int id) async {
     do {
       again = false;
       try {
@@ -235,7 +240,7 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
           fresh ? widget.loadFresh!() : widget.load(),
           if (check) widget.api.getFresh('$_paymentPath/${row['id']}'),
         ]);
-        if (!mounted) return;
+        if (!mounted || id != readId) return;
         if (check) {
           final current = results.last as _Row;
           changed = _paymentChanged(row, current);
@@ -244,7 +249,7 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
         loaded = true;
         error = null;
       } catch (e) {
-        if (!mounted) return;
+        if (!mounted || id != readId) return;
         error = e;
       }
     } while (again);
@@ -252,7 +257,8 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _live() async {
+  void _live(bool reconnected) {
+    recovered |= reconnected;
     // Фоновый список догоняет изменения после возврата, без повторного
     // чтения той же оплаты под формой или в открытом диалоге.
     if (hidden) {
@@ -260,7 +266,6 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
       return;
     }
     reload();
-    await running;
   }
 
   @override
@@ -284,18 +289,23 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
             (widget.editPayment != null || widget.loadFresh != null))) {
       reload(verify: true);
     }
+    final id = readId;
     if (running != null) {
       await running;
       // Обновлённый список мог убрать действие (например, кассу уже открыли).
       if (mounted) await WidgetsBinding.instance.endOfFrame;
     }
-    return mounted && !changed && error == null;
+    return mounted &&
+        id == readId &&
+        !changed &&
+        error == null &&
+        financeSyncFor(widget.api)?.denied != true;
   }
 
   @override
   Widget build(BuildContext context) {
     final api = widget.api;
-    watchFinance(api, _live);
+    watchCashReads(api, _live);
     Widget content;
     if (error != null) {
       content = ListView(
