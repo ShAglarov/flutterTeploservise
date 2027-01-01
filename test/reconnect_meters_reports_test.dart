@@ -9,6 +9,7 @@ import 'package:teploservice_flutter/screens/meters/meter_detail_screen.dart';
 import 'package:teploservice_flutter/screens/meters/meters_screen.dart';
 import 'package:teploservice_flutter/screens/reports_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
@@ -47,6 +48,7 @@ class _Fixture {
     PermissionKey.savedLocationRead,
   });
   late final ProviderContainer scope;
+  Object Function()? registry;
   String label = 'Учебный-11';
   String stamp = '2027-01-01T10:00:00.123456Z';
 
@@ -91,10 +93,11 @@ class _Fixture {
     );
     get(
       '/meters/',
-      () => {
-        'items': [meter],
-        'total': 1,
-      },
+      registry ??
+          () => {
+            'items': [meter],
+            'total': 1,
+          },
     );
     get('/meters/stats', () => {'total': 1, 'ipu_active': 1});
     get('/meters/11', () => meter);
@@ -499,5 +502,80 @@ void main() {
         expect(find.textContaining(f.label), findsNothing);
       }
     });
+  }
+  for (final create in [true, false]) {
+    for (final search in [false, true]) {
+      final action = create ? 'create' : 'update';
+      testWidgets('ИПУ. Адрес дома после WS $action, поиск по ЛС $search', (
+        t,
+      ) async {
+        const account = '65095001';
+        const address = 'Учебная улица, дом 8';
+        final f = _Fixture();
+        final row = {
+          ...f.meter,
+          'id': 12,
+          'serial_number': '65098',
+          'location_id': 227398,
+          'resources': [
+            {'id': 22, 'resource': 'hot_water', 'is_primary': true},
+          ],
+          'accounts': [
+            {'account_id': 42, 'account_number': account, 'is_primary': true},
+          ],
+        };
+        var changed = false;
+        f.registry = () {
+          final items = [
+            if (!create || changed)
+              {...row, 'location_name': changed ? address : 'Старый адрес'},
+          ];
+          return {'items': items, 'total': items.length};
+        };
+        await f.start(t, const MetersScreen());
+        if (search) {
+          await t.enterText(find.byType(EditableText).first, account);
+          await t.pump(const Duration(milliseconds: 350));
+          await t.pumpAndSettle();
+        }
+        final card = find.byKey(const Key('meters_card_12'));
+        expect(card, create ? findsNothing : findsOneWidget);
+        final before = f.calls('/meters/');
+        changed = true;
+        // Без поиска сервер прислал ресурсы и номер ЛС, но не имя дома.
+        // С поиском даже полная строка не воспроизводит фильтр сервера по ЛС.
+        f.scope
+            .read(realtimeEventBusProvider)
+            .publish(
+              RealtimeDomainEvent(
+                entityType: 'meter',
+                action: create ? RealtimeAction.create : RealtimeAction.update,
+                rawAction: action,
+                entityId: '12',
+                entityIdInt: 12,
+                entityData: {...row, if (search) 'location_name': address},
+                receivedAt: DateTime.now(),
+              ),
+            );
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 250));
+        await t.pumpAndSettle();
+        expect(card, findsOneWidget);
+        expect(
+          find.descendant(of: card, matching: find.textContaining(address)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.textContaining(account)),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Старый адрес'), findsNothing);
+        expect(f.calls('/meters/'), before + 1);
+        final query = f.api.requests
+            .lastWhere((r) => r.uri.path == '/api/v1/meters/')
+            .queryParameters;
+        expect(query['q'], search ? account : isNull);
+      });
+    }
   }
 }
