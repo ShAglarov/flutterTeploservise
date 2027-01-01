@@ -13,6 +13,7 @@ import '../models/equipment_models.dart';
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import 'avatar_cache_service.dart';
+import 'background_process_gate.dart';
 import 'base_api_service.dart';
 import 'comment_service.dart';
 import 'equipment_service.dart';
@@ -1159,15 +1160,25 @@ class DataSyncService {
 
   // Keep the commit together, including any accompanying action log. Only
   // online readers may start before Drift finishes removing stale responses.
-  bool _canStartBillingReads(Set<String> scopes) =>
-      !_unverifiedChange &&
-      scopes.any(const {'payment_document', 'account', 'cashier_operation', 'cashier_shift'}.contains) &&
-      !scopes.any(const {
-        'system', 'all', 'user_permission', 'user', 'user_location', 'organization', 'session_event',
-      }.contains) &&
-      // Background replay must not start a connectivity monitor to send a hint.
-      _ref.exists(isOfflineProvider) && !_ref.read(isOfflineProvider) &&
-      _ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
+  bool _canStartServerReads(Set<String> scopes) {
+    if (_unverifiedChange || scopes.any(const {
+      'system', 'all', 'user_permission', 'user', 'user_location', 'organization', 'session_event',
+    }.contains)) return false;
+    // The paged house list reads the authenticated server, never the map
+    // snapshot. An unrelated Drift writer must not hold its first GET.
+    final houses = scopes.contains('saved_location') &&
+        scopes.every(const {'saved_location', 'action_log'}.contains);
+    if (!houses && !scopes.any(const {
+      'payment_document', 'account', 'cashier_operation', 'cashier_shift',
+    }.contains)) return false;
+    // Background replay must not start a connectivity monitor to send a hint.
+    if (!_ref.exists(isOfflineProvider) || _ref.read(isOfflineProvider)) return false;
+    final rights = _ref.read(permissionStateProvider);
+    if (!houses) return rights.hasPermission(PermissionKey.accountRead);
+    // Match LocationService's server-only mode, including tenant switches.
+    return rights.hasPermission(PermissionKey.savedLocationRead) &&
+        _ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed;
+  }
 
   // A small live graph update must claim its turn before the first Drift
   // eviction, not after that eviction has queued behind a full account dump.
@@ -1217,7 +1228,7 @@ class DataSyncService {
     void notify() {
       if (valid()) events.values.forEach(bus.publishForRemoteReaders);
     }
-    final early = _canStartBillingReads(scopes);
+    final early = _canStartServerReads(scopes);
     if (reset) {
       await cache.invalidateAllHttp();
     } else {
@@ -1431,7 +1442,7 @@ class DataSyncService {
 
     final full = scopes.isEmpty || scopes.contains('all') || scopes.contains('system');
     final store = _ref.read(offlineCacheStoreProvider);
-    final early = onInvalidated != null && _canStartBillingReads(scopes);
+    final early = onInvalidated != null && _canStartServerReads(scopes);
     if (full) {
       await store.invalidateAllHttp();
     } else {
