@@ -143,6 +143,42 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   final tile = find.text('Расширенные сведения');
 
+  for (final selected in [
+    'Договор найма жилого помещения жилищного фонда социального использования',
+    'Договор найма жилого помещения государственного или муниципального жилищного фонда',
+  ]) {
+    testWidgets('Виден полный тип договора на телефоне · $selected', (t) async {
+      final api = PremisesApi('Жилое помещение');
+      await _show(t, api, _details);
+      t.view.physicalSize = const Size(390, 844);
+      t.platformDispatcher.textScaleFactorTestValue = 1.25;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await t.pumpAndSettle();
+      final add = find.text('Добавить основание');
+      await t.scrollUntilVisible(add, 240, scrollable: find.byType(Scrollable).first);
+      await tapPremises(t, add);
+      final menus = find.byType(DropdownButtonFormField<String>);
+      await tapPremises(t, menus.first);
+      const rental = 'Договор социального найма жилого помещения (ЛС ОГВ/ОМС или ЛС РЦ)';
+      await tapPremises(t, find.text(rental).last);
+      expect(menus, findsNWidgets(2));
+      await tapPremises(t, menus.last);
+      await tapPremises(t, find.text(selected).last);
+      for (final text in [rental, selected]) {
+        final field = find.text(text);
+        await t.ensureVisible(field);
+        await t.pumpAndSettle();
+        final paragraph = t.renderObject<RenderBox>(field);
+        final full = paragraph.getMaxIntrinsicHeight(paragraph.size.width);
+        expect(full, greaterThan(30));
+        expect(paragraph.size.height, greaterThanOrEqualTo(full - 1));
+      }
+      expect(t.takeException(), isNull);
+      await tapPremises(t, find.text('Отмена'));
+      expect(api.requests.where((r) => r.method != 'GET'), isEmpty);
+    });
+  }
+
   for (final type in premisesGroups.keys) {
     for (final gis in [false, true]) {
       final link = gis
