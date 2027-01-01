@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/building_year/screens.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/year_reports.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
 typedef _Map = Map<String, dynamic>;
@@ -97,6 +98,27 @@ class _Api extends FinanceApi {
   }
 }
 
+class _LargeDirectory extends _Api {
+  @override
+  Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
+    if (path != '/building-year/houses') return super.get(path, query: query);
+    calls.add(path);
+    return {
+      'year': 2027,
+      'houses': [
+        for (var i = 1; i <= 10638; i++)
+          {'id': i, 'name': 'Учебная аллея, д. $i', 'verified_kind': true},
+        {
+          'id': 10639,
+          'name': 'Сосновый проезд, д. 4',
+          'archived': true,
+          'years': [2025],
+        },
+      ],
+    };
+  }
+}
+
 Future<void> _open(
   WidgetTester tester,
   _Api api, {
@@ -145,6 +167,106 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets(
+    'Первая загрузка 10638 адресов не строит все пункты и поиск выбирает последний',
+    (t) async {
+      final api = _LargeDirectory();
+      await _open(t, api, width: 320, scale: 1.6, rights: ['finance.read']);
+      expect(t.takeException(), isNull);
+      for (final menu in t.widgetList<DropdownButton<int>>(
+        find.byType(DropdownButton<int>),
+      )) {
+        expect(menu.items!.length, lessThan(50));
+      }
+      await _tap(t, 'Выберите адрес');
+      final search = find.byKey(const ValueKey('year-find-house'));
+      expect(search, findsOneWidget);
+      await t.enterText(search, 'несуществующая 42');
+      await t.pumpAndSettle();
+      expect(find.text('Дома не найдены'), findsOneWidget);
+      expect(api.calls, ['/building-year/houses']);
+      await t.enterText(search, '  10638  АЛЛЕЯ ');
+      await t.pumpAndSettle();
+      await _tap(t, 'Учебная аллея, д. 10638');
+      expect(api.calls, ['/building-year/houses', '/building-year/10638/2026']);
+      expect(find.text('Сохранить версию'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Поиск дома не выбирает произвольный ID и сохраняет архивные годы',
+    (t) async {
+      final api = _LargeDirectory();
+      await _open(t, api);
+      await _tap(t, 'Выберите адрес');
+      await t.enterText(
+        find.byKey(const ValueKey('year-find-house')),
+        'проезд',
+      );
+      await t.pumpAndSettle();
+      await _tap(t, 'Архив · Сосновый проезд, д. 4');
+      expect(api.calls.last, '/building-year/10639/2025');
+      expect(find.textContaining('Дом в архиве'), findsOneWidget);
+      expect(find.text('Сохранить версию'), findsNothing);
+      await _tap(t, 'Архив · Сосновый проезд, д. 4');
+      await t.tap(find.byTooltip('Закрыть поиск дома'));
+      await t.pumpAndSettle();
+      expect(api.calls.length, 2);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Каталог годовых форм можно прокрутить до МКД на iOS', (t) async {
+    t.view.physicalSize = const Size(320, 620);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.iOS),
+          home: const YearReports(canManage: true, canExport: true),
+          routes: {
+            '/finance/building-year': (_) =>
+                const Scaffold(body: Text('Открыт отчёт МКД')),
+          },
+        ),
+      ),
+    );
+    final target = find.byKey(const ValueKey('year-building-year'));
+    await t.scrollUntilVisible(
+      target,
+      230,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await t.pumpAndSettle();
+    await t.tap(target);
+    await t.pumpAndSettle();
+    expect(find.text('Открыт отчёт МКД'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Смена адреса после поиска не затирает несохранённую сумму', (
+    t,
+  ) async {
+    final api = _LargeDirectory();
+    await _open(t, api);
+    await _tap(t, 'Выберите адрес');
+    await _tap(t, 'Учебная аллея, д. 1');
+    await _tap(t, '3. Управление домом');
+    await t.enterText(find.byType(TextFormField).first, '719,28');
+    await t.pumpAndSettle();
+    await _tap(t, 'Учебная аллея, д. 1');
+    final search = find.byKey(const ValueKey('year-find-house'));
+    await t.enterText(search, '10638');
+    await t.pumpAndSettle();
+    await _tap(t, 'Учебная аллея, д. 10638');
+    await _tap(t, 'Продолжить ввод');
+    expect(api.calls, ['/building-year/houses', '/building-year/1/2026']);
+    expect(find.text('719,28'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('Без чтения нет запросов даже у составителя', (tester) async {
     final api = _Api();
     await _open(tester, api, rights: ['finance.manage', 'finance.export']);

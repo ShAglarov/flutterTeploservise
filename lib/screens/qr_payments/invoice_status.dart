@@ -41,7 +41,7 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
   QrInvoice? _invoice;
   String? _error;
   Timer? _timer;
-  bool _busy = false;
+  Object? _request;
   bool _active = true;
   bool _notified = false;
 
@@ -60,7 +60,7 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
     _lifecycle = AppLifecycleListener(
       onHide: () {
         _active = false;
-        _timer?.cancel();
+        _pause();
       },
       onResume: () {
         _active = true;
@@ -77,14 +77,21 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    if (_busy || !_valid) return;
+  void _pause() {
     _timer?.cancel();
-    _busy = true;
+    // Старый GET может завершиться уже после возвращения сети. Новый опрос
+    // не ждёт его и не принимает прежний статус или ошибку за свежий ответ.
+    _request = null;
+  }
+
+  Future<void> _load() async {
+    if (_request != null || !_valid) return;
+    _timer?.cancel();
+    final request = _request = Object();
     final QrInvoice invoice;
     try {
       invoice = await _api.find(widget.reference);
-      if (!_valid) return;
+      if (_request != request || !_valid) return;
       if (invoice.accountId != widget.accountId ||
           invoice.account != widget.account ||
           invoice.documentId != widget.documentId ||
@@ -92,7 +99,7 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
         throw const FormatException();
       }
     } catch (e) {
-      if (!_valid) return;
+      if (_request != request || !_valid) return;
       if (isNetworkError(e) && !isQrBankDisconnected(e)) {
         setState(() => _error = 'Нет связи для проверки перевода');
         _timer = Timer(const Duration(seconds: 30), _load);
@@ -106,7 +113,7 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
       }
       return;
     } finally {
-      _busy = false;
+      if (_request == request) _request = null;
     }
     setState(() {
       _invoice = invoice;
@@ -130,7 +137,7 @@ class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
     final valid = ref.watch(qrPaymentsProvider) == _api && _api.canIssue;
     ref.listen(isOfflineProvider, (_, offline) {
       if (offline) {
-        _timer?.cancel();
+        _pause();
       } else {
         _load();
       }

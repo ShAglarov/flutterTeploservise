@@ -81,6 +81,7 @@ class _Cashier {
   late final repo = OfflineOutboxRepository(db);
   bool loseAnswer = false;
   String status = 'posted';
+  String? responseStatus;
   bool allowOffline = false;
   int loads = 0;
   bool active = true;
@@ -167,6 +168,7 @@ class _Cashier {
               'operation_id': 15,
               'payment_id': 101,
               'needs_review': !active,
+              'finance_status': ?responseStatus,
             };
           }
           handler.resolve(
@@ -252,6 +254,45 @@ Future<void> _pay(WidgetTester tester, String amount) async {
 }
 
 void main() {
+  for (final (mode, status, message) in [
+    (CashierPaySubMode.smart, 'cancelled', 'Оплата отменена'),
+    (CashierPaySubMode.manual, 'refunded', 'Деньги уже возвращены'),
+  ]) {
+    testWidgets('Ответ $status обновляет смену и исключает повтор из очереди', (
+      tester,
+    ) async {
+      final cashier = _Cashier()
+        ..allowOffline = true
+        ..responseStatus = status;
+      await cashier.open(tester, mode: mode);
+      await _pay(tester, '10,01');
+      expect(find.textContaining(message), findsOneWidget);
+      expect(find.textContaining('принята'), findsNothing);
+      expect(cashier.loads, 2);
+      final first = cashier.writes.single;
+      expect(first.data['offline_accepted_cents'], 1001);
+      expect(first.headers['Idempotency-Key'], first.data['client_tx_id']);
+      final sync = OutboxSyncService(
+        repository: cashier.repo,
+        dio: cashier.dio,
+        actorScope: () => _scope,
+        isServerUnreachable: () => false,
+      );
+      addTearDown(sync.dispose);
+      expect(await tester.runAsync(sync.syncNow), 0);
+      expect(cashier.writes, hasLength(1));
+      final unsynced = await tester.runAsync(
+        () => cashier.repo.getUnsyncedForOrganization(
+          7,
+          userId: 3,
+          cashierOnly: true,
+        ),
+      );
+      expect(unsynced, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'Имя кассира и аппарат до оплаты. Смена аппарата требует проверки, банк без кассира',
     (t) async {

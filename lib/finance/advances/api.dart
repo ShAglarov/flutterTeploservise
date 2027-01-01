@@ -106,6 +106,7 @@ final advanceApiProvider = Provider<AdvanceApi>((ref) {
   final dio = ref.watch(dioProvider);
   final api = AdvanceApi(
     dio,
+    deskUpdates: ref.watch(financeApiProvider),
     organizationId: org,
     userId: identity.user,
     receipts: org != null && identity.org == org && identity.user != null
@@ -128,6 +129,7 @@ class AdvanceApi {
   /// A dedicated instance keeps commands out of the deferred write queue.
   AdvanceApi(
     Dio dio, {
+    this.deskUpdates,
     FinanceVault? receipts,
     int? organizationId,
     int? userId,
@@ -137,6 +139,8 @@ class AdvanceApi {
        _receipts = receipts;
 
   static const _base = '/advances';
+  // Borrow the session cursor only. Never close it or queue desk commands.
+  final FinanceApi? deskUpdates;
   final FinanceApi _remote;
   final int? _org, _user;
   final FinanceVault? _receipts;

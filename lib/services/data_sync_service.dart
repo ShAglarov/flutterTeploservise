@@ -13,6 +13,7 @@ import '../models/equipment_models.dart';
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import 'avatar_cache_service.dart';
+import 'background_process_gate.dart';
 import 'base_api_service.dart';
 import 'comment_service.dart';
 import 'equipment_service.dart';
@@ -68,6 +69,8 @@ final dataSyncServiceProvider = Provider<DataSyncService>((ref) {
 class _SyncOrder {
   Future<void> _incidents = Future.value();
   Future<void> _other = Future.value();
+  int _pending = 0;
+  bool get idle => _pending == 0;
 
   static const _independent = {
     'account', 'account_phone', 'payment_document', 'xls_payment_detail',
@@ -83,8 +86,12 @@ class _SyncOrder {
         : independent
             ? _other
             : Future.wait([_incidents, _other]).then<void>((_) {});
+    _pending++;
     final result = previous.then((_) => body());
-    final done = result.then<void>((_) {}, onError: (Object _) {});
+    void release(Object? _) {
+      _pending--;
+    }
+    final done = result.then<void>(release, onError: release);
     if (!independent) _incidents = done;
     if (!incidentOnly) _other = done;
     return result;
@@ -350,17 +357,20 @@ class DataSyncService {
       _unverifiedChange = false;
     } else if (entityType == 'incident' &&
         event.action != RealtimeAction.delete &&
-        event.entityData?['gis_pretrial_refresh'] == true) {
-      // Общий WS-канал не содержит данных о долге. Читаем только эту карточку
-      // с правами подписчика, до начала транзакции Drift. Повтор не требует GET.
+        (event.entityData?['gis_pretrial_refresh'] == true || _isIncidentHistoryStub(event))) {
+      // A redacted GIS event or historical diff is not a current card. Read
+      // it with this session's permissions before opening a Drift transaction.
       final incidentId = int.tryParse(id ?? '');
       if (incidentId == null || incidentId <= 0) return false;
+      final suppliedId = event.entityData?['id'];
+      if (suppliedId != null && _parseInt(suppliedId) != incidentId) return false;
       if (durable && rowKey != null &&
           ((await _syncRepo.getSyncCursor(rowKey) ?? 0) >= actionId ||
               (await _syncRepo.getSyncCursor('realtime:scope:incident') ?? 0) >= actionId)) {
         return true;
       }
-      event = await _readGisIncidentAction(incidentId, actionData);
+      if (await _syncRepo.protectsMapPoint('incident', incidentId, deleting: true)) return true;
+      event = await _readIncidentAction(incidentId, actionData);
     }
 
     int? chatEpoch;
@@ -432,9 +442,10 @@ class DataSyncService {
         ensureChatCurrent();
         // A v2 echo can arrive after v3 deliberately left the local draft
         // untouched. It must not delete that draft or mark it installed.
-        if (scope == 'saved_location' || scope == 'boiler_house') {
+        if (scope == 'saved_location' || scope == 'boiler_house' || scope == 'incident') {
           final point = _parseInt(id);
-          if (point != null && await _syncRepo.protectsMapPoint(scope, point, deleting: actionType == 'delete')) {
+          if (point != null &&
+              await _syncRepo.protectsMapPoint(scope, point, deleting: actionType == 'delete')) {
             return false;
           }
         }
@@ -491,7 +502,19 @@ class DataSyncService {
     return true;
   }
 
-  Future<RealtimeDomainEvent> _readGisIncidentAction(
+  // Older /sync/incremental servers reconstructed deleted cards from
+  // ActionLog.changes. The status may be a stringified old/new delta.
+  // Limit this check to the legacy shapes. Full live events stay local.
+  static bool _isIncidentHistoryStub(RealtimeDomainEvent event) {
+    if (event.action != RealtimeAction.create && event.action != RealtimeAction.update) return false;
+    final data = event.entityData;
+    if (data == null || !data.containsKey('id')) return false;
+    const fields = {'id', 'title', 'boiler_house_id', 'status'};
+    return (data.length == 1 || data.containsKey('status') || data['title'] == null) &&
+        data.keys.every(fields.contains);
+  }
+
+  Future<RealtimeDomainEvent> _readIncidentAction(
     int id,
     Map<String, dynamic> action,
   ) async {
@@ -501,8 +524,12 @@ class DataSyncService {
         options: Options(extra: const {offlineNoStoreExtraKey: true}),
       );
       final data = response.data;
-      if (response.extra[offlineCacheExtraKey] == true || data == null || data['id'] != id) {
-        throw StateError('Не удалось обновить обращение ГИС ЖКХ');
+      if (response.extra[offlineCacheExtraKey] == true ||
+          response.statusCode != 200 ||
+          data == null ||
+          data['id'] != id ||
+          data.length == 1) {
+        throw StateError('Не удалось обновить инцидент');
       }
       return RealtimeDomainEvent.fromActionMap({
         ...action,
@@ -511,9 +538,11 @@ class DataSyncService {
       });
     } on DioException catch (e) {
       // Между рассылкой и чтением карточку могли удалить или закрыть доступ.
-      if (!_unavailable(e) || (await _syncRepo.pendingIds('incident')).contains(id)) rethrow;
+      if (!_unavailable(e)) rethrow;
+      // The write transaction checks again for local edits made during GET.
       return RealtimeDomainEvent.fromActionMap({
         ...action,
+        'entity_id': id,
         'action_type': 'delete',
         'entity_data': {'id': id},
       });
@@ -529,7 +558,7 @@ class DataSyncService {
   ) async {
     switch (entityType) {
       case 'incident':
-        await _handleIncident(actionType, entityIdRaw, entityData);
+        await _handleIncident(actionType, entityIdRaw ?? domainEvent.entityId, entityData);
         await _invalidateHttp('/incidents');
         break;
       case 'boiler_house':
@@ -1153,19 +1182,52 @@ class DataSyncService {
 
   // Keep the commit together, including any accompanying action log. Only
   // online readers may start before Drift finishes removing stale responses.
-  bool _canStartBillingReads(Set<String> scopes) =>
-      !_unverifiedChange &&
-      scopes.any(const {'payment_document', 'account', 'cashier_operation', 'cashier_shift'}.contains) &&
-      !scopes.any(const {
-        'system', 'all', 'user_permission', 'user', 'user_location', 'organization', 'session_event',
-      }.contains) &&
-      // Background replay must not start a connectivity monitor to send a hint.
-      _ref.exists(isOfflineProvider) && !_ref.read(isOfflineProvider) &&
-      _ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
+  bool _canStartServerReads(Set<String> scopes) {
+    if (_unverifiedChange || scopes.any(const {
+      'system', 'all', 'user_permission', 'user', 'user_location', 'organization', 'session_event',
+    }.contains)) {
+      return false;
+    }
+    // The paged house list reads the authenticated server, never the map
+    // snapshot. An unrelated Drift writer must not hold its first GET.
+    final houses = scopes.contains('saved_location') &&
+        scopes.every(const {'saved_location', 'action_log'}.contains);
+    if (!houses && !scopes.any(const {
+      'payment_document', 'account', 'cashier_operation', 'cashier_shift',
+    }.contains)) {
+      return false;
+    }
+    // Background replay must not start a connectivity monitor to send a hint.
+    if (!_ref.exists(isOfflineProvider) || _ref.read(isOfflineProvider)) return false;
+    final rights = _ref.read(permissionStateProvider);
+    if (!houses) return rights.hasPermission(PermissionKey.accountRead);
+    // Match LocationService's server-only mode, including tenant switches.
+    return rights.hasPermission(PermissionKey.savedLocationRead) &&
+        _ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed;
+  }
+
+  // A small live graph update must claim its turn before the first Drift
+  // eviction, not after that eviction has queued behind a full account dump.
+  // Mixed pages can themselves require a bootstrap; keep those independent.
+  bool _onlyNetwork(Set<String> scopes) =>
+      scopes.any(networkScopes.contains) &&
+      scopes.every((scope) => scope == 'action_log' || networkScopes.contains(scope));
 
   /// Read current values from the authenticated API while a previous page
   /// is blocked. No mutation, replay marker, financial calculation or ACK.
   Future<void> refreshPriority(
+    Set<String> scopes,
+    Map<String, Set<String>> ids,
+    bool Function() current,
+  ) {
+    Future<void> refresh() => _refreshPriority(scopes, ids, current);
+    if (_ref.mounted && _onlyNetwork(scopes)) {
+      return _ref.read(requestPriorityProvider).runLive(refresh);
+    }
+    return refresh();
+  }
+
+  Future<void> _refreshPriority(
     Set<String> scopes,
     Map<String, Set<String>> ids,
     bool Function() current,
@@ -1192,7 +1254,7 @@ class DataSyncService {
     void notify() {
       if (valid()) events.values.forEach(bus.publishForRemoteReaders);
     }
-    final early = _canStartBillingReads(scopes);
+    final early = _canStartServerReads(scopes);
     if (reset) {
       await cache.invalidateAllHttp();
     } else {
@@ -1233,6 +1295,22 @@ class DataSyncService {
     }
   }
 
+  // The first page after resume is marked as recovery even in the same epoch.
+  // The server only sends priority hints for changes after that page's head.
+  // Preview bounded, authorised map points only. Ordered replay still owns
+  // the other effects, a fresh read of each point, row markers and the ACK.
+  Set<String> _recoveryMapHints(Set<String> scopes, Map<String, Set<String>> ids) {
+    if (scopes.any(const {'user', 'organization', 'user_location', 'session_event'}.contains)) return const {};
+    final grants = _ref.read(permissionStateProvider);
+    if (!grants.isLoaded) return const {};
+    return {
+      for (final entry in _mapGrants.entries)
+        if (scopes.contains(entry.key) && grants.hasPermission(entry.value) &&
+            realtimePointIds(ids[entry.key], limit: 12) != null)
+          entry.key,
+    };
+  }
+
   /// Committed notifications share ordering with replay. The
   /// caller advances the server sequence only after this future succeeds.
   Future<void> applyCommittedScopes(
@@ -1244,21 +1322,27 @@ class DataSyncService {
     bool Function()? liveSession,
   }) {
     if (scopes.isEmpty) return Future.value();
-    // The first page may itself be waiting on an opening map or an older
-    // HTTP replay. Avoid a duplicate GET on a normally responsive client.
+    // The first page may itself be waiting on an opening map, an older
+    // replay or the metadata for another collection in the same page.
     Timer? delayed;
-    var started = false;
-    if (liveSession != null && !recovery &&
+    var pending = true;
+    void stopHint() {
+      pending = false;
+      delayed?.cancel();
+    }
+
+    if (liveSession != null && (!recovery || scopes.any(_mapGrants.containsKey)) &&
         !scopes.any(const {'user_permission', 'all', 'system'}.contains)) {
       final owner = _generation;
-      bool valid() => !started && owner == _generation && liveSession() && !_unverifiedChange;
+      bool valid() => pending && owner == _generation && _ref.mounted && liveSession() && !_unverifiedChange;
       delayed = Timer(const Duration(milliseconds: 150), () {
-        if (valid()) refreshPriority(scopes, entityIds, valid).ignore();
+        if (!valid()) return;
+        final hints = recovery ? _recoveryMapHints(scopes, entityIds) : scopes;
+        if (hints.isNotEmpty) refreshPriority(hints, entityIds, valid).ignore();
       });
     }
-    return _serialize(() async {
-      started = true;
-      delayed?.cancel();
+    Future<void> apply() => _serialize(() async {
+      if (!recovery) stopHint();
       final generation = _generation;
       final selected = scopes.map((s) => s.toLowerCase()).toSet();
       final reset = selected.contains('system') || selected.contains('all');
@@ -1291,6 +1375,7 @@ class DataSyncService {
             permissionsChanged &&
             !selected.expand(realtimeHttpPrefixes).any(const {'/accounts', '/payment-documents'}.contains),
         actionHead: actionHead,
+        beforeMapRead: recovery ? stopHint : null,
         onInvalidated: readAhead ? () => events.forEach(bus.publishForRemoteReaders) : null,
       );
       if (generation != _generation) throw StateError('Session changed during recovery');
@@ -1298,10 +1383,15 @@ class DataSyncService {
       for (final event in events) {
         bus.publish(event, includeRemoteReaders: !readAhead);
       }
-    }, scopes: scopes).whenComplete(() {
-      started = true;
-      delayed?.cancel();
-    });
+    }, scopes: scopes).whenComplete(stopHint);
+    // Never hold the bootstrap lane while waiting for an earlier replay or
+    // the initial map. The delayed read hint above handles a busy lane.
+    if (liveSession != null && !recovery && _onlyNetwork(scopes) &&
+        _processingQueue.idle && _syncRepo.openingMap == null &&
+        !_unverifiedChange && _ref.mounted && liveSession()) {
+      return _ref.read(requestPriorityProvider).runLive(apply);
+    }
+    return apply();
   }
 
   RealtimeDomainEvent _committedEvent(String scope, Map<String, Set<String>> entityIds) {
@@ -1362,6 +1452,7 @@ class DataSyncService {
     bool reuseUnchangedBilling = false,
     bool appeal = false,
     int? actionHead,
+    void Function()? beforeMapRead,
     void Function()? onInvalidated,
   }) async {
     final generation = _generation;
@@ -1377,7 +1468,7 @@ class DataSyncService {
 
     final full = scopes.isEmpty || scopes.contains('all') || scopes.contains('system');
     final store = _ref.read(offlineCacheStoreProvider);
-    final early = onInvalidated != null && _canStartBillingReads(scopes);
+    final early = onInvalidated != null && _canStartServerReads(scopes);
     if (full) {
       await store.invalidateAllHttp();
     } else {
@@ -1512,6 +1603,7 @@ class DataSyncService {
     final rows = <String>{};
     final pool = RealtimeRefreshPool(ensureActive);
     Future<void> refreshMapAndChats() async {
+      beforeMapRead?.call();
       // Parent deletions can cascade. Preserve the dependency order across
       // map types and hydrate chat history only after applying incident rows.
       for (final type in map) {

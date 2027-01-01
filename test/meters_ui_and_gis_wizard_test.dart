@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -513,6 +514,124 @@ void main() {
   // ═══════════════════════════════════════════════════════════════════════
 
   group('MeterDetailScreen & replacement', () {
+    testWidgets(
+      'история ИПУ сохраняет прокрутку и подтверждённый фильтр при WS и ошибке',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 580);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final bus = RealtimeEventBus();
+        addTearDown(bus.dispose);
+        final adapter = _MockAdapter();
+        adapter.jsonHandlers['GET /meters/101'] = (_) =>
+            _meterJson(id: 101, serial: 'IPU-101');
+        adapter.jsonHandlers['GET /action-logs/'] = (_) => const [];
+        const values = 'GET /meters/101/values';
+        adapter.jsonHandlers[values] = (_) => const [];
+        final dio = Dio(BaseOptions(baseUrl: ''))..httpClientAdapter = adapter;
+
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            realtimeEventBusProvider.overrideWithValue(bus),
+            permissionStateProvider.overrideWith(
+              () => _StubPermNotifier(const PermissionSnapshot(
+                isLoaded: true,
+                permissions: {PermissionKey.meterRead: true},
+              )),
+            ),
+          ],
+          child: const MaterialApp(home: MeterDetailScreen(meterId: 101)),
+        ));
+        await tester.pumpAndSettle();
+        final chip = find.widgetWithText(FilterChip, 'С отменёнными');
+        await tester.scrollUntilVisible(
+          chip,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        ScrollPosition position() => Scrollable.of(tester.element(chip)).position;
+        final before = position();
+        final pixels = before.pixels;
+        expect(pixels, greaterThan(0));
+
+        // Первый ответ задержан. Приоритет за новым снимком после события.
+        final delayed = Completer<ResponseBody>();
+        adapter.rawHandlers[values] = (_) => delayed.future;
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+        expect(position(), same(before));
+        expect(tester.widget<FilterChip>(chip).selected, isFalse);
+        expect(tester.widget<FilterChip>(chip).onSelected, isNull);
+        adapter.rawHandlers.remove(values);
+        adapter.jsonHandlers[values] = (_) => [
+              {
+                'id': 42,
+                'meter_id': 101,
+                'meter_resource_id': 1010,
+                'resource': 'cold_water',
+                'period': '2026-10-01',
+                'reading_type': 'current',
+                'value_t1': '75',
+                'source': 'cashier',
+                'status': 'cancelled',
+              },
+            ];
+        bus.publish(RealtimeDomainEvent(
+          entityType: 'meter_value',
+          action: RealtimeAction.update,
+          rawAction: 'update',
+          entityId: '42',
+          entityIdInt: 42,
+          entityData: const {'meter_id': 101},
+          receivedAt: DateTime.now(),
+        ));
+        await tester.pumpAndSettle();
+        expect(
+          adapter.calls
+              .where((c) => c.path == '/meters/101/values')
+              .map((c) => c.query['include_inactive']),
+          [null, true, true],
+        );
+        expect(tester.widget<FilterChip>(chip).selected, isTrue);
+        expect(find.text('Отменено'), findsOneWidget);
+        const headers = {
+          Headers.contentTypeHeader: ['application/json'],
+        };
+        delayed.complete(ResponseBody.fromString('[]', 200, headers: headers));
+        await tester.pumpAndSettle();
+        expect(position(), same(before));
+        expect(position().pixels, closeTo(pixels, 1));
+        expect(find.text('Отменено'), findsOneWidget);
+
+        adapter.rawHandlers[values] = (_) async => ResponseBody.fromString(
+              jsonEncode({'detail': 'Временный сбой'}),
+              503,
+              headers: headers,
+            );
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+        expect(find.text('Фильтр не изменён. Временный сбой'), findsOneWidget);
+        expect(tester.widget<FilterChip>(chip).selected, isTrue);
+        expect(tester.widget<FilterChip>(chip).onSelected, isNotNull);
+        expect(find.text('Отменено'), findsOneWidget);
+        expect(position(), same(before));
+        expect(position().pixels, closeTo(pixels, 1));
+
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        adapter.rawHandlers.remove(values);
+        adapter.jsonHandlers[values] = (_) => const [];
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+        expect(tester.widget<FilterChip>(chip).selected, isFalse);
+        expect(find.text('Отменено'), findsNothing);
+        expect(position(), same(before));
+        expect(position().pixels, closeTo(pixels, 1));
+      },
+    );
+
     testWidgets('opens replace dialog and posts atomic replacement payload', (tester) async {
       tester.view.physicalSize = const Size(1000, 900);
       tester.view.devicePixelRatio = 1.0;

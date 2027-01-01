@@ -17,6 +17,7 @@ import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../utils/server_recovery.dart';
 import '../../widgets/field_label_fit.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_form_sheet.dart';
@@ -34,13 +35,14 @@ class MeterDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
-    with RealtimeScreenMixin<MeterDetailScreen> {
+    with RealtimeScreenMixin<MeterDetailScreen>, ServerRecovery<MeterDetailScreen> {
   MeterModel? _meter;
   List<MeterValueModel> _values = const [];
   List<ActionLogEntry> _logs = const [];
   bool _loading = true;
   String? _error;
   bool _showInactiveValues = false;
+  bool? _pendingInactiveValues;
   int? _selectedResourceId;
   int _loadGeneration = 0;
 
@@ -48,6 +50,10 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
   void initState() {
     super.initState();
     _load();
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.meterRead),
+      refresh: () => _load(silent: true, recovery: true),
+    );
     subscribeRealtime(
       const {'meter', 'meter_value'},
       readsFromServer: true,
@@ -75,6 +81,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     _logs = const [];
     _selectedResourceId = null;
     _showInactiveValues = false;
+    _pendingInactiveValues = null;
     _load();
   }
 
@@ -85,6 +92,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       _meter = null;
       _values = const [];
       _logs = const [];
+      _pendingInactiveValues = null;
       _error = 'Прибор удалён на другом устройстве';
     });
     final route = ModalRoute.of(context);
@@ -94,9 +102,15 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     }
   }
 
-  Future<void> _load({bool silent = false}) async {
+  Future<void> _load({bool silent = false, bool recovery = false}) async {
     final generation = ++_loadGeneration;
-    if (!silent) {
+    bool current() => mounted && generation == _loadGeneration && (!recovery || recoveryAllowed);
+    // Обновление по событию может опередить ответ на смену фильтра.
+    // Последний запрос подтверждает сразу и строки, и состояние кнопки.
+    final pending = _pendingInactiveValues;
+    final includeInactive = pending ?? _showInactiveValues;
+    final keepVisible = _meter != null && (silent || pending != null);
+    if (!keepVisible) {
       setState(() {
         _loading = true;
         _error = null;
@@ -108,40 +122,65 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
         svc.getMeter(widget.meterId),
         svc.listValues(
           widget.meterId,
-          includeInactive: _showInactiveValues,
+          includeInactive: includeInactive,
           limit: 200,
         ),
       ], eagerError: true);
-      if (!mounted || generation != _loadGeneration) return;
+      if (!current()) return;
       final meter = results[0] as MeterModel;
       final vals = results[1] as List<MeterValueModel>;
       setState(() {
         _meter = meter;
         _values = vals;
+        _showInactiveValues = includeInactive;
+        _pendingInactiveValues = null;
         if (!meter.resources.any((resource) => resource.id == _selectedResourceId)) {
           _selectedResourceId = meter.primaryResource?.id;
         }
         _loading = false;
         _error = null;
       });
-      unawaited(_loadAudit(svc, generation));
+      if (!recovery || ref.read(permissionStateProvider).hasPermission(PermissionKey.actionLogRead)) {
+        unawaited(_loadAudit(svc, generation, recovery: recovery));
+      } else if (_logs.isNotEmpty) {
+        setState(() => _logs = const []);
+      }
     } catch (e) {
-      if (!mounted || generation != _loadGeneration) return;
+      if (!current()) return;
       if (e is DioException && e.response?.statusCode == 404 && _meter != null) {
         _markDeleted();
         return;
       }
-      if (silent && _meter != null) return;
+      final error = extractMeterError(e);
+      final denied = error.statusCode == 401 || error.statusCode == 403;
+      if (keepVisible && !denied) {
+        if (pending != null || _loading) {
+          setState(() {
+            _loading = false;
+            _pendingInactiveValues = null;
+          });
+        }
+        if (pending != null) {
+          _toast('Фильтр не изменён. ${error.message}', isError: true);
+        }
+        return;
+      }
       setState(() {
         _loading = false;
-        _error = extractMeterError(e).message;
+        _pendingInactiveValues = null;
+        if (denied) {
+          _meter = null;
+          _values = const [];
+          _logs = const [];
+        }
+        _error = error.message;
       });
     }
   }
 
   // Журнал может быть недоступен по правам. Паспорт и показания
   // отображаются независимо от времени ответа журнала.
-  Future<void> _loadAudit(MeterService service, int generation) async {
+  Future<void> _loadAudit(MeterService service, int generation, {bool recovery = false}) async {
     List<ActionLogEntry> logs;
     try {
       logs = await service.listMeterAuditLogs(widget.meterId, limit: 20);
@@ -149,6 +188,10 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       logs = const [];
     }
     if (!mounted || generation != _loadGeneration) return;
+    if (recovery && (!recoveryAllowed ||
+        !ref.read(permissionStateProvider).hasPermission(PermissionKey.actionLogRead))) {
+      return;
+    }
     if (_logs.isEmpty && logs.isEmpty) return;
     setState(() => _logs = logs);
   }
@@ -1510,10 +1553,12 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                     ),
                   ),
                   selected: _showInactiveValues,
-                  onSelected: (v) {
-                    setState(() => _showInactiveValues = v);
-                    _load();
-                  },
+                  onSelected: _pendingInactiveValues != null
+                      ? null
+                      : (v) {
+                          setState(() => _pendingInactiveValues = v);
+                          unawaited(_load(silent: true));
+                        },
                 ),
               ],
             ),

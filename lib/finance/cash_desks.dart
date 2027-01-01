@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/permission_service.dart';
 import '../utils/money_format.dart' show formatDateRu;
+import 'cash_read_recovery.dart';
 import 'finance_api.dart';
 import 'finance_sync.dart';
 import 'finance_widgets.dart';
@@ -29,7 +30,7 @@ class CashDesksScreen extends ConsumerStatefulWidget {
 }
 
 class _CashDesksState extends ConsumerState<CashDesksScreen>
-    with FinanceLiveState<CashDesksScreen> {
+    with FinanceLiveState<CashDesksScreen>, CashReadRecovery<CashDesksScreen> {
   late final FinanceApi api = ref.read(financeApiProvider);
   _Row? data;
   late FinancePeriod? period = widget.initial;
@@ -38,6 +39,7 @@ class _CashDesksState extends ConsumerState<CashDesksScreen>
   bool busy = false;
   bool queued = false;
   bool saving = false;
+  int readId = 0;
 
   String get path => widget.settings ? _routing : _summary;
   List<String> get keys => [financeReadKey(path, query: period?.filters)];
@@ -54,24 +56,26 @@ class _CashDesksState extends ConsumerState<CashDesksScreen>
     load();
   }
 
-  Future<void> load() async {
+  Future<void> load({bool recovered = false}) async {
     if (!active) return;
-    if (busy) {
+    if (saving || (busy && !recovered)) {
       queued = true;
       return;
     }
+    queued = false;
+    final id = ++readId;
     setState(() => busy = true);
     try {
       final result = await api.get(path, query: period?.filters);
-      if (!active) return;
+      if (!active || id != readId) return;
       setState(() {
         data = _Row.from(result as Map);
         error = null;
       });
     } catch (e) {
-      if (active) setState(() => error = financeError(e));
+      if (active && id == readId) setState(() => error = financeError(e));
     } finally {
-      finish();
+      if (id == readId) finish();
     }
   }
 
@@ -172,7 +176,7 @@ class _CashDesksState extends ConsumerState<CashDesksScreen>
 
   @override
   Widget build(BuildContext context) {
-    watchFinance(api, load);
+    watchCashReads(api, (recovered) => load(recovered: recovered));
     final rights = ref.watch(permissionStateProvider);
     final sync = financeSyncFor(api);
     Widget content() => Scaffold(
@@ -424,9 +428,7 @@ class _CashDesksState extends ConsumerState<CashDesksScreen>
                     : 'На начало',
                 desk['opening_cents'],
               ),
-            amount('Наличные поступления', desk['income_cents']),
-            if (desk['refund_income_cents'] != 0)
-              amount('Возврат поступлений', desk['refund_income_cents']),
+            ...cashIncomeLines(desk),
             amount('Расходы', desk['expense_cents']),
             if (desk['refund_expense_cents'] != 0)
               amount('Возврат расходов', desk['refund_expense_cents']),
@@ -453,6 +455,7 @@ class _CashDesksState extends ConsumerState<CashDesksScreen>
               ...bankLines(desk),
               amount(
                 'Все поступления кассы за вычетом возвратов',
+                // Gross credits minus reversals already include signed corrections.
                 (desk['income_cents'] as int) -
                     (desk['refund_income_cents'] as int) +
                     (desk['bank_income_cents'] as int) -
@@ -502,6 +505,25 @@ class _CashDesksState extends ConsumerState<CashDesksScreen>
           'В разделе «Кассы и счета» укажите аппарат и ответственных. Перед приёмом наличных откройте смену. Для объединения закройте смены и переведите весь остаток из одной кассы в другую.',
         ),
       accounts,
+    ];
+  }
+
+  List<Widget> cashIncomeLines(_Row desk) {
+    // Older servers and saved snapshots combine cancellations with refunds.
+    final split = desk['cash_movements'] as _Row?;
+    final cash = split ?? desk;
+    final correction = cash['correction_cents'] as int? ?? 0;
+    return [
+      amount(
+        split == null ? 'Поступления и восстановления' : 'Наличные поступления',
+        cash['income_cents'],
+      ),
+      if (correction != 0) amount('Исправления без выдачи', correction),
+      if (cash['refund_income_cents'] != 0)
+        amount(
+          split == null ? 'Возвраты и отмены' : 'Возврат поступлений',
+          cash['refund_income_cents'],
+        ),
     ];
   }
 

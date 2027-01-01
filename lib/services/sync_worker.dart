@@ -402,7 +402,10 @@ class SyncWorker {
       // Служебные поля очереди — в заголовки, не в тело запроса.
       _idemKey = (payload.remove(SyncRepository.idempotencyField) as String?) ??
           'pc-${change.id}-${change.createdAt.millisecondsSinceEpoch}';
-      _baseVersion = payload.remove(SyncRepository.baseVersionField) as String?;
+      final base = payload.remove(SyncRepository.baseVersionField);
+      _baseVersion = change.entityType == 'account' && change.actionType == 'delete'
+          ? deletionVersion(base)
+          : base as String?;
 
       switch (change.entityType) {
         case 'incident':
@@ -539,7 +542,9 @@ class SyncWorker {
         newRetryCount >= maxServerErrorRetries) {
       await _repository.updatePendingStatus(change.id, 'failed',
           retryCount: newRetryCount, lastError: humanizeError(e), attemptedAt: attemptAt);
-      if (change.entityType == 'incident' || SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
+      if (change.entityType == 'incident' ||
+          change.entityType == 'account' && change.actionType == 'delete' ||
+          SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
         await _refreshFromServer(change);
       }
       _showToast('Ошибка синхронизации ($label): ${humanizeError(e)}');
@@ -635,11 +640,15 @@ class SyncWorker {
           await _repository.transaction(() async {
             final current = await _repository.getPendingChangeById(change.id);
             if (!_canSend || current?.entityId != id ||
-                !const {'conflict', 'synced'}.contains(current?.syncStatus)) {
+                !(const {'conflict', 'synced'}.contains(current?.syncStatus) ||
+                  change.actionType == 'delete' && current?.syncStatus == 'failed')) {
               return;
             }
             final local = await _cacheStore.getRecord('account', '$id');
-            if (local != null) {
+            if (change.actionType == 'delete') {
+              await _repository.projectAccount(id, data);
+              await _cacheStore.invalidateHttpByPathPrefix('/accounts');
+            } else if (local != null) {
               await _repository.projectAccount(id, {...SyncRepository.accountBase(local), ...data});
             }
           });
@@ -1118,7 +1127,18 @@ class SyncWorker {
         await accounts.accept(change, response.data is Map<String, dynamic> ? response.data : {});
       case 'delete':
         if (id < 0) throw const _DependencyNotReady();
-        await _locationService.deleteAccount(id, idempotencyKey: _idemKey);
+        final version = _baseVersion;
+        if (version == null) {
+          // Старая очередь не запоминала показанный снимок. Новый GET
+          // нужен для проверки пользователем, а не для повтора DELETE.
+          await _repository.updatePendingStatus(change.id, 'conflict',
+              lastError: 'Версия ЛС неизвестна. Снимите удаление в очереди и проверьте лицевой счёт заново.');
+          await _refreshFromServer(change);
+          return _Outcome.rejected;
+        }
+        await _locationService.deleteAccount(
+          id, idempotencyKey: _idemKey, ifUnmodifiedSince: version,
+        );
         await _repository.transaction(() async {
           await _cacheStore.deleteRecord(OfflineCollections.account, '$id');
           await _repository.updatePendingStatus(change.id, 'synced', clearError: true);

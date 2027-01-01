@@ -24,7 +24,6 @@ import '../services/offline_cache_interceptor.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
-import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_cache_service.dart';
 import '../utils/app_theme.dart';
@@ -37,6 +36,7 @@ import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../utils/server_recovery.dart';
 import '../widgets/filter_strip.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_payment_docs_actions.dart';
@@ -513,7 +513,8 @@ class PaymentDocumentsScreen extends ConsumerStatefulWidget {
 }
 
 class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
-    with RealtimeScreenMixin<PaymentDocumentsScreen>, CashierDeskUpdates<PaymentDocumentsScreen> {
+    with RealtimeScreenMixin<PaymentDocumentsScreen>, ServerRecovery<PaymentDocumentsScreen>,
+        CashierDeskUpdates<PaymentDocumentsScreen> {
   // Пагинация (умная подгрузка при скролле без жёсткого потолка в 200 строк)
   static const int _pageSize = 100;
   static const double _prefetchThresholdPx = 700.0;
@@ -541,9 +542,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   bool? _queuedWindow;
   bool _queuedPeriods = false;
   bool _queuedLocations = false;
-  final _session = TenantService.sessionGeneration;
+  late final int _session;
   bool _readRevoked = false;
-  bool get _readerActive => mounted && !_readRevoked && _session == TenantService.sessionGeneration;
+  bool get _readerActive => mounted && !_readRevoked && _session == ref.read(tenantSessionProvider);
   int _statisticsRequest = 0;
   int _periodsRequest = 0;
   int _locationsRequest = 0;
@@ -560,15 +561,20 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   // Фильтры долгов
   CashierAttribution _cashier = const CashierAttribution();
 
+  // При смене запроса строки и итог предыдущего ЛС больше не относятся
+  // к выбранному кассиру и поиску, даже пока новая страница загружается.
+  void _clearDocumentResults() {
+    _stats = {};
+    _documents = [];
+    _loadedDocIds.clear();
+    _totalCount = 0;
+    _hasMore = false;
+  }
+
   void _selectCashier(CashierAttribution next) {
     setState(() {
       _cashier = next;
-      // Do not display totals or rows from a different selection on failure.
-      _stats = {};
-      _documents = [];
-      _loadedDocIds.clear();
-      _totalCount = 0;
-      _hasMore = false;
+      _clearDocumentResults();
     });
     _loadDocuments();
   }
@@ -667,9 +673,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   // Debounce таймеры
   Timer? _searchDebounce;
-  ProviderSubscription<ServerReachability>? _reachabilitySub;
   ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
-  bool _wasOffline = false;
 
   bool _matchesDocFilters(Map<String, dynamic> doc, AddressSearchQuery search) {
     if (widget.accountId != null && doc['account_id'] != widget.accountId) {
@@ -688,8 +692,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final debtEnd = rawDebt is num
         ? rawDebt.toDouble()
         : double.tryParse(rawDebt?.toString() ?? '') ?? 0.0;
-    if (_hasDebt && debtEnd <= 0.005) return false;
-    if (_hasOverpayment && debtEnd >= -0.005) return false;
+    if (_hasDebt && debtEnd < 0.005) return false;
+    if (_hasOverpayment && debtEnd > -0.005) return false;
     if (_hasCourtDecision) {
       final lc = LegalCaseSummary.tryFromDynamic(doc['legal_case']);
       final isActiveDecision =
@@ -932,6 +936,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   @override
   void initState() {
     super.initState();
+    _session = ref.read(tenantSessionProvider);
     _listScrollController.addListener(_onListScroll);
     ref.listenManual(permissionStateProvider, (previous, next) {
       if (_cashier.cashAccountId != null && cashDeskAccessReduced(previous, next) &&
@@ -977,24 +982,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _loadLocations();
     _loadDocuments();
 
-    // При возврате интернета или отправке офлайн-платежей автоматически
-    // перечитываем свежие данные с сервера (в т.ч. изменения других пользователей).
-    _wasOffline =
-        ref.read(serverReachabilityProvider) == ServerReachability.unreachable;
-    _reachabilitySub = ref.listenManual<ServerReachability>(
-      serverReachabilityProvider,
-      (prev, next) {
-        if (next == ServerReachability.unreachable) {
-          _wasOffline = true;
-        } else if (next == ServerReachability.reachable && _wasOffline) {
-          _wasOffline = false;
-          if (mounted) {
-            _loadPeriods();
-            _loadLocations();
-            _loadDocuments(preserveScroll: true);
-          }
-        }
-      },
+    subscribeRecovery(
+      canRead: (rights) => rights.hasPermission(PermissionKey.accountRead),
+      refresh: _refreshAfterReconnect,
     );
     _outboxSyncSub = ref.listenManual<AsyncValue<OutboxSyncActivity>>(
       outboxSyncActivityProvider,
@@ -1035,6 +1025,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       readsFromServer: true,
       onEvents: (events) {
         if (!_readerActive) return;
+        if (takePendingRecovery()) {
+          _refreshAfterReconnect();
+          return;
+        }
         // В этот момент новое состояние ещё может не попасть в Drift.
         // Не позволяем старой локальной странице заменить ответ по WS.
         final committed = _cashier.active || events.any((e) => e.isBulkReload);
@@ -1049,6 +1043,14 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         _queueWindow(committed: committed, periods: periods, locations: locations);
       },
     );
+  }
+
+  // GET до обрыва может ждать сетевого таймаута несколько минут. Новое
+  // окно сразу получает свой requestId, старый ответ больше его не заменит.
+  void _refreshAfterReconnect() {
+    if (!_readerActive) return;
+    _queuedWindow = _queuedPeriods = _queuedLocations = true;
+    if (_searchDebounce?.isActive != true) _loadDocuments(preserveScroll: true);
   }
 
   // При непрерывных событиях не отбрасываем каждый ответ до первой паузы.
@@ -1084,7 +1086,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   @override
   void dispose() {
     _stopWaitingForStats();
-    _reachabilitySub?.close();
     _outboxSyncSub?.close();
     _searchDebounce?.cancel();
     _searchController.dispose();
@@ -1379,6 +1380,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   void _onSearchChanged() {
     _stopWaitingForStats();
+    setState(() {
+      _clearDocumentResults();
+      _isLoading = true;
+    });
     ++_loadRequestId;
     ++_statisticsRequest;
     _windowLoading = true;
@@ -3163,7 +3168,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         }
       },
     );
-    if (!_readerActive) {
+    if (ref.watch(tenantSessionProvider) != _session || !_readerActive) {
       return Scaffold(appBar: AppBar(), body: const Center(child: Text('Нет доступа к платёжным документам')));
     }
     final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
@@ -3383,10 +3388,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                       controller: _searchController,
                       hintText: 'ФИО, ЛС или адрес',
                       height: isWide ? 42 : 40,
-                      onChanged: (_) {
-                        setState(() {});
-                        _onSearchChanged();
-                      },
+                      onChanged: (_) => _onSearchChanged(),
                       onClear: _loadDocuments,
                     ),
                   ),
@@ -4055,8 +4057,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final effectivePaid = rawPaid + pendingDocPaid;
     final effectiveCharged = rawCharged + pendingDocCharged;
     final effectiveRecalc = rawRecalc + pendingDocRecalc;
-    final isDebt = totalDebtEnd > 0.01;
-    final isOverpaid = totalDebtEnd < -0.01;
+    final isDebt = totalDebtEnd >= 0.005;
+    final isOverpaid = totalDebtEnd <= -0.005;
     final secondaryColor = AppTheme.secondaryText(context);
     final debtColor = isDebt
         ? _readableTone(context, red)
@@ -4440,13 +4442,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   void _clearFilters() {
     setState(() {
-      if (_cashier.active) {
-        _cashier = const CashierAttribution();
-        _stats = {};
-        _documents = [];
-        _loadedDocIds.clear();
-        _totalCount = 0;
-      }
+      _cashier = const CashierAttribution();
+      _clearDocumentResults();
       _searchController.clear();
       _selectedPeriod = null;
       _selectedLocationId = null;
@@ -4500,11 +4497,19 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       periodDate = DateTime(now.year, now.month, 1);
     }
 
-    // With no documents yet, the new document may target any active house.
-    final houses = _locations;
     String? selectedName = _selectedLocationName;
-    final paged = houses.isEmpty || houses.length >= DocumentHouseOptions.pageSize ||
-        (selectedLocId != null && !houses.any((h) => h['id'] == selectedLocId));
+    String? accountsError;
+    const accessChanged = 'Доступ изменился. Документ не создан.';
+
+    bool canCreate() =>
+        _readerActive &&
+        identical(dio, ref.read(dioProvider)) &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead) &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate);
+
+    bool canReadDirectory() =>
+        _readerActive &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead);
 
     var initialLoad = selectedLocId != null && widget.accountId == null;
     var accountRequest = 0;
@@ -4513,24 +4518,45 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final request = ++accountRequest;
       setDlg(() {
         loadingAccounts = true;
+        accountsError = null;
         accounts = [];
         selectedAccountId = null;
       });
+      final list = <Map<String, dynamic>>[];
+      String? failure;
       try {
-        final r = await dio.get('/accounts/', queryParameters: {'location_id': locId, 'limit': 1000});
-        if (!ctx.mounted || request != accountRequest) return;
-        final list = (r.data is List ? r.data as List : const [])
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        setDlg(() {
-          accounts = list;
-          loadingAccounts = false;
-        });
-      } catch (_) {
-        if (!ctx.mounted || request != accountRequest) return;
-        setDlg(() => loadingAccounts = false);
+        final ids = <int>{};
+        const pageSize = 1000;
+        while (canCreate()) {
+          final response = await dio.get('/accounts/', queryParameters: {
+            'location_id': locId,
+            'off_balance': 'exclude',
+            'limit': pageSize,
+            'skip': list.length,
+          });
+          if (!ctx.mounted || request != accountRequest) return;
+          if (!canCreate()) break;
+          final rows = response.data;
+          if (rows is! List) throw const FormatException();
+          for (final row in rows) {
+            if (row is! Map || row['id'] is! int || !ids.add(row['id'] as int) ||
+                (row['location_id'] != null && row['location_id'] != locId) ||
+                row['is_off_balance'] == true) {
+              throw const FormatException();
+            }
+            list.add(Map<String, dynamic>.from(row));
+          }
+          if (rows.length < pageSize) break;
+        }
+      } catch (e) {
+        failure = 'Не удалось загрузить лицевые счета. ${ErrorMessageMapper.map(e)}';
       }
+      if (!ctx.mounted || request != accountRequest) return;
+      setDlg(() {
+        loadingAccounts = false;
+        accountsError = canCreate() ? failure : accessChanged;
+        if (accountsError == null) accounts = list;
+      });
     }
 
     await showDialog<void>(
@@ -4561,53 +4587,58 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         subtitle: widget.fio == null ? null : Text(widget.fio!),
                       )
                     else ...[
-                      if (paged)
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.home_rounded),
-                          label: Text(selectedName ?? 'Выберите дом'),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          key: const Key('create_document_house'),
+                          icon: const Icon(Icons.search_rounded),
+                          label: Text(
+                            selectedName ?? 'Выберите дом',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                           onPressed: saving ? null : () async {
-                            if (!ctx.mounted) return;
-                            final house = await (houses.isEmpty
+                            if (!ctx.mounted || !canCreate()) return;
+                            // В фильтре ПД отсутствуют дома без документов. Сам
+                            // справочник требует отдельного права на чтение.
+                            final directory = canReadDirectory();
+                            final house = await (directory
                                 ? pickActiveHouse(ctx)
-                                : pickDocumentHouse(ctx, dio, houses, selectedId: selectedLocId));
-                            if (!ctx.mounted || house == null) return;
+                                : pickDocumentHouse(ctx, dio, _locations, selectedId: selectedLocId));
+                            if (!ctx.mounted || house == null || !canCreate() ||
+                                (directory && !canReadDirectory())) {
+                              return;
+                            }
                             final id = house['id'] as int;
+                            if (id == selectedLocId && selectedAccountId != null) return;
                             setDlg(() {
                               selectedLocId = id;
                               selectedName = house['name']?.toString();
                             });
-                            loadHouseAccounts(ctx, id, setDlg);
+                            await loadHouseAccounts(ctx, id, setDlg);
                           },
-                        )
-                      else
-                        DropdownButtonFormField<int>(
-                        initialValue: selectedLocId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Дом',
-                          isDense: true,
                         ),
-                        items: houses
-                            .map((h) => DropdownMenuItem<int>(
-                                  value: h['id'] as int,
-                                  child: Text(h['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
-                                ))
-                            .toList(),
-                        onChanged: saving ? null : (v) {
-                          if (v != null) {
-                            setDlg(() => selectedLocId = v);
-                            loadHouseAccounts(ctx, v, setDlg);
-                          }
-                        },
                       ),
+                      if (!canReadDirectory())
+                        const Text('Для выбора дома без документов нужен доступ к справочнику домов.'),
                       const SizedBox(height: 12),
                       if (loadingAccounts)
                         const Padding(
                           padding: EdgeInsets.all(8),
                           child: LinearProgressIndicator(),
                         )
-                      else
+                      else if (accountsError != null) ...[
+                        Text(accountsError!, style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+                        TextButton.icon(
+                          onPressed: () => loadHouseAccounts(ctx, selectedLocId!, setDlg),
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('Повторить'),
+                        ),
+                      ] else if (selectedLocId != null && accounts.isEmpty)
+                        const Text('В этом доме нет доступных лицевых счетов. Выберите другой дом или добавьте лицевой счёт.')
+                      else if (accounts.isNotEmpty)
                         DropdownButtonFormField<int>(
+                          key: ValueKey(selectedLocId),
                           initialValue: selectedAccountId,
                           isExpanded: true,
                           decoration: const InputDecoration(
@@ -4662,11 +4693,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                     ? null
                     : () async {
                         if (saving || selectedAccountId == null || loadingAccounts) return;
-                        if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate) ||
-                            !identical(dio, ref.read(dioProvider))) {
+                        if (!canCreate()) {
                           Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                            content: Text('Доступ изменился. Документ не создан.'),
+                            content: Text(accessChanged),
                           ));
                           return;
                         }
@@ -4721,6 +4751,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                             );
                             return;
                           }
+                          _loadLocations();
+                          _loadPeriods();
                           _loadDocuments();
                           if (createdId != null) {
                             await Navigator.push(

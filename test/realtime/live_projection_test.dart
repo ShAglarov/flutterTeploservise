@@ -314,6 +314,120 @@ void main() {
     expect(ws.ackRequests, ['m1']);
   });
 
+  group('Неполная история инцидента при запуске', () {
+    const path = '/api/v1/incidents/27';
+    Map<String, dynamic> change(int sequence, Map<String, dynamic> data) => {
+      'id': sequence,
+      'entity_type': 'incident',
+      'entity_id': '27',
+      'action_type': sequence == 101 ? 'create' : 'update',
+      'entity_data': data,
+    };
+    final create = change(101, {
+      'id': 27, 'title': 'Старая карточка', 'status': 'open', 'boiler_house_id': null,
+    });
+    final edit = change(102, {
+      'id': 27, 'title': null, 'status': "{'old': 'open', 'new': 'resolved'}", 'boiler_house_id': null,
+    });
+    const removed = {
+      'id': 3101, 'entity_type': 'incident', 'entity_id': '27', 'action_type': 'delete',
+    };
+
+    test('архивное создание до следующей страницы удаления не создаёт активную карточку', () async {
+      server.on('GET', path, (_) => const FakeReply(404));
+      server.on('GET', '/api/v1/incidents/', (_) => const FakeReply(200, []));
+      await container.read(incidentServiceProvider).getAllIncidents();
+      expect(repo.hasInstalledSnapshot('incident'), isTrue);
+      await replay(1001, [create, edit]);
+      expect(await repo.watchAllIncidents().first, isEmpty);
+      expect(await repo.getSyncCursor(SyncService.replayKey), 1001);
+      expect(await repo.getSyncCursor('realtime:row:incident:27'), 102);
+      expect(server.requests.last.extra[offlineNoStoreExtraKey], isTrue);
+      final count = server.calls.length;
+      await replay(3101, [edit, removed]);
+      expect(await repo.watchAllIncidents().first, isEmpty);
+      expect(server.calls, hasLength(count));
+      expect(await cursor(), 3101);
+    });
+
+    test('при обрыве не откатывает статус, после возврата применяет полную карточку', () async {
+      await repo.upsertIncidents([
+        IncidentResponse.fromJson({'id': 27, 'title': 'Из базы', 'status': 'resolved'}),
+      ]);
+      server.on('GET', path, (_) => const FakeReply.offline());
+      expect(await sync.processAction(edit), isFalse);
+      expect(await cursor(), isNull);
+      expect((await repo.watchIncidentById(27).first)?.status, IncidentStatus.resolved);
+      server.on('GET', path, (_) => const FakeReply(200, {
+        'id': 27, 'title': 'Получено', 'status': 'closed', 'created_at': '2026-01-01T10:00:00Z',
+      }));
+      expect(await sync.processAction(edit), isTrue);
+      expect((await repo.watchIncidentById(27).first)?.status, IncidentStatus.closed);
+      expect((await repo.watchIncidentById(27).first)?.title, 'Получено');
+      expect(await cursor(), 102);
+      expect(await sync.processAction(create), isTrue);
+      expect(server.calls, ['GET $path', 'GET $path']);
+    });
+
+    test('один ID не подтверждает создание, несоответствие ответа не сдвигает курсор', () async {
+      final stub = change(101, {'id': 27});
+      for (final data in [{'id': 28, 'status': 'open'}, {'id': 27}]) {
+        server.on('GET', path, (_) => FakeReply(200, data));
+        expect(await sync.processAction(stub), isFalse);
+        expect(await cursor(), isNull);
+        expect(await repo.watchAllIncidents().first, isEmpty);
+      }
+      server.on('GET', path, (_) => const FakeReply(403));
+      expect(await sync.processAction(stub), isTrue);
+      expect(await cursor(), 101);
+      expect(await repo.watchAllIncidents().first, isEmpty);
+    });
+
+    test('правка между запросом и ответом 404 сохраняется локально', () async {
+      await repo.upsertIncidents([
+        IncidentResponse.fromJson({'id': 27, 'title': 'Локальная версия', 'status': 'open'}),
+      ]);
+      container.read(dioProvider).interceptors.add(InterceptorsWrapper(
+        onRequest: (options, handler) async {
+          await repo.enqueueChange(
+            entityType: 'incident', entityId: 27, actionType: 'update',
+            payload: {'title': 'Локальная версия'},
+          );
+          handler.next(options);
+        },
+      ));
+      server.on('GET', path, (_) => const FakeReply(404));
+      expect(await sync.processAction(edit), isTrue);
+      expect((await repo.watchIncidentById(27).first)?.title, 'Локальная версия');
+      expect(await repo.pendingIds('incident'), {27});
+      expect(await repo.getSyncCursor('realtime:row:incident:27'), isNull);
+    });
+
+    test('полная карточка без заголовка устанавливается без дополнительного запроса', () async {
+      expect(await sync.processAction(change(101, {
+        'id': 27, 'status': 'in_progress', 'title': null, 'created_at': '2026-01-01T10:00:00Z',
+      })), isTrue);
+      expect((await repo.watchIncidentById(27).first)?.status, IncidentStatus.inProgress);
+      expect(server.calls, isEmpty);
+    });
+
+    test('удаление при повторе не стирает конфликт офлайн-редактирования', () async {
+      await repo.upsertIncidents([
+        IncidentResponse.fromJson({'id': 27, 'title': 'Локальная правка', 'status': 'open'}),
+      ]);
+      await repo.enqueueChange(
+        entityType: 'incident', entityId: 27, actionType: 'update', payload: {'title': 'Локальная правка'},
+      );
+      final item = (await repo.getPendingChanges()).single;
+      await repo.updatePendingStatus(item.id, 'conflict');
+      server.on('GET', path, (_) => const FakeReply(404));
+      await replay(3101, [edit, removed]);
+      expect((await repo.watchIncidentById(27).first)?.title, 'Локальная правка');
+      expect((await repo.getPendingChangeById(item.id))?.syncStatus, 'conflict');
+      expect(await repo.getSyncCursor(SyncService.replayKey), 3101);
+    });
+  });
+
   test('D9. Ошибка разбора тела инцидента останавливает курсор', () async {
     await replay(101, [
       {

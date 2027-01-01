@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,12 +7,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_sync.dart';
+import 'package:teploservice_flutter/finance/finance_vault.dart';
+import 'package:teploservice_flutter/finance/finance_vault_memory.dart';
 import 'package:teploservice_flutter/finance/receipts/payment_sources.dart';
 import 'package:teploservice_flutter/finance/receipts/screens.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
 typedef _Json = Map<String, dynamic>;
+
+class _ShiftVault extends VaultStore implements FinanceVault {
+  _ShiftVault() : super(UniqueKey().toString());
+}
 
 const _account = {
   'id': 42,
@@ -124,6 +132,11 @@ class FakeSync extends FinanceSync {
     changed();
   }
 
+  void disconnect() {
+    offline = true;
+    notifyListeners();
+  }
+
   void revoke() {
     denied = true;
     notifyListeners();
@@ -132,7 +145,8 @@ class FakeSync extends FinanceSync {
 
 class _Api extends FinanceApi {
   _Api({this.shift = _openShift, this.payment = _payment}) : super(Dio());
-  _Json? shift;
+  _Json? shift, secondShift;
+  final yearTotals = <String, dynamic>{};
   _Json payment;
   final reads = <String>[];
   final writes = <(String, _Json)>[];
@@ -140,6 +154,7 @@ class _Api extends FinanceApi {
   bool reportOnly = false;
   bool loseReply = false;
   bool failRead = false;
+  Future<void> Function()? beforeList;
   List<_Json> reviewers = [
     {'id': 6, 'name': 'Бухгалтер'},
   ];
@@ -147,6 +162,7 @@ class _Api extends FinanceApi {
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     reads.add(path);
+    if (path == '/receipts/shifts') await beforeList?.call();
     if (failRead) throw StateError('read failed');
     if (query != null) queryParams = query;
     return switch (path) {
@@ -159,7 +175,7 @@ class _Api extends FinanceApi {
                 {'id': 9, 'name': 'Запасная', 'opening_date': null},
               ],
         'reviewers': reviewers,
-        'shifts': [?shift],
+        'shifts': [?shift, ?secondShift],
       },
       '/receipts/cash-year' => <String, dynamic>{
         'account_id': query!['account_id'],
@@ -178,6 +194,7 @@ class _Api extends FinanceApi {
         'transfer_out_cents': 0,
         'refund_cents': 0,
         'expense_refund_cents': 0,
+        ...yearTotals,
       },
       '/receipts/shifts/13' => shift!,
       '/receipts/payments' => [payment],
@@ -251,7 +268,7 @@ OfflineOutboxDb _local(int id, String json, {int organization = 1}) =>
 
 Future<void> _show(
   WidgetTester tester,
-  _Api api, {
+  FinanceApi api, {
   List<OfflineOutboxDb> queue = const [],
   List<String> permissions = const [
     'finance.cashier',
@@ -304,6 +321,146 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('Две смены · один перевод после обрыва виден у обоих кассиров', (
+    t,
+  ) async {
+    final api = _Api();
+    final sync = FakeSync();
+    addTearDown(sync.dispose);
+    bindFinanceSync(api, sync);
+    api.secondShift = {
+      ..._openShift,
+      'id': 14,
+      'account_id': 9,
+      'name': 'Касса № 9',
+      'cashier_id': 8,
+      'cashier_name': 'Второй кассир',
+      'can_close': false,
+      'opening_cents': 501,
+      'income_cents': 34100,
+      'expense_cents': 201,
+      'transfer_out_cents': 0,
+      'in_transit_cents': 0,
+      'expected_cents': 34400,
+    };
+    await _show(t, api);
+    expect(find.text(formatMoney(350000)), findsOneWidget);
+    expect(find.text(formatMoney(34400)), findsOneWidget);
+    sync.disconnect();
+    await t.pump();
+    api.shift = {
+      ..._openShift,
+      'transfer_out_cents': 110001,
+      'expected_cents': 339999,
+    };
+    api.secondShift = {
+      ...api.secondShift!,
+      'transfer_in_cents': 10001,
+      'expected_cents': 44401,
+    };
+    sync.reconnect();
+    await t.pumpAndSettle();
+    expect(find.text(formatMoney(339999)), findsOneWidget);
+    expect(find.text(formatMoney(44401)), findsOneWidget);
+    expect(find.text(formatMoney(350000)), findsNothing);
+    expect(find.text(formatMoney(34400)), findsNothing);
+    expect(api.reads.where((p) => p == '/receipts/shifts'), hasLength(2));
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets('Касса за год · возвраты и остаток приходят на открытый экран', (
+    t,
+  ) async {
+    final api = _Api();
+    final sync = FakeSync();
+    addTearDown(sync.dispose);
+    bindFinanceSync(api, sync);
+    await _show(t, api, home: const CashYearScreen());
+    sync.disconnect();
+    await t.pump();
+    api.yearTotals.addAll({
+      'income_cents': 10011,
+      'refund_cents': 807,
+      'expense_cents': 3126,
+      'expense_refund_cents': 107,
+      'closing_cents': 4106185,
+      'balance_cents': 4106185,
+    });
+    sync.reconnect();
+    await t.pumpAndSettle();
+    for (final cents in [10011, 807, 3126, 107, 4106185]) {
+      expect(find.text(formatMoney(cents)), findsOneWidget);
+    }
+    expect(api.queryParams, {'account_id': 42});
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Смена · реконнект обходит зависшее чтение и показывает оба возврата',
+    (t) async {
+      final api = _Api();
+      final sync = FakeSync();
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      await _show(t, api, home: const CashShiftsScreen(shiftId: 13));
+      expect(find.text(formatMoney(350000)), findsWidgets);
+      final old = Completer<void>();
+      api.beforeList = () async {
+        api.beforeList = null;
+        await old.future;
+      };
+      sync.changed();
+      await t.pump();
+      expect(api.reads.where((p) => p == '/receipts/shifts/13'), hasLength(2));
+      sync.disconnect();
+      await t.pump();
+      api.shift = {
+        ..._openShift,
+        'expense_cents': 5102,
+        'refund_income_cents': 201,
+        'refund_expense_cents': 103,
+        'expected_cents': 344800,
+        'entries': [
+          {
+            'id': 138,
+            'kind': 'expense',
+            'delta_cents': -5102,
+            'occurred_on': '2026-04-04',
+          },
+          {
+            'id': 139,
+            'kind': 'refund_income',
+            'delta_cents': -201,
+            'occurred_on': '2026-04-04',
+          },
+          {
+            'id': 140,
+            'kind': 'refund_expense',
+            'delta_cents': 103,
+            'occurred_on': '2026-04-04',
+          },
+        ],
+      };
+      sync.reconnect();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 200));
+      expect(find.text(formatMoney(344800)), findsWidgets);
+      old.complete();
+      await t.pumpAndSettle();
+      expect(api.reads.where((p) => p == '/receipts/shifts/13'), hasLength(3));
+      expect(find.text(formatMoney(350000)), findsNothing);
+      expect(find.text(formatMoney(344800)), findsWidgets);
+      await t.scrollUntilVisible(
+        find.textContaining('Возврат расхода № 140'),
+        150,
+      );
+      expect(find.textContaining('Возврат прихода № 139'), findsOneWidget);
+      expect(find.textContaining('Расход № 138'), findsOneWidget);
+      expect(find.text('Открыть в журнале'), findsNothing);
+      expect(api.writes, isEmpty);
+    },
+  );
+
   testWidgets(
     'Итог кассы до первой смены доступен бухгалтеру без права открытия',
     (tester) async {
@@ -830,6 +987,150 @@ void main() {
 
   bool canSend(WidgetTester tester) =>
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed != null;
+
+  testWidgets(
+    'Назад после открытия смены не показывает ошибку устаревшего списка',
+    (tester) async {
+      final server = _Api(shift: null);
+      final vault = _ShiftVault();
+      final opening = Completer<void>();
+      final oldList = Completer<void>();
+      final onReturn = Completer<void>();
+      var saving = false;
+      var outdated = 0;
+      var returning = false;
+      var checks = 0;
+      final api = FinanceApi(
+        Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (r, handler) async {
+                final path = r.path.substring('/finance'.length);
+                dynamic data;
+                if (path == '/changes') {
+                  data = {'revision': 'one', 'changed': false};
+                } else if (r.method == 'POST') {
+                  saving = true;
+                  await opening.future;
+                  data = await server.post(path, r.data);
+                } else {
+                  data = await server.get(path);
+                  if (path == '/receipts/shifts') {
+                    if (saving && !opening.isCompleted) {
+                      outdated++;
+                      await oldList.future;
+                    } else if (returning) {
+                      checks++;
+                      await onReturn.future;
+                    }
+                  }
+                }
+                handler.resolve(
+                  Response(requestOptions: r, statusCode: 200, data: data),
+                );
+              },
+            ),
+          ),
+      )..enableOffline(vault, org: 1, offline: false, checkRights: () async {});
+      addTearDown(vault.clear);
+      addTearDown(api.close);
+      await _show(tester, api);
+      await _tap(tester, 'Касса № 2');
+      await _tap(tester, 'Открыть смену');
+      await _tap(tester, 'Подтвердить');
+      expect(saving, isTrue);
+      // Список начал читать старую версию до завершения POST.
+      financeSyncFor(api)!.changed();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(outdated, 1);
+      opening.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Смена № 13'), findsOneWidget);
+      oldList.complete();
+      await tester.pumpAndSettle();
+
+      returning = true;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(checks, 1);
+      expect(find.text('Данные изменились. Обновите страницу.'), findsNothing);
+      expect(find.text('Проверить результат'), findsNothing);
+      onReturn.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Касса № 2 · № 13'), findsOneWidget);
+      expect(server.writes.single.$1, '/receipts/shifts');
+      api.close();
+    },
+  );
+
+  for (final change in ['отзыв прав', 'офлайн', 'другая организация']) {
+    testWidgets('Смена версии списка и $change исключают повторный GET', (
+      tester,
+    ) async {
+      final api = _Api();
+      final sync = bind(api);
+      await _show(tester, api);
+      final blocked = Completer<void>();
+      api.beforeList = () async {
+        await blocked.future;
+        throw const FinanceReadInvalidated();
+      };
+      sync.changed();
+      await tester.pump();
+      expect(api.reads, hasLength(2));
+      switch (change) {
+        case 'отзыв прав':
+          sync.revoke();
+        case 'офлайн':
+          sync.offline = true;
+        case 'другая организация':
+          await _show(tester, _Api(shift: null));
+      }
+      blocked.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Касса № 2 · № 13'), findsNothing);
+      expect(api.reads, hasLength(2));
+      expect(api.writes, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Второе изменение списка требует ручного чтения без цикла', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = bind(api);
+    await _show(tester, api);
+    api.beforeList = () async => throw const FinanceReadInvalidated();
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(api.reads, hasLength(3));
+    expect(find.text('Данные изменились. Обновите страницу.'), findsOneWidget);
+    expect(find.text('Касса № 2 · № 13'), findsNothing);
+    api.beforeList = null;
+    await _tap(tester, 'Проверить результат');
+    expect(api.reads, hasLength(4));
+    expect(find.text('Касса № 2 · № 13'), findsOneWidget);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets('Список смен не повторяет отказ в доступе', (tester) async {
+    final api = _Api();
+    final sync = bind(api);
+    await _show(tester, api);
+    final request = RequestOptions(path: '/receipts/shifts');
+    api.beforeList = () async => throw DioException.badResponse(
+      statusCode: 403,
+      requestOptions: request,
+      response: Response(requestOptions: request, statusCode: 403),
+    );
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(api.reads, hasLength(2));
+    expect(find.textContaining('Недостаточно прав'), findsOneWidget);
+    expect(find.text('Касса № 2 · № 13'), findsNothing);
+    expect(api.writes, isEmpty);
+  });
 
   testWidgets('Сохранённая карточка не снимает известную паузу кассы', (
     tester,

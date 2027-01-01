@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -166,6 +167,80 @@ Future<void> _lookup(WidgetTester tester, _BankStub bank) async {
 }
 
 void main() {
+  for (final staleFirst in [false, true]) {
+    testWidgets(
+      'QR при возврате сети сразу проверяет оплату (старый GET завершился первым — $staleFirst)',
+      (tester) async {
+        final bank = _BankStub()..latest = invoice();
+        addTearDown(bank.dio.close);
+        final delayed = Completer<void>();
+        final fresh = Completer<void>();
+        var held = false;
+        bank.dio.interceptors.add(
+          InterceptorsWrapper(
+            onResponse: (response, handler) async {
+              if (!held) {
+                held = true;
+                await delayed.future;
+              } else if (staleFirst) {
+                await fresh.future;
+              }
+              handler.next(response);
+            },
+          ),
+        );
+        var offline = false;
+        var credits = 0;
+        final scope = ProviderContainer(
+          overrides: [
+            dioProvider.overrideWithValue(bank.dio),
+            permissionStateProvider.overrideWith(() => _Grants(false)),
+            isOfflineProvider.overrideWith((_) => offline),
+          ],
+        );
+        addTearDown(scope.dispose);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: scope,
+            child: MaterialApp(home: invoicePage(() => credits++)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(held, isTrue);
+        offline = true;
+        scope.invalidate(isOfflineProvider);
+        await tester.pumpAndSettle();
+        expect(find.text(refCode), findsNothing);
+        bank.latest = invoice('paid');
+        offline = false;
+        scope.invalidate(isOfflineProvider);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 100));
+        final atReconnect = bank.calls.length;
+        delayed.complete();
+        await tester.pumpAndSettle();
+        if (staleFirst) {
+          expect(credits, 0);
+          expect(find.text('Ожидаем перевод'), findsNothing);
+          fresh.complete();
+          await tester.pumpAndSettle();
+        }
+        expect(
+          atReconnect,
+          2,
+          reason:
+              'Старый GET не должен задержать проверку при возвращении связи',
+        );
+        expect(credits, 1);
+        expect(find.text('Ожидаем перевод'), findsNothing);
+        await tester.pump(const Duration(seconds: 31));
+        expect(bank.calls.map((r) => r.method), ['GET', 'GET']);
+        expect(credits, 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   test(
     'QR-сверка не даёт доступ к финансам, без account.create недоступна',
     () {

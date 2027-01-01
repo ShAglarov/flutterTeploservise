@@ -86,6 +86,7 @@ mixin _LiveRead<T extends StatefulWidget, R> on State<T> {
   bool _again = false;
 
   bool get _canRead;
+  bool get _retryInvalidatedRead => false;
   Future<R> _fetch();
 
   Future<void> _refresh() async {
@@ -95,6 +96,7 @@ mixin _LiveRead<T extends StatefulWidget, R> on State<T> {
       return;
     }
     final reader = _reader = Object();
+    var retried = false;
     try {
       do {
         _again = false;
@@ -107,13 +109,32 @@ mixin _LiveRead<T extends StatefulWidget, R> on State<T> {
           });
         } catch (error) {
           if (_reader != reader || !_canRead) return;
+          // A /changes echo of our own POST can invalidate the directory GET
+          // before the live permission check finishes. Coalesce any pending
+          // refresh with one new authorized read. Never resubmit the form.
+          if (error is FinanceReadInvalidated && _retryInvalidatedRead) {
+            if (!retried) {
+              retried = true;
+              _again = true;
+              continue;
+            }
+            setState(() {
+              _data = null;
+              _loadError = const FinanceOfflineException(
+                'Список счетов снова изменился. Обновите список для сверки.',
+              );
+            });
+            return;
+          }
           final status = error is DioException
               ? error.response?.statusCode
               : null;
           setState(() {
-            // A transient failure can leave the last snapshot on screen. Never
-            // keep old data when the server withdraws access to the resource.
-            if (status == 401 || status == 403 || status == 404) _data = null;
+            // A transient failure can leave the last snapshot on screen unless
+            // we already know it is obsolete or access has been withdrawn.
+            if (retried || status == 401 || status == 403 || status == 404) {
+              _data = null;
+            }
             _loadError = error;
           });
         }
@@ -344,6 +365,9 @@ class AccountsScreen extends ConsumerStatefulWidget {
 }
 
 class _AccountsState extends _DirectoryState<AccountsScreen> {
+  @override
+  bool get _retryInvalidatedRead => !financeIsOffline(_api);
+
   @override
   bool permitted(PermissionSnapshot access) =>
       super.permitted(access) || access.hasPermission('finance.cashier');

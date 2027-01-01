@@ -64,8 +64,13 @@ class _Fixture {
   Iterable<RequestOptions> get writes => requests.where(
     (r) => r.method == 'POST' && !r.path.endsWith('preview-operation'),
   );
+  Map<String, dynamic>? paymentReply;
+  int successes = 0;
+  int reloads = 0;
   bool cap = false;
   bool pending = false;
+  bool waitForPreview = false;
+  late final previewReady = Completer<void>();
   bool timeout = false;
   late final complete = Completer<void>();
   late final opened = <String?>[];
@@ -89,6 +94,9 @@ class _Fixture {
           final isWrite =
               options.method == 'POST' &&
               !options.path.endsWith('preview-operation');
+          if (waitForPreview && options.path.endsWith('preview-operation')) {
+            await previewReady.future;
+          }
           if (isWrite && pending) await complete.future;
           if (isWrite && timeout) {
             handler.reject(
@@ -109,7 +117,8 @@ class _Fixture {
               'can_apply': true,
               'totals_diff': {'new_debt_end': 0},
             },
-            '/payment-documents/77/pay-auto' => {
+            '/payment-documents/77/pay' => paymentReply ?? {},
+            '/payment-documents/77/pay-auto' => paymentReply ?? {
               'status': 'ok',
               'tx_group_id': 'ТХ-77',
               if (cap) ...{'total_paid': 150.35, 'capped_excess': 49.65},
@@ -131,7 +140,8 @@ class _Fixture {
           canUpdate: true,
           inBottomSheet: sheet,
           initialPaySubMode: mode,
-          onOperationSuccess: () {},
+          onOperationSuccess: () => successes++,
+          onConflictReload: () => reloads++,
           onOpenReceipt: ({txGroupId, operationId}) => opened.add(txGroupId),
         ),
       ),
@@ -208,6 +218,116 @@ Future<void> _amount(WidgetTester tester, String value, {int field = 0}) async {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+  for (final mode in CashierPaySubMode.values) {
+    for (final (status, review, message) in [
+      ('cancelled', false, 'Оплата отменена'),
+      ('refunded', false, 'Деньги уже возвращены'),
+      ('posted', true, 'Нужна ручная сверка'),
+    ]) {
+      testWidgets(
+        'Повтор оплаты ${mode.name} · $status, сверка $review не предлагает чек',
+        (tester) async {
+          // Кэш Idempotency-Key может вернуть обновлённый статус без replayed.
+          f.paymentReply = {
+            'finance_status': status,
+            'needs_review': review,
+            'tx_group_id': 'ТХ-77',
+            'operation_id': 12,
+            'total_paid': 10.01,
+            if (mode != CashierPaySubMode.smart) 'replayed': true,
+          };
+          final sheet = mode != CashierPaySubMode.manual;
+          await f.open(tester, width: sheet ? 375 : 1000, sheet: sheet, mode: mode);
+          await _amount(tester, '10,01');
+          await _tap(tester, _key('cashier_sheet_submit_btn'));
+          expect(
+            f.writes.single.path,
+            mode == CashierPaySubMode.smart
+                ? '/payment-documents/77/pay-auto'
+                : '/payment-documents/77/pay',
+          );
+          expect(find.textContaining('принята'), findsNothing);
+          expect(find.textContaining(message), findsOneWidget);
+          expect(tester.widget<SnackBar>(find.byType(SnackBar)).action, isNull);
+          expect(f.opened, isEmpty);
+          expect(f.successes, 0);
+          expect(f.reloads, 1);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
+  testWidgets('Повтор действующей оплаты ведёт к существующему чеку', (
+    tester,
+  ) async {
+    f.paymentReply = {
+      'tx_group_id': 'ТХ-77',
+      'operation_id': 12,
+      'total_paid': 10.01,
+      'finance_status': 'posted',
+      'needs_review': false,
+      'replayed': true,
+    };
+    await f.open(tester, sheet: true);
+    await _amount(tester, '10,01');
+    await _tap(tester, _key('cashier_sheet_submit_btn'));
+    expect(find.textContaining('уже учтена'), findsOneWidget);
+    expect(find.textContaining('принята'), findsNothing);
+    expect(f.opened, isEmpty);
+    await _tap(tester, find.text('Чек'));
+    expect(f.opened, ['ТХ-77']);
+    expect(f.writes, hasLength(1));
+  });
+
+  testWidgets('Пока считается новый остаток, запоздалый клик и Ctrl+Enter не проводят платёж',
+      (tester) async {
+    f.waitForPreview = true;
+    await f.open(tester, width: 950);
+    final submit = _key('cashier_sheet_submit_btn');
+    final amount = _key('cashier_smart_amount_field');
+    final note = _key('cashier_note_field');
+    final staleSubmit = tester.widget<FilledButton>(submit).onPressed!;
+    await tester.enterText(amount, '82,61');
+    await tester.pump();
+    staleSubmit();
+    await tester.pump(const Duration(milliseconds: 310));
+    expect(f.writes, isEmpty);
+    expect(f.previews, hasLength(1));
+    await tester.enterText(note, 'учебная оплата');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(f.writes, isEmpty);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    f.previewReady.complete();
+    await tester.pumpAndSettle();
+    expect(f.writes, isEmpty);
+    await _tap(tester, submit);
+    expect(f.writes.single.data['note'], 'учебная оплата');
+    expect(f.writes.single.data['total_amount'], 82.61);
+  });
+
+  for (final width in [950.0, 1280.0]) {
+    testWidgets('Сообщение с чеком живёт только в своём документе, ширина $width', (tester) async {
+      await f.open(tester, width: width, full: true);
+      if (width < 960) await _tap(tester, find.text('Принять оплату'));
+      await _amount(tester, '82,61');
+      await _tap(tester, _key('cashier_sheet_submit_btn'));
+      expect(f.writes.single.data['total_amount'], 82.61);
+      final snack = find.byType(SnackBar);
+      expect(snack, findsOneWidget);
+      final nav = tester.state<NavigatorState>(find.byType(Navigator));
+      unawaited(nav.pushReplacement<void, void>(MaterialPageRoute(
+        builder: (_) => const Scaffold(body: Text('Следующий документ')),
+      )));
+      await tester.pumpAndSettle();
+      expect(find.text('Следующий документ'), findsOneWidget);
+      expect(snack, findsNothing);
+    });
+  }
+
   testWidgets('Ctrl+Enter в кассе использует валидацию и защиту от повторов', (tester) async {
     Future<void> submit() async {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);

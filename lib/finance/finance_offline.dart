@@ -9,6 +9,13 @@ class FinanceOfflineException implements Exception {
   String toString() => message;
 }
 
+/// An in-flight GET lost its snapshot. This is distinct from a failed write,
+/// a server-side conflict, revoked access, or a missing offline copy.
+final class FinanceReadInvalidated extends FinanceOfflineException {
+  const FinanceReadInvalidated()
+    : super('Данные изменились. Обновите страницу.');
+}
+
 String _hash(String text) => sha256.convert(utf8.encode(text)).toString();
 
 Object? _ordered(Object? value) {
@@ -559,18 +566,14 @@ class _LocalFinance extends FinanceSync {
       final value = await api._remote('GET', path, query: query);
       _guard();
       if (generation != _revision) {
-        throw const FinanceOfflineException(
-          'Данные изменились. Обновите страницу.',
-        );
+        throw const FinanceReadInvalidated();
       }
       if (!current()) return value;
       if (cacheable && (value is Map || value is List)) {
         await FinanceVault.withSnapshots(() async {
           try {
             if ((await vault.read(_versionsKey))?[group] != version) {
-              throw const FinanceOfflineException(
-                'Данные изменились. Обновите страницу.',
-              );
+              throw const FinanceReadInvalidated();
             }
             _guard();
             if (!current()) return;
@@ -592,9 +595,7 @@ class _LocalFinance extends FinanceSync {
       }
       _guard();
       if (generation != _revision) {
-        throw const FinanceOfflineException(
-          'Данные изменились. Обновите страницу.',
-        );
+        throw const FinanceReadInvalidated();
       }
       if (!current()) return value;
       if (_stale.remove(key) != null || _unreachable) {

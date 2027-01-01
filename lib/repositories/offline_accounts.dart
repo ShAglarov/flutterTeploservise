@@ -147,10 +147,17 @@ class OfflineAccounts {
       if (ids.isEmpty) return rows;
       final conflicts = <int, int>{};
       final deleted = <int>{};
+      final rejectedDeletes = <int>{};
       for (final change in pending) {
         final id = change.entityId;
         if (id == null) continue;
-        if (change.actionType == 'delete') deleted.add(id);
+        if (change.actionType == 'delete') {
+          if (const {'pending', 'syncing'}.contains(change.syncStatus)) {
+            deleted.add(id);
+          } else {
+            rejectedDeletes.add(id);
+          }
+        }
         if (change.syncStatus == 'conflict') conflicts.putIfAbsent(id, () => change.id);
       }
       final local = await OfflineResolverDomains.accountsInScope(_store, {
@@ -172,6 +179,11 @@ class OfflineAccounts {
         if (id is! int || !seen.add(id)) continue;
         if (!ids.contains(id)) {
           result.add(row);
+        } else if (rejectedDeletes.contains(id) && !deleted.contains(id)) {
+          // Не скрываем актуальную строку из списка даже при сбое
+          // отдельной загрузки карточки после отказа.
+          byId.remove(id);
+          result.add({...row, offlineAccountConflictField: ?conflicts[id]});
         } else if (byId.remove(id) case final local?) {
           // Сводка судебного дела приходит и отдельным событием. Поля
           // этого события не входят в отложенную правку самого ЛС.
@@ -277,7 +289,11 @@ class OfflineAccounts {
 
   Future<PendingChangeDb?> creationSnapshot(int id) => _repo.accountCreation(id);
 
-  Future<AccountDeleteResult> delete(int id, {PendingChangeDb? expectedCreation}) async {
+  Future<AccountDeleteResult> delete(
+    int id, {
+    PendingChangeDb? expectedCreation,
+    String? baseVersion,
+  }) async {
     if (id < 0) {
       final expected = expectedCreation ?? await creationSnapshot(id);
       if (expected == null || expected.entityId != id) return AccountDeleteResult.changed;
@@ -286,13 +302,26 @@ class OfflineAccounts {
     // Подтверждение отмены никогда не разрешает DELETE с серверным ID.
     if (id == 0 || expectedCreation != null) return AccountDeleteResult.changed;
     return _repo.transaction(() async {
+      if (await _store.accountScope() == null) return AccountDeleteResult.changed;
+      final row = await _store.getRecord(OfflineCollections.account, '$id');
+      final version = baseVersion == null && row != null
+          ? deletionVersionOf(row)
+          : deletionVersion(baseVersion);
+      if (version == null) return AccountDeleteResult.changed;
+      final pending = await _repo.accountChanges(id).get();
+      // Не стираем локальные правки и не замещаем версию из окна
+      // подтверждения версией из более свежего снимка.
+      if (pending.any((r) => r.actionType != 'update' || r.syncStatus != 'pending' ||
+          r.lastAttemptAt != null || baseVersion != null)) {
+        return AccountDeleteResult.hasDependents;
+      }
       await _store.deleteRecord(OfflineCollections.account, '$id');
-      await _repo.dropPendingFor('account', id);
       await _repo.enqueueChange(
         entityType: 'account',
         entityId: id,
         actionType: 'delete',
         payload: const {},
+        baseVersion: version,
       );
       return AccountDeleteResult.queued;
     });

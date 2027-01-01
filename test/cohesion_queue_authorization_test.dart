@@ -9,8 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/finance/advances/assist_links.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
@@ -18,10 +20,13 @@ import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/queue_authorization.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/reconnect_sync.dart';
+import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
@@ -236,6 +241,96 @@ void main() {
       await db.close();
       await UserCacheService.clear();
       await TenantService.clear();
+    });
+
+    test('403 подотчёта не блокирует отправку правки дома', () async {
+      const location = '/api/v1/locations/17';
+      const advances = '/api/v1/finance/advances';
+      final storage = container.read(secureStorageServiceProvider);
+      await storage.saveAccessToken('test-token');
+      await storage.saveDeviceId('test-device');
+      final events = container.read(realtimeEventBusProvider);
+      final dio = container.read(dioProvider);
+      dio.interceptors.add(
+        AuthInterceptor(
+          storage,
+          events,
+          container.read(deviceIdServiceProvider),
+          refreshDio: dio,
+          retryDio: dio,
+        ),
+      );
+      server.on(
+        'GET',
+        rightsPath,
+        (_) => const FakeReply(200, {
+          'version': 4,
+          'permissions': {
+            PermissionKey.savedLocationRead: true,
+            PermissionKey.savedLocationUpdate: true,
+            // В снимке ещё есть доступ, но сам раздел уже отвечает 403.
+            // Без права запрос меню не выполняется и отказ не проверяется.
+            PermissionKey.advanceBuy: true,
+          },
+        }),
+      );
+      server.on(
+        'GET',
+        advances,
+        (_) => const FakeReply(403, {
+          'detail': 'Нет доступа к этому разделу подотчёта',
+        }),
+      );
+      expect(await access.authorize(), isTrue);
+      gate.transitionTo(BackgroundProcessMode.offline);
+      final original = SavedLocationResponse(
+        id: 17,
+        name: 'Мира, 17',
+        latitude: 42.98,
+        longitude: 47.5,
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-03-01T00:00:00Z',
+      );
+      await repo.upsertSavedLocations([original]);
+      final payload = SavedLocationUpdate(
+        additionalData: const {'notes': 'Правка дома'},
+      ).toJson();
+      final edited = SavedLocationResponse.fromJson({
+        ...original.toJson(),
+        ...payload,
+      });
+      await repo.saveLocationEditOffline(
+        local: edited,
+        payload: payload,
+        baseVersion: original.updatedAt,
+      );
+      server.on(
+        'PUT',
+        location,
+        (_) => FakeReply(200, {
+          ...edited.toJson(),
+          'updated_at': '2026-03-02T00:00:00Z',
+        }),
+      );
+      expect(await repo.getPendingChanges(), hasLength(1));
+      gate.transitionTo(BackgroundProcessMode.active);
+      expect(await access.authorize(force: true), isTrue);
+      final notice = events.permissionNotice;
+      expect(await container.read(advanceMenuProvider.future), isEmpty);
+      expect(server.calls, contains('GET $advances'));
+      expect(events.permissionNotice, same(notice));
+      expect(access.canSend, isTrue);
+      expect(
+        await syncAfterReconnect(
+          worker: worker,
+          sender: sender,
+          isCurrent: () => access.canSend,
+        ),
+        1,
+        reason: server.calls.toString(),
+      );
+      expect(server.calls.where((p) => p == 'PUT $location'), hasLength(1));
+      expect(await repo.getPendingChanges(), isEmpty);
     });
 
     test(
