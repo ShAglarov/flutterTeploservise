@@ -66,6 +66,7 @@ import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
 import '../utils/incident_service_impact.dart';
 import '../utils/incident_alarm_groups.dart';
+import '../widgets/heating_network/map_editor_pointer_layer.dart';
 import '../widgets/heating_network/network_editor_overlay.dart';
 import '../widgets/heating_network/network_legend_pill.dart';
 import '../widgets/heating_network/network_map_layers.dart';
@@ -4134,6 +4135,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                           return MarkerLayer(markers: markers, rotate: true);
                         },
                       ),
+                      if (kIsWeb) MapEditorPointerLayer(editor: editorState),
                     ],
                   ),
                 ),
