@@ -26,6 +26,7 @@ import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/queue_authorization.dart';
 import 'package:teploservice_flutter/services/reconnect_sync.dart';
+import 'package:teploservice_flutter/services/request_priority.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
@@ -219,7 +220,8 @@ class _Queues {
     await syncAfterReconnect(
       worker: worker,
       sender: sender,
-      isCurrent: () => gate.isGenerationCurrent(version) && access.canSend,
+      isCurrent: () => gate.isGenerationCurrent(version),
+      authorization: access,
     );
   }
 
@@ -393,6 +395,139 @@ void main() {
     );
   }
 
+  for (final scenario in [
+    'профиль',
+    'права',
+    'отказ',
+    'блокировка',
+    'обрыв',
+    'тайм-аут',
+  ]) {
+    testWidgets('Обновление доступа после допуска очереди · $scenario', (
+      t,
+    ) async {
+      q.network(false);
+      q.network(true);
+      final house = q.holdFirst(_house);
+      var finished = false;
+      q.reconnect().then((_) => finished = true);
+      await _tick(t);
+      expect(q.access.canSend, isTrue);
+      expect(q.calls(_house), 1);
+
+      // После допуска, пока занята первая очередь, экран запрашивает
+      // свежие данные. Платёж второй очереди должен дождаться ответа.
+      final rights = scenario == 'права' || scenario == 'отказ';
+      if (scenario == 'отказ') {
+        q.server.on('GET', _permissions, (_) => const FakeReply(403));
+      }
+      if (scenario == 'блокировка') {
+        q.server.on(
+          'GET',
+          _profile,
+          (_) => FakeReply(200, {...q.profile.toJson(), 'is_blocked': true}),
+        );
+      }
+      final held = q.holdFirst(rights ? _permissions : _profile);
+      final Future<Object?> check = rights
+          ? q.container
+                .read(permissionStateProvider.notifier)
+                .verifyFromServer()
+          : q.container.refresh(currentUserProvider.future);
+      await _tick(t);
+      expect(q.access.canSend, isFalse);
+      house.complete();
+      await _tick(t);
+      expect(q.calls(_payment), 0);
+      if (scenario == 'обрыв') {
+        q.network(false);
+        q.network(true);
+        await _tick(t);
+        expect(finished, isTrue);
+      }
+      if (scenario == 'тайм-аут') {
+        await t.pump(const Duration(seconds: 46));
+        expect(finished, isTrue);
+      }
+      held.complete();
+      await _tick(t);
+      await check;
+      expect(finished, isTrue);
+      expect(q.calls(_profile), rights ? 1 : 2);
+      expect(q.calls(_permissions), rights ? 2 : 1);
+      expect(q.calls(_house), 1);
+      if (scenario == 'профиль' || scenario == 'права') {
+        q.expectOnce();
+      } else {
+        expect(q.calls(_payment), 0);
+      }
+    });
+  }
+
+  testWidgets(
+    'Долгая проверка профиля не удерживает прогрев и не обходит допуск',
+    (t) async {
+      final priority = q.container.read(requestPriorityProvider);
+      final profile = q.holdFirst(_profile);
+      q.network(false);
+      q.network(true);
+      var completed = false;
+      var background = false;
+      final drain = prioritizeQueueRecovery(
+        priority,
+        q.reconnect,
+      ).then((_) => completed = true);
+      priority.yieldToCommands().then((_) => background = true);
+      await t.pump(const Duration(milliseconds: 499));
+      expect(background, isFalse);
+      expect(completed, isFalse);
+      expect(q.calls(_payment), 0);
+      await t.pump(const Duration(milliseconds: 1));
+      expect(background, isTrue);
+      expect(completed, isFalse);
+      expect(q.calls(_payment), 0);
+      profile.complete();
+      await _tick(t);
+      expect(completed, isTrue);
+      await drain;
+      q.expectOnce();
+    },
+  );
+
+  testWidgets('Восстановление не ждёт само себя, прогрев догоняет сразу', (
+    t,
+  ) async {
+    final priority = q.container.read(requestPriorityProvider);
+    final release = Completer<void>();
+    var inside = false;
+    var background = false;
+    final drain = prioritizeQueueRecovery(priority, () async {
+      await priority.yieldToCommands();
+      inside = true;
+      await release.future;
+    });
+    priority.yieldToCommands().then((_) => background = true);
+    await t.pump();
+    expect(inside, isTrue);
+    expect(background, isFalse);
+    release.complete();
+    await t.pump();
+    expect(background, isTrue);
+    await drain;
+  });
+
+  testWidgets('Ошибка после окончания приоритета не теряется', (t) async {
+    final priority = q.container.read(requestPriorityProvider);
+    final request = Completer<void>();
+    final done = expectLater(
+      prioritizeQueueRecovery(priority, () => request.future),
+      throwsStateError,
+    );
+    await t.pump(const Duration(seconds: 1));
+    request.completeError(StateError('Ошибка проверки'));
+    await t.pump();
+    await done;
+  });
   for (final delayed in [_profile, _permissions]) {
     testWidgets(
       'Сеть вернулась до обработки $delayed: дом и платёж уходят один раз',
