@@ -1687,6 +1687,12 @@ class MapScreenState extends ConsumerState<MapScreen>
           );
       return;
     }
+    // Камера ставится в центре прицела. Ножницы сами проецируют точку
+    // на выбранную трубу, без привязки к соседнему дому или узлу.
+    if (!edState.usesSegmentSnap) {
+      ref.read(networkEditorProvider.notifier).updateAim(camera.center, null);
+      return;
+    }
     final bounds = camera.visibleBounds;
     final culledSegs = data.pipeSegments
         .where((s) => !s.isDeleted && segmentIntersectsBounds(s.coordinates, bounds))
