@@ -49,6 +49,7 @@ class _Fixture {
   });
   late final ProviderContainer scope;
   Object Function()? registry;
+  Object Function()? passport;
   String label = 'Учебный-11';
   String stamp = '2027-01-01T10:00:00.123456Z';
 
@@ -100,7 +101,7 @@ class _Fixture {
           },
     );
     get('/meters/stats', () => {'total': 1, 'ipu_active': 1});
-    get('/meters/11', () => meter);
+    get('/meters/11', passport ?? () => meter);
     get('/meters/11/values', () => []);
     get('/action-logs/', () => []);
     await t.pumpWidget(
@@ -577,5 +578,63 @@ void main() {
         expect(query['q'], search ? account : isNull);
       });
     }
+  }
+  for (final point in [true, false]) {
+    testWidgets(
+      'ИПУ. Смена номера связанного ЛС в открытом паспорте, point=$point',
+      (t) async {
+        final f = _Fixture();
+        var number = '65099001';
+        f.passport = () => {
+          ...f.meter,
+          'location_id': 77,
+          'location_name': 'Учебный дом 65099',
+          'accounts': [
+            {
+              'account_id': 41,
+              'account_number': '65099000',
+              'is_primary': true,
+            },
+            {'account_id': 42, 'account_number': number, 'is_primary': false},
+          ],
+        };
+        await f.start(t, const MeterDetailScreen(meterId: 11));
+        expect(find.textContaining(number), findsOneWidget);
+        final bus = f.scope.read(realtimeEventBusProvider);
+        Future<void> account(int id) async {
+          bus.publish(
+            RealtimeDomainEvent(
+              entityType: 'account',
+              action: point ? RealtimeAction.reload : RealtimeAction.update,
+              rawAction: point ? 'reload' : 'update',
+              entityId: '$id',
+              entityIdInt: id,
+              affectedIds: point ? [id] : null,
+              changes: point ? {'point_reload': true} : null,
+              receivedAt: DateTime.now(),
+            ),
+          );
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 250));
+          await t.pumpAndSettle();
+        }
+
+        await account(43);
+        expect(f.calls('/meters/11'), 1);
+        number = '65099003';
+        await account(42);
+        expect(find.textContaining(number), findsOneWidget);
+        expect(find.textContaining('65099001'), findsNothing);
+        expect(find.textContaining('65099000'), findsOneWidget);
+        expect(f.calls('/meters/11'), 2);
+        expect(f.calls('/meters/11/values'), 1);
+        expect(f.api.requests.where((r) => r.method != 'GET'), isEmpty);
+        f.rights.change({});
+        await t.pumpAndSettle();
+        await account(42);
+        expect(f.calls('/meters/11'), 2);
+        expect(find.textContaining(number), findsNothing);
+      },
+    );
   }
 }
