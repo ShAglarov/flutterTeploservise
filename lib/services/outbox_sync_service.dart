@@ -242,6 +242,8 @@ class OutboxSyncService {
     _interrupted = false;
     var syncedCount = 0;
     var stopped = false;
+    var canRecheck = !ignoreSchedule;
+    var claimPaused = false;
     Future<void>? checking;
 
     // Ожидаем либо результат проверки, либо новую работу. Проверка не
@@ -253,6 +255,7 @@ class OutboxSyncService {
     }
 
     Future<void> send(OfflineOutboxDb item, {required bool preview}) async {
+      if (preview) canRecheck = false;
       try {
         bool? Function()? checkPermission;
         if (item.operationType == OutboxOperationType.incidentChatMessage) {
@@ -266,6 +269,11 @@ class OutboxSyncService {
           _dio, _authorization, () => _sendOne(item, bypassOffline: bypassOfflineCheck),
           permission: checkPermission,
         );
+        if (canRecheck && outcome == _OutboxOutcome.accessChanged) {
+          claimPaused = true;
+          return;
+        }
+        canRecheck = false;
         if (outcome == _OutboxOutcome.synced) {
           syncedCount++;
         } else if (outcome == _OutboxOutcome.networkDown) {
@@ -327,9 +335,20 @@ class OutboxSyncService {
             });
           } else {
             await send(item, preview: false);
+            if (claimPaused) break;
           }
         }
         if (_canSend && !stopped) await waitForPreview();
+        // Пока читаем строки, прогрев может заново запросить профиль.
+        // До первой отправки один раз перечитываем FIFO. Если доступ ещё
+        // закрыт, при восстановлении связи его ждёт сам syncAfterReconnect.
+        if (canRecheck && !stopped && items.isNotEmpty && !_disposed &&
+            authorization != null && (claimPaused || !_canSend)) {
+          canRecheck = false;
+          claimPaused = false;
+          _rerunRequested = _canSend ||
+              (!bypassOfflineCheck && await authorization.waitForRecheck());
+        }
       } while (_canSend && !stopped && _rerunRequested);
     } catch (e) {
       logDebug('❌ [OutboxSync] Loop error: $e');
@@ -408,8 +427,10 @@ class OutboxSyncService {
       final guarded = (mutation || upload || billing) && item.method == 'POST';
       final first = DateTime.tryParse(payload['_first_attempt_at'] as String? ?? '') ??
           (item.retryCount > 0 ? item.clientCreatedAt : null);
-      final claimed = await _repository.transaction(() async {
-        if (!_current(item)) return false;
+      final claimed = await _repository.transaction<bool?>(() async {
+        // К выходу из транзакции доступ может уже восстановиться.
+        // Отличаем эту паузу от захвата записи другим отправителем.
+        if (!_current(item)) return null;
         if (OutboxOperationType.isChatOperation(item.operationType)) {
           return _repository.claimChat(item);
         }
@@ -424,6 +445,7 @@ class OutboxSyncService {
         }
         return true;
       });
+      if (claimed == null) return _OutboxOutcome.accessChanged;
       if (!claimed) return _OutboxOutcome.deferred;
       if (guarded && first != null &&
           DateTime.now().toUtc().difference(first.toUtc()) >= automaticReplayWindow) {
@@ -436,7 +458,8 @@ class OutboxSyncService {
         return _OutboxOutcome.failedNeedsReview;
       }
       if (!_current(item)) {
-        return await _releaseClaim(item, provisionalAttempt);
+        await _releaseClaim(item, provisionalAttempt);
+        return _OutboxOutcome.accessChanged;
       }
 
       if (item.operationType == OutboxOperationType.foreground) {
@@ -861,4 +884,4 @@ class OutboxSyncService {
   }
 }
 
-enum _OutboxOutcome { synced, networkDown, deferred, failedNeedsReview }
+enum _OutboxOutcome { synced, networkDown, accessChanged, deferred, failedNeedsReview }
