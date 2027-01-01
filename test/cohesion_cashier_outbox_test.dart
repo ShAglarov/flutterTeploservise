@@ -514,6 +514,53 @@ void main() {
     },
   );
 
+  for (final second in [false, true]) {
+    test(
+      'Прогрев не возвращает отправленный платёж в сводку (второй платёж: $second)',
+      () async {
+        await cache.ensureOwner(42);
+        final command = await add();
+        final changes = StreamIterator(
+          repo.watchSummary(organizationId: 7, userId: 42),
+        );
+        addTearDown(changes.cancel);
+        expect(await changes.moveNext(), isTrue);
+        expect(changes.current.pendingAmount, 500);
+
+        // Пока потребитель занят первой сводкой, прогрев несколько раз
+        // меняет кэш, а очередь уже получает подтверждение от сервера.
+        for (var i = 0; i < 8; i++) {
+          await cache.putRecords(OfflineCollections.paymentDocument, [
+            OfflineRecord('$i', {'id': i}),
+          ]);
+        }
+        await repo.markSynced(command.id);
+        if (second) {
+          await add(
+            doc: 43,
+            key: 'tx2',
+            payload: const {'paid_heating': 123},
+            amount: 123,
+          );
+        }
+        final active = await repo
+            .watchActiveItems(organizationId: 7, userId: 42)
+            .first;
+        expect(
+          active.map((row) => row.idempotencyKey),
+          second ? ['tx2'] : isEmpty,
+        );
+
+        expect(
+          await changes.moveNext().timeout(const Duration(seconds: 3)),
+          isTrue,
+        );
+        expect(changes.current.pendingAmount, second ? 123 : 0);
+        expect(changes.current.unsynced, second ? 1 : 0);
+      },
+    );
+  }
+
   test(
     'Сводка снимает локальную прибавку при обновлении только журнала',
     () async {
